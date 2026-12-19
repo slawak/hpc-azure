@@ -1,6 +1,6 @@
 # Operator only: PowerShell 7.4+, Azure CLI (public Azure), Terraform.
 # https://learn.microsoft.com/azure/virtual-machines/windows/run-command-managed
-# https://learn.microsoft.com/rest/api/compute/virtual-machine-run-commands/create-or-update?view=rest-compute-2025-04-01
+# https://learn.microsoft.com/en-us/rest/api/compute/virtual-machine-run-commands/create-or-update?view=rest-compute-2025-04-01
 # Never send clear-text secrets in script arguments, even in protectedParameters.
 function Get-OperatorToken {
     param([string]$Subscription, [string]$Audience = 'https://management.azure.com/')

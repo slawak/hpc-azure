@@ -74,8 +74,12 @@ try {
         $context.HeadClientId = ([guid]$context.Journal.head_client_id).ToString()
     } else {
         # Optional read-only lookup. IMDS on HN01 can also identify the client.
-        $appId = az ad sp show --id $lab.head_principal_id --query appId -o tsv --only-show-errors 2>$null
-        if (!$LASTEXITCODE -and $appId) {
+        # A caller may have enabled PSNativeCommandUseErrorActionPreference.
+        # Directory lookup is optional, even in that case.
+        try {
+            $appId = az ad sp show --id $lab.head_principal_id --query appId -o tsv --only-show-errors 2>$null
+        } catch { $appId = $null }
+        if ($appId -and !$LASTEXITCODE) {
             $context.HeadClientId = ([guid]$appId).ToString()
             $context.Journal.head_client_id = $context.HeadClientId
             Save-LabJournal $context

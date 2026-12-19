@@ -23,7 +23,7 @@ function az {
     $global:LASTEXITCODE=0
     switch ($args[0]) {
         'account' { $cli | ConvertTo-Json }
-        'ad' { $clientId }
+        'ad' { if ($directoryUnavailable) { throw 'Directory not available' }; $clientId }
         default { throw 'Unexpected CLI command.' }
     }
 }
@@ -38,7 +38,7 @@ try {
     Add-Content -LiteralPath "$root/src/Workflow.ps1" -Value @'
 function Invoke-LabWorkflow {
     param($Context,$Action)
-    if ($Context.Credentials.job_password -ne $secret -or $Context.HeadClientId -ne $clientId) {
+    if ($Context.Credentials.job_password -ne $secret -or $Context.HeadClientId -ne $expectedClient) {
         throw 'Controller wiring mismatch.'
     }
     if ($Action -eq 'Install') { Set-LabPhase $Context 'v1' }
@@ -57,7 +57,13 @@ function Invoke-LabWorkflow {
     $fixture.credentials.sensitive=$false
     Expect-Failure { & $entry @install } '*sensitive*'
     $fixture.credentials.sensitive=$true
+    $directoryUnavailable=$true
+    $expectedClient=''
     & $entry @install
+    $directoryUnavailable=$false
+    $expectedClient=$clientId
+    & $entry -Action Test -LabId lab-1234
+    $directoryUnavailable=$true
     & $entry -Action Test -LabId lab-1234
     $dir = "$root/.lab/lab-1234"
     if ((Get-Content -Raw "$dir/state.json").Contains($secret)) { throw 'Secret persisted.' }
