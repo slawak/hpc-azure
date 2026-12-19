@@ -102,20 +102,25 @@ function Publish-LocalCertificate([string]$Pem) {
     }
     $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPemFile((Get-OperatorPath $Pem))
     try {
-        $thumbprint = [Convert]::ToBase64String($cert.GetCertHash())
+        $publicCertificate = [Convert]::ToBase64String($cert.RawData)
         if (!$credentials.keyCredentials.Count) {
             $body = @{keyCredentials=@(@{
                 type='AsymmetricX509Cert'; usage='Verify'; displayName=$cert.Subject
                 startDateTime=$cert.NotBefore.ToUniversalTime().ToString('o')
                 endDateTime=$cert.NotAfter.ToUniversalTime().ToString('o')
-                key=[Convert]::ToBase64String($cert.RawData)
+                key=$publicCertificate
             })} | ConvertTo-Json -Depth 6 -Compress
             $null = Invoke-SetupAz @('rest','--method','patch','--url',$uri,'--body',$body)
             $credentials = Invoke-SetupAz @('rest','--method','get','--url',$read)
         }
-        if ($credentials.keyCredentials.Count -ne 1 -or $credentials.passwordCredentials.Count -or
-            $credentials.keyCredentials[0].customKeyIdentifier -cne $thumbprint -or
-            [datetimeoffset]$credentials.keyCredentials[0].endDateTime -ne [datetimeoffset]$cert.NotAfter) {
+        # A single-object GET with $select=keyCredentials returns the public
+        # certificate. Graph can render customKeyIdentifier as a hex thumbprint.
+        if ($credentials.id -ne $record.applicationId -or $credentials.appId -ne $record.clientId -or
+            $credentials.keyCredentials.Count -ne 1 -or $credentials.passwordCredentials.Count -or
+            $credentials.keyCredentials[0]['type'] -cne 'AsymmetricX509Cert' -or
+            $credentials.keyCredentials[0]['usage'] -cne 'Verify' -or
+            $credentials.keyCredentials[0]['key'] -cne $publicCertificate -or
+            [datetimeoffset]$credentials.keyCredentials[0]['endDateTime'] -ne [datetimeoffset]$cert.NotAfter) {
             throw 'Entra certificate readback differed from the local certificate. Review propagation and retry.'
         }
     } finally { $cert.Dispose() }
