@@ -17,7 +17,7 @@ if ($LabZip) {
     foreach ($path in $files.Keys) {
         if ($files[$path] -cne $fromArchive[$path]) { throw "Original source mismatch at $path" }
     }
-    Write-Host 'PASS original ZIP and all 26 release files verified against the integrated repository.'
+    Write-Host 'PASS verified original ZIP plus pinned Windows import patch match all 26 runtime files.'
 }
 
 # Match the VM operations used by src/Azure.ps1. The instanceView endpoint

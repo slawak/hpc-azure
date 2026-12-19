@@ -163,14 +163,32 @@ function Install-LabCertificate {
             Assert-LabPkiChain -Certificate $source -CaThumbprint $Issuer.Thumbprint
         }
         if (!(Test-Path -LiteralPath "Cert:\LocalMachine\My\$Thumbprint")) {
-            Add-LabMachineKey -Source $source
+            # .NET Framework in Windows PowerShell 5.1 can verify the ephemeral
+            # PFX but cannot reliably transfer that handle to the legacy CSP.
+            # Import the already validated PFX for this account only, without
+            # PersistKeySet. The temporary source can touch the account's key store.
+            # https://learn.microsoft.com/dotnet/api/system.security.cryptography.x509certificates.x509keystorageflags
+            if ($PSVersionTable.PSEdition -eq 'Desktop') {
+                $transfer = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
+                    $pfx, [string]$Secrets.pfx_password,
+                    [Security.Cryptography.X509Certificates.X509KeyStorageFlags]'UserKeySet,Exportable'
+                )
+                try {
+                    if (!$transfer.HasPrivateKey -or $transfer.Thumbprint -ne $Thumbprint) {
+                        throw 'Unexpected PFX transfer identity.'
+                    }
+                    Add-LabMachineKey -Source $transfer
+                } finally { $transfer.Dispose() }
+            } else {
+                Add-LabMachineKey -Source $source
+            }
         }
         if (!$Issuer -and !(Test-Path -LiteralPath "Cert:\LocalMachine\Root\$Thumbprint")) {
             $public = [Security.Cryptography.X509Certificates.X509Certificate2]::new($source.RawData)
             try { Add-LabStoreCertificate -Name Root -Certificate $public }
             finally { $public.Dispose() }
         }
-    } finally { $source.Dispose() }
+    } finally { $source.Dispose(); [Array]::Clear($pfx, 0, $pfx.Length) }
 }
 
 function Assert-LabStoredCertificate {

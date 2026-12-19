@@ -1,6 +1,6 @@
 # Load only reviewed deployment files. Never import a Git config, CLI config,
 # terraform state, backend, signed key, runner output or a plugin directory.
-# The trusted release is 6e97e41a91ba69a3dbea629bb5661278d3eff52c.
+# Original release 6e97e41 plus the pinned Windows PowerShell PFX interoperability fix.
 function Read-LabSource {
     param([Parameter(Mandatory)][string]$Source)
     $sourceItem = Get-Item -LiteralPath $Source -Force
@@ -32,6 +32,13 @@ function Read-LabSource {
                 $buffer = [IO.MemoryStream]::new()
                 try { $inputFile.CopyTo($buffer); $data = $buffer.ToArray() }
                 finally { $inputFile.Dispose(); $buffer.Dispose() }
+                if ($name -ceq 'src/guest/Certificates.ps1') {
+                    # The verified original ZIP predates the Windows runner fix.
+                    # Never deploy its old guest import path. The current patch
+                    # must pass the same pin check as an ordinary checkout.
+                    $patched = Get-OperatorPath (Join-Path $PSScriptRoot "../../$name")
+                    $data = [IO.File]::ReadAllBytes($patched)
+                }
             } else {
                 $path = Get-OperatorPath (Join-Path $sourceItem.FullName $name)
                 $data = [IO.File]::ReadAllBytes($path)
