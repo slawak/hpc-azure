@@ -25,7 +25,7 @@ python3 tests/azurerm_schema.py /tmp/hpc-lab-azurerm.json
 python3 tests/terraform_projection.py
 ```
 
-Erwartet werden bei diesem Git-Stand acht TF-Dateien, 21 AzureRM-Ressourcendeklarationen, eine Datenquelle und 245 geprüfte Felder. `for_each` kann aus einer Deklaration mehrere Ressourcen erzeugen. Die beiden Random-Deklarationen wurden zusätzlich separat gegen die Dokumentation zu [random_id](https://github.com/hashicorp/terraform-provider-random/blob/v3.7.2/docs/resources/id.md) und [random_password](https://github.com/hashicorp/terraform-provider-random/blob/v3.7.2/docs/resources/password.md) abgeglichen. Der isolierte Test prüft die Ausgaben sowie die Ablehnung einer leeren Beispiel-GUID, eines ungültigen Präfixes und einer unzulässigen Imageversion.
+Erwartet werden bei diesem Git-Stand acht TF-Dateien, 21 AzureRM-Ressourcendeklarationen, eine Datenquelle und 245 geprüfte Felder. `for_each` kann aus einer Deklaration mehrere Ressourcen erzeugen. Die beiden Random-Deklarationen wurden zusätzlich separat gegen die Dokumentation zu [random_id](https://github.com/hashicorp/terraform-provider-random/blob/v3.9.1/docs/resources/id.md) und [random_password](https://github.com/hashicorp/terraform-provider-random/blob/v3.9.1/docs/resources/password.md) abgeglichen. Der isolierte Test prüft die Ausgaben sowie die Ablehnung einer leeren Beispiel-GUID, eines ungültigen Präfixes und einer unzulässigen Imageversion.
 
 ## AD-Prüfungen
 
