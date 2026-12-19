@@ -4,6 +4,8 @@
 
 [Bericht](docs/HPC8364-VisualStudio50.md) · [PDF](docs/HPC8364-VisualStudio50.pdf) · [Rollen und Voraussetzungen](docs/Abnahme.md) · [Betriebsgrenzen](research/vs50-guard.md) · [Kosten](research/vs50-preflight.md) · [Ablaufsteuerung](research/vs50-expiry.md)
 
+**AzureRM 5.16.0.** Die [Migrationsprüfung](docs/HPC8364-AzureRM-5.16.0.md) gilt für neue Versuche mit leerem State. Ein vorheriges Labor einschließlich der Föderation und Rollenzuweisungen mit dem damaligen Controller und dem dazugehörigen Journal abbauen. Den neuen Stand separat freigeben. Die Leseprüfungen in Abschnitt 2 kontrollieren [Berechtigungsnamen](research/infra-actions.md) und [Policy-Metadaten](research/v5-policy.md). Sie ersetzen weder den Negativtest noch eine wirksame Berechtigungsprüfung.
+
 ## 1. Vor dem ersten Azure-Schreibzugriff
 
 - Das [öffentliche Quellrepository](https://github.com/slawak/hpc-azure) enthält nur Prüfungen ohne Cloudzugriff. Den freigegebenen Code und die [OIDC-Probe](examples/agent-check.yml) für den Betrieb in ein kontrolliertes, **privates** Repository übernehmen. Nach der [OIDC-Anleitung](README.md#vertrauensstellung-für-den-agenten) das exakte Subjekt eines geschützten Environments ermitteln. Kein Vertrauen in einen beliebigen Branch, Pull Request oder das öffentliche Quellrepository. Keine Secrets aus anderen Projekten auf dem Runner.
@@ -50,6 +52,7 @@ if ($LASTEXITCODE) { throw 'Anmeldung fehlgeschlagen' }
 az account set --subscription $subscription
 if ($LASTEXITCODE) { throw 'Abonnement prüfen' }
 az account show --query '{tenant:tenantId,subscription:id,name:name}' -o table
+& ./tests/Infra.Tests.ps1 -CheckOperationsInSubscription $subscription
 & ./tests/VS50Guard.Tests.ps1 -CheckAliasesInSubscription $subscription
 & ./access/Invoke-AgentAccess.ps1 @access -Action Prepare -AcknowledgeAutoDelete
 ```

@@ -2,6 +2,14 @@
 
 **Windows Server 2025 · 6.3.8364.0 · DC01 · HN01 · CN01 und CN02 · Azure SQL Database**
 
+## AzureRM 5.16.0 und automatische Updateprüfung
+
+[Prüfbericht](agent/docs/HPC8364-AzureRM-5.16.0.md) · [PDF](agent/docs/HPC8364-AzureRM-5.16.0.pdf) · [Agentenrechte](agent/research/infra-actions.md) · [Azure Policy](agent/research/v5-policy.md) · [Dependabot und CI](agent/research/dependabot.md)
+
+Beide Laborzweige verwenden AzureRM **5.16.0** und Random **3.7.2**. Für einen neuen Versuch einen leeren State und eine neue Freigabe verwenden. Ein bestehendes Labor zuerst mit dem dazugehörigen alten Controller und Journal geordnet abbauen. Bei manueller Anmeldung die alte Umgebungsvariable `ARM_PROVIDER_ENHANCED_VALIDATION` vor Terraform entfernen. Auch `false` ist [in v5 unzulässig](https://github.com/hashicorp/terraform-provider-azurerm/blob/v5.16.0/internal/provider/provider.go#L483-L485). Die älteren Berichte dokumentieren den jeweiligen damaligen Stand.
+
+Dependabot prüft auf `main` wöchentlich Provider und GitHub Actions. Der Check **HPC CI** bewertet jeden PR ohne Azure-Anmeldung. Änderungen an den freigegebenen Laufzeitdateien vor dem Merge manuell prüfen. Die [optionale GitHub-Regel](agent/research/dependabot.md#den-check-für-main-verbindlich-machen) schränkt auch direkte Pushes ein und muss gesondert aktiviert werden.
+
 ## VisualStudio50 für das persönliche Azure-Testguthaben
 
 [Schrittfolge zum Start](agent/VisualStudio50.md) · [Prüfbericht](agent/docs/HPC8364-VisualStudio50.md) · [PDF](agent/docs/HPC8364-VisualStudio50.pdf) · [Abbau und Wiederherstellung](agent/research/vs50-expiry.md)
@@ -22,7 +30,7 @@ Der Git-Zweig `main` baut eine neue, isolierte AD-DS-Gesamtstruktur `hpc.test` m
 
 **Stand 18.12.2026.** Lokale Tests mit simulierten Windows- und Azure-Schnittstellen. Kein Deployment. [Bericht als Markdown](docs/HPC8364-ADCS-Laborbericht.md) · [PDF](docs/HPC8364-ADCS-Laborbericht.pdf) · [Abnahmeprotokoll](docs/Abnahme.md) · [Microsoft-Beispiel mit neuer Domäne](https://github.com/Azure/hpcpack-template/blob/dea762e0b8150a2fcf9788a8226a48e74f9cd366/Bicep/new-1hn-wincn-ad.bicep).
 
-**Mit neuem Verzeichnis und leerem Terraform-State beginnen.** Der Zweig `workgroup` enthält das unveränderte Labor ohne AD. Für einen Vergleich im Stamm `git worktree add ../hpc-workgroup workgroup` aufrufen. Vor einer Bereitstellung dort Umgebungsvariablen und Backend trennen. Beide Varianten haben überlappende Adressräume. Niemals einen bestehenden State oder ein Journal zwischen den Varianten übernehmen. Kein Peering, keine Vertrauensstellung und keine Synchronisierung mit einer vorhandenen Domäne.
+**Mit neuem Verzeichnis und leerem Terraform-State beginnen.** Der Zweig `workgroup` enthält das Vergleichslabor ohne AD, Agentenprofil oder Löschautomatik. Für einen Vergleich im Stamm `git worktree add ../hpc-workgroup workgroup` aufrufen. Vor einer Bereitstellung dort Umgebungsvariablen und Backend trennen. Beide Varianten haben überlappende Adressräume. Niemals einen bestehenden State oder ein Journal zwischen den Varianten übernehmen. Kein Peering, keine Vertrauensstellung und keine Synchronisierung mit einer vorhandenen Domäne.
 
 | Host | Private IP | Zweck |
 |---|---|---|
