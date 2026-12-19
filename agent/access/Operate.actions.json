@@ -1,8 +1,0 @@
-[
-  "Microsoft.Compute/virtualMachines/read",
-  "Microsoft.Compute/virtualMachines/instanceView/read",
-  "Microsoft.Compute/virtualMachines/restart/action",
-  "Microsoft.Compute/virtualMachines/runCommands/read",
-  "Microsoft.Compute/virtualMachines/runCommands/write",
-  "Microsoft.Compute/virtualMachines/runCommands/delete"
-]
