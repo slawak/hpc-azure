@@ -75,8 +75,19 @@ $localPlan = @{profile='Infra'; authentication='LocalCertificate'; labId='hpcwsl
 $localPlan.location='swedencentral'
 $localPlan.vmSizes=@('Standard_D4s_v5')
 $localPlan.principalId=[guid]::NewGuid().ToString()
+if ((Get-AccessPaths $localPlan).Lab -cne "/subscriptions/$($localPlan.subscriptionId)/resourceGroups/rg-hpcwsl-1234abcd") {
+    throw 'Existing local operator records must retain their generated resource group.'
+}
+$localPlan.resourceGroup = 'rg-hpc-test-05'
 $localPaths = Get-AccessPaths $localPlan
-$policy = (Get-PolicyBodies $localPlan $localPaths).definition.properties.policyRule
+$policyBodies = Get-PolicyBodies $localPlan $localPaths
+$policy = $policyBodies.definition.properties.policyRule
+$expectedScope = "/subscriptions/$($localPlan.subscriptionId)/resourceGroups/rg-hpc-test-05"
+if ($localPaths.Lab -cne $expectedScope -or $localPaths.Assignments.Group.scope -cne $expectedScope -or
+    !$localPaths.Guard.StartsWith("$expectedScope/providers/") -or
+    $policyBodies.assignment.properties.parameters.labScope.value -cne $expectedScope) {
+    throw 'The local role grant and guard must use the exact deployment group.'
+}
 if ([regex]::Matches(($policy | ConvertTo-Json -Depth 80),'-ca01').Count -ne 1) { throw 'Expected CA01 in the local VM gate only.' }
 $localRole = (Get-RoleBody $localPlan $localPaths).properties
 Assert-InfraAction -Actual $localRole.permissions[0].actions -Expected ($wanted + $localActions)

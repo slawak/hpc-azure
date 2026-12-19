@@ -1,4 +1,4 @@
-# Admin only. Control records contain IDs, not user-supplied ARM paths.
+# Control records contain IDs and validated names.
 # https://learn.microsoft.com/azure/role-based-access-control/best-practices
 function Test-IsVS50($Plan) { return ($Plan['edition'] -ceq 'VisualStudio50') }
 
@@ -68,11 +68,23 @@ function Assert-AccessPlan($Plan,[switch]$ForRevocation) {
     }
 }
 
+function Get-AccessResourceGroupName($Plan) {
+    if ($Plan['authentication'] -ceq 'LocalCertificate' -and $Plan.profile -ceq 'Infra' -and
+        $Plan.Contains('resourceGroup')) {
+        $name = $Plan.resourceGroup
+        if ($name -isnot [string] -or $name -cnotmatch '\Arg-[a-z0-9][a-z0-9-]{0,86}\z') {
+            throw 'Invalid local lab resource group name.'
+        }
+        return $name
+    }
+    return "rg-$($Plan.labId)"
+}
+
 function Get-AccessPaths($Plan) {
     $short = $Plan.lease.Substring(0,8)
     $sub = "/subscriptions/$($Plan.subscriptionId)"
     $auth = 'providers/Microsoft.Authorization'
-    $lab = "$sub/resourceGroups/rg-$($Plan.labId)"
+    $lab = "$sub/resourceGroups/$(Get-AccessResourceGroupName $Plan)"
     $control = "$sub/resourceGroups/rg-hpcctl-$short"
     $identity = "$control/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-agent-$($Plan.labId)"
     $assignments = @{}

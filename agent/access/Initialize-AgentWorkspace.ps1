@@ -18,6 +18,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Operator.Common.ps1"
+. "$PSScriptRoot/Access.Model.ps1"
 . "$PSScriptRoot/Lab.Source.ps1"
 if (Get-ChildItem 'Env:TF_CLI_ARGS*') { throw 'Clear Terraform argument overrides.' }
 $target = Get-OperatorPath $Destination -New -OutsideGit
@@ -32,7 +33,7 @@ foreach ($field in 'subscriptionId','tenantId','principalId','clientId') {
 foreach ($field in 'resourceGroup','location','prefix','labId','identityName','sqlServer') {
     if ($config[$field] -isnot [string]) { throw "Invalid manifest string $field." }
 }
-if ($config.resourceGroup -cne "rg-$($config.labId)" -or $config.clientId -eq $config.principalId -or
+if ($config.resourceGroup -cne (Get-AccessResourceGroupName $config) -or $config.clientId -eq $config.principalId -or
     $config.location -cnotmatch '\A[a-z][a-z0-9]{2,28}\z' -or
     $config.prefix -cnotmatch '\A[a-z][a-z0-9]{1,14}\z' -or
     $config.labId -cnotmatch ('\A' + $config.prefix + '-[0-9a-f]{8}\z') -or

@@ -100,7 +100,7 @@ $manifest = Read-OperatorJson $paths.Manifest
 foreach ($id in $manifest.subscriptionId, $manifest.tenantId, $manifest.principalId, $manifest.clientId) { Assert-AccessGuid $id }
 if ($manifest.authentication -cne 'LocalCertificate' -or $manifest.profile -cne 'Infra' -or
     $manifest.labId -cnotmatch '\A[a-z][a-z0-9]{1,14}-[a-f0-9]{8}\z' -or
-    $manifest.resourceGroup -cne "rg-$($manifest.labId)" -or $manifest.clientId -eq $manifest.principalId -or
+    $manifest.resourceGroup -cne (Get-AccessResourceGroupName $manifest) -or $manifest.clientId -eq $manifest.principalId -or
     $manifest['hpcLicenseAccepted'] -isnot [bool] -or !$manifest.hpcLicenseAccepted) {
     throw 'Expected an operator-issued local lab manifest.'
 }

@@ -47,7 +47,7 @@ Neue Labore verwenden standardmäßig `swedencentral`. Ein vorhandenes Labor beh
 
 Bleibe für die Azure-Vorbereitung in der regulären PowerShell-Sitzung im Stamm der Betreiberkopie. Wähle das Azure-Public-Testabonnement. Prüfe verfügbare vCPUs der VM-Familie und Region sowie Bereitstellbarkeit von Windows Server und Azure SQL. Das lokale Labor erstellt fünf VMs, sieben Datenbanken und ein NAT-Gateway. Bei Standard_D4s_v5 müssen regional und in der DSv5-Familie jeweils 20 vCPUs frei sein. CA01 (10.77.0.5) bleibt in einer Arbeitsgruppe mit Azure-DNS. Nur die drei HPC-Mitglieder verwenden DC01 als DNS-Server. Plane die Kosten und genügend Zeit für Aufbau, Test und Abbau innerhalb der Zertifikatslaufzeit ein. Das Zertifikatsende begrenzt neue Anmeldungen. Laufende Azure-Ressourcen verursachen bis zur Löschung Kosten. [Azure-Voraussetzungen](../infra/README.md#vor-dem-ersten-plan)
 
-Das Betreiberkonto braucht Rechte für die Ressourcengruppe, benutzerdefinierte Rolle, Rollenzuweisung und Policy sowie für die Entra-Anwendung und ihren Dienstprinzipal. Als Ziel für den negativen Lesetest verwende eine zweite, bestehende Gruppe im selben Abonnement. Im Beispiel ist das `rg-hpc-test` aus dem Reader-Versuch. Der Initialisierer liest diese Gruppe mit dem Betreiberkonto und erstellt eine separate Laborgruppe für den Aufbau. Registriere erforderliche Ressourcenanbieter vorab auf Abonnementsebene. Lies vor `Prepare` die HPC-Pack-Lizenzbedingungen und gib `-AcceptHpcLicense` bei Zustimmung einmal für den unbeaufsichtigten Test an. [Entra-Zertifikate](https://learn.microsoft.com/en-us/graph/applications-how-to-add-certificate) · [HPC-Pack-Lizenzbedingungen](https://www.microsoft.com/en-us/download/details.aspx?id=108895)
+Das Betreiberkonto braucht Rechte für die Ressourcengruppe, benutzerdefinierte Rolle, Rollenzuweisung und Policy sowie für die Entra-Anwendung und ihren Dienstprinzipal. `BoundaryResourceGroup` bezeichnet eine bestehende Gruppe im selben Abonnement für den negativen Lesetest. Im Beispiel ist das `rg-hpc-test-probe`. Der Initialisierer legt die separate Laborgruppe `rg-hpc-test-05` aus `ResourceGroupName` an. Lass den Namen vor der ersten Einrichtung frei. Bei einem Wiederholungsversuch muss die vorhandene Gruppe zum Betreiberjournal passen. Ohne `ResourceGroupName` erzeugt der Initialisierer den Gruppennamen aus der Laborkennung wie bisher. Registriere erforderliche Ressourcenanbieter vorab auf Abonnementsebene. Lies vor `Prepare` die HPC-Pack-Lizenzbedingungen und gib `-AcceptHpcLicense` bei Zustimmung einmal für den unbeaufsichtigten Test an. [Entra-Zertifikate](https://learn.microsoft.com/en-us/graph/applications-how-to-add-certificate) · [HPC-Pack-Lizenzbedingungen](https://www.microsoft.com/en-us/download/details.aspx?id=108895)
 
 ```powershell
 az account set --subscription '<ID des Testabonnements>'
@@ -58,11 +58,12 @@ $azure = @{
     TenantId = $account.tenantId
 }
 $settings = @{
-    Prefix = 'hpcwsl'
+    Prefix = 'hpcwsl05'
     Location = 'swedencentral'
     VmSize = 'Standard_D4s_v5'
     LifetimeMinutes = 360
-    BoundaryResourceGroup = 'rg-hpc-test'
+    ResourceGroupName = 'rg-hpc-test-05'
+    BoundaryResourceGroup = 'rg-hpc-test-probe'
     AcceptHpcLicense = $true
 }
 az vm list-usage --subscription $account.id --location $settings.Location -o table
@@ -76,6 +77,9 @@ Prüfe vor `Prepare` die [SQL-Verfügbarkeit für dieses Abonnement](https://lea
 ```powershell
 ./agent/tests/Infra.Tests.ps1 -CheckOperationsInSubscription $account.id -IncludeLocalLab
 ./agent/tests/Guard.Tests.ps1 -CheckAliasesInSubscription $account.id
+if ((az group exists --subscription $account.id --name $settings.BoundaryResourceGroup -o tsv) -eq 'false') {
+    az group create --subscription $account.id --name $settings.BoundaryResourceGroup --location $settings.Location -o none
+}
 ./agent/examples/Initialize-LocalAzureLab.ps1 @azure @settings -Action Prepare -WhatIf
 ```
 
@@ -84,7 +88,9 @@ Führe `Prepare` erst nach Prüfung des Abonnements und der Kosten aus. Der Init
 ```powershell
 $lab = ./agent/examples/Initialize-LocalAzureLab.ps1 @azure @settings -Action Prepare
 $lab
-if ($lab.Phase -cne 'Active') { throw 'Bereite das Labor bis zur Phase Active vor.' }
+if ($lab.Phase -cne 'Active' -or $lab.Group -cne $settings.ResourceGroupName) {
+    throw 'Prüfe die Phase und den Namen der Laborgruppe.'
+}
 $target = @{ ConfirmLab = $lab.LabId }
 ./agent/examples/Initialize-LocalAzureLab.ps1 @azure @target -Action Audit
 codex sandbox -C $agentRepo -P hpc-lab -- $launcher -Action Check

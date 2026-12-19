@@ -4,6 +4,7 @@
 param([Parameter(Mandatory)][string]$Manifest)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+. "$PSScriptRoot/Access.Model.ps1"
 $target = Get-Content -Raw -LiteralPath $Manifest | ConvertFrom-Json -AsHashtable
 $local = $target['authentication'] -ceq 'LocalCertificate'
 $probeGroup = if ($local) { $target['boundaryResourceGroup'] } else { $target['controlResourceGroup'] }
@@ -12,7 +13,7 @@ $probePattern = if ($local) { '\A[a-z0-9][a-z0-9-]{0,89}\z' } else { '\Arg-hpcct
 if ($target.subscriptionId -ne $env:ARM_SUBSCRIPTION_ID -or $target.tenantId -ne $env:ARM_TENANT_ID -or
     $target.clientId -ne $env:ARM_CLIENT_ID -or $target.profile -cnotin 'Operate','Infra' -or
     $target.labId -cnotmatch '\A[a-z][a-z0-9]{1,14}-[a-f0-9]{8}\z' -or
-    $target.resourceGroup -cne "rg-$($target.labId)" -or
+    $target.resourceGroup -cne (Get-AccessResourceGroupName $target) -or
     $probeGroup -cnotmatch $probePattern -or $probeGroup -eq $target.resourceGroup -or
     ($local -and ($target.profile -cne 'Infra' -or $target['edition']))) { throw 'Unexpected probe target.' }
 

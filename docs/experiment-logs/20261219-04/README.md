@@ -68,10 +68,10 @@ The five-VM configuration is implemented in the agent worktree. Terraform 1.17.3
 
 ### Operator handoff for Run 05
 
-Use a regular WSL PowerShell terminal with the subscription owner’s Azure login. The sandbox cannot change the guard policy, role, certificate lifetime or read-only handoff. Run 04’s four-VM allocation expires at 00:11 UTC on 20 December.
+Use a regular WSL PowerShell terminal with the subscription owner’s Azure login. The operator sets the guard policy, role, certificate lifetime and read-only handoff.
 
-1. Stop the agent before changing its handoff. Review the agent worktree changes and bring the operator checkout to the same reviewed revision, especially `Access.Model.ps1` and `Initialize-LocalAzureLab.ps1`. Record the commit. Keep Run 04’s private state and operator journal together in protected storage. Preserve its group and principal. Do not overwrite or reuse its handoff. The initializer supports one active local record. Move both previous local state directories (`~/.local/state/hpc-azure-lab` and `~/.local/state/hpc-azure-lab-operator`) out of their active paths as a pair before creating a fresh allocation. Retain the old record for later retirement.
-2. Follow [local sandbox setup](../../../agent/LocalCodex.md#1-werkzeuge-und-sandbox-vorbereiten) to recreate the launcher, private directories and provider mirror. Verify the five provider tests. In [Azure preparation](../../../agent/LocalCodex.md#2-azure-vorbereiten-und-die-rechte-prüfen), confirm the budget, 20 free regional vCPUs and 20 free DSv5 vCPUs, then run the operation and alias checks. Use the existing test subscription and negative boundary group.
+1. Stop the agent before changing its handoff. Verify that the operator checkout on `codex/local-lab-run-04` and the agent worktree on `codex/local-lab-run-05` use the same reviewed commit. With Run 04 in phase `Cleaned`, archive both private directories (`~/.local/state/hpc-azure-lab` and `~/.local/state/hpc-azure-lab-operator`) together under a mode-0700 directory before creating a fresh allocation. The initializer supports one active local record.
+2. Follow [local sandbox setup](../../../agent/LocalCodex.md#1-werkzeuge-und-sandbox-vorbereiten) to recreate the launcher, private directories and provider mirror. Verify the five provider tests. In the test subscription, confirm the budget, SQL availability, 20 free regional vCPUs and 20 free DSv5 vCPUs, then run the operation and alias checks. Create `rg-hpc-test-probe` if needed and leave it empty. Reserve the unused name `rg-hpc-test-05` for `Prepare` to create and mark. [Azure preparation](../../../agent/LocalCodex.md#2-azure-vorbereiten-und-die-rechte-prüfen)
 3. In the setup shell, use the following settings after defining `$azure`, `$agentRepo` and `$launcher` as in the guide. The 180-minute credential gives time for handoff and cleanup. The paid test remains limited to 120 minutes.
 
 ```powershell
@@ -80,17 +80,20 @@ $settings = @{
     Location = 'swedencentral'
     VmSize = 'Standard_D4s_v5'
     LifetimeMinutes = 180
-    BoundaryResourceGroup = 'rg-hpc-test-04'
+    ResourceGroupName = 'rg-hpc-test-05'
+    BoundaryResourceGroup = 'rg-hpc-test-probe'
     AcceptHpcLicense = $true
 }
 ./agent/examples/Initialize-LocalAzureLab.ps1 @azure @settings -Action Prepare -WhatIf
 $lab = ./agent/examples/Initialize-LocalAzureLab.ps1 @azure @settings -Action Prepare
-if ($lab.Phase -cne 'Active') { throw 'Setup incomplete' }
+if ($lab.Phase -cne 'Active' -or $lab.Group -cne $settings.ResourceGroupName) {
+    throw 'Check the setup phase and deployment group.'
+}
 ./agent/examples/Initialize-LocalAzureLab.ps1 @azure -ConfirmLab $lab.LabId -Action Audit
 codex sandbox -C $agentRepo -P hpc-lab -- $launcher -Action Check
 ```
 
-Confirm the boundary group exists and the HPC terms remain accepted before running the block. The local profile generates both role additions and the CA01 allowlist entry. Expect a successful audit, an explicit boundary denial and zero deployed resources. Resume the agent with the new handoff and enough lease time. Do not paste credentials or start a second deployment.
+Confirm the boundary group exists and the HPC terms remain accepted before running the block. The local profile adds the CA01 allowlist entry and scopes the role assignment and policy to `rg-hpc-test-05`. Expect a successful audit, an explicit denial on `rg-hpc-test-probe` and zero deployed resources. Start the agent with the new handoff and enough lease time.
 
 ### Run 05 execution plan
 
