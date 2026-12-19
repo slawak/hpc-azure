@@ -4,6 +4,8 @@
 
 [Bericht](docs/HPC8364-VisualStudio50.md) · [PDF](docs/HPC8364-VisualStudio50.pdf) · [Rollen und Voraussetzungen](docs/Abnahme.md) · [Betriebsgrenzen](research/vs50-guard.md) · [Kosten](research/vs50-preflight.md) · [Ablaufsteuerung](research/vs50-expiry.md)
 
+Für die erste Fehlersuche in WSL steht der [lokale Codex-Lauf](LocalCodex.md) mit einem separaten Dienstprinzipal zur Verfügung. Beim lokalen Lauf legt der Betreiber das Zeitfenster fest. Codex führt den Test und den anschließenden Abbau der Laborressourcen selbständig aus.
+
 **AzureRM 5.16.0.** Die [Migrationsprüfung](docs/HPC8364-AzureRM-5.16.0.md) gilt für neue Versuche mit leerem State. Ein vorheriges Labor einschließlich der Föderation und Rollenzuweisungen mit dem damaligen Controller und dem dazugehörigen Journal abbauen. Den neuen Stand separat freigeben. Die Leseprüfungen in Abschnitt 2 kontrollieren [Berechtigungsnamen](research/infra-actions.md) und [Policy-Metadaten](research/v5-policy.md). Sie ersetzen weder den Negativtest noch eine wirksame Berechtigungsprüfung.
 
 ## 1. Vor dem ersten Azure-Schreibzugriff

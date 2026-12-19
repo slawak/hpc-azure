@@ -7,6 +7,7 @@ function Read-LabSource {
     $sourceItem = Get-Item -LiteralPath $Source -Force
     $pins = Get-Content -Raw -LiteralPath "$PSScriptRoot/Lab.files.json" | ConvertFrom-Json -AsHashtable
     $reviewedUpdates = @(
+        '.gitignore'
         'src/guest/Certificates.ps1'
         'infra/.terraform.lock.hcl'
         'infra/versions.tf'
@@ -41,7 +42,7 @@ function Read-LabSource {
                 try { $inputFile.CopyTo($buffer); $data = $buffer.ToArray() }
                 finally { $inputFile.Dispose(); $buffer.Dispose() }
                 if ($name -cin $reviewedUpdates) {
-                    # Never reintroduce the old guest import or 4.x provider from an archive.
+                    # Preserve reviewed fixes and local state exclusions when starting from an archive.
                     $patched = Get-OperatorPath (Join-Path $PSScriptRoot "../../$name")
                     $data = [IO.File]::ReadAllBytes($patched)
                 }

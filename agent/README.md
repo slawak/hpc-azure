@@ -1,10 +1,59 @@
 # Agentenzugriff für das HPC-Labor
 
-Ein Administrator legt fest, welche Azure-Ressourcen der Agent verwenden darf. Der Agent meldet sich aus einem geschützten GitHub-Workflow über OpenID Connect (OIDC) an. Azure stellt dafür eine eigene verwaltete Identität bereit. Ein dauerhaftes Kennwort für die Anmeldung entfällt.
+Ein Administrator legt fest, welche Azure-Ressourcen der Agent verwenden darf. Der [lokale Codex-Lauf in WSL](LocalCodex.md) nutzt einen eigenen Dienstprinzipal mit kurzlebigem Zertifikat. Für GitHub-Läufe meldet sich der Agent aus einem geschützten Workflow über OpenID Connect (OIDC) mit einer eigenen verwalteten Identität an.
 
-**Für das persönliche Visual-Studio-Guthaben nutze die [Anleitung zu VisualStudio50](VisualStudio50.md).** Sie beschreibt die Frist, den geprüften Terraform-Plan und die automatische Löschung. Die folgenden Schritte gelten für `Operate` und `Infra`. Bei beiden Profilen muss der Administrator den Abbau selbst sicherstellen.
+Für GitHub-Läufe mit dem persönlichen Visual-Studio-Guthaben beschreibt [VisualStudio50](VisualStudio50.md) die Frist, den geprüften Terraform-Plan und die automatische Gruppenlöschung. Beim lokalen Lauf führt Codex den gesamten Test einschließlich des Abbaus der Laborressourcen aus. Bei den regulären GitHub-Profilen `Operate` und `Infra` übernimmt der Betreiber den Abbau.
 
-## Profil wählen
+## Lokale Codex-Sandbox in WSL
+
+Führe beide Skripte im Stamm des Repositorys in einer regulären PowerShell-Sitzung ab Version 7.4 aus. Installiere Codex in WSL. Für den Azure-Lesetest braucht das Beispiel die Linux-Paketinstallation der Azure CLI unter `/opt/az`.
+
+### Sandbox erzeugen
+
+Starte [Initialize-LocalCodexSandbox.ps1](examples/Initialize-LocalCodexSandbox.ps1).
+
+```powershell
+./agent/examples/Initialize-LocalCodexSandbox.ps1
+codex sandbox -P hpc-local -- /usr/bin/printenv AZURE_CONFIG_DIR
+```
+
+Der Initialisierer übernimmt die genauen Pfade der installierten Codex-Programme und verwendet `~/.local/state/hpc-azure-agent-az` für die Azure CLI der Sandbox. Die Ausgabe des zweiten Befehls zeigt den absoluten Pfad zu diesem Verzeichnis. Das Azure-CLI-Verzeichnis des Betreibers bleibt außerhalb der Sandbox.
+
+Bearbeite und versioniere die [Vorlage](../.codex/config.toml.template). Git ignoriert die erzeugte `.codex/config.toml` mit den lokalen Pfaden. Führe den Initialisierer nach einem Wechsel der Node- oder Codex-Installation erneut aus und starte eine neue Codex-Sitzung. Prüfe eine vorhandene handgeschriebene Konfiguration, bevor du sie einmalig mit `-ReplaceExisting` ersetzt.
+
+`hpc-local` ist das Standardprofil für lokale Arbeit ohne Netzwerkzugriff. Wähle mit `/permissions` das Profil `hpc-azure` für den Azure-Lesetest. Der Initialisierer erzeugt mit `-EnableLocalLab` zusätzlich das Profil `hpc-lab`, den privaten Provider-Mirror-Pfad und den Starter für Terraform und PowerShell. [Lokaler Laboraufbau](LocalCodex.md#1-werkzeuge-und-sandbox-vorbereiten)
+
+### Azure-Lesezugriff einrichten
+
+[Initialize-LocalAzureReader.ps1](examples/Initialize-LocalAzureReader.ps1) legt eine leere Ressourcengruppe an, registriert einen eigenen Dienstprinzipal mit einem sieben Tage gültigen Zertifikat und weist ihm `Reader` an dieser Gruppe zu. Damit kann der Agent die Gruppe über Azure Resource Manager abfragen. Für den vollständigen lokalen Test verwendet [Initialize-LocalAzureLab.ps1](examples/Initialize-LocalAzureLab.ps1) eine eigene Identität und neue Ressourcengruppen. [Ablauf in WSL](LocalCodex.md)
+
+Wähle im Betreiberterminal ein Azure-Public-Testabonnement und einen freien Gruppennamen. Das Betreiberkonto benötigt Rechte zum Erstellen der Gruppe, zum Registrieren der Entra-Anwendung und ihres Dienstprinzipals sowie zur Rollenzuweisung an der Gruppe. Prüfe mit `-WhatIf` zuerst das Ziel und die getrennte CLI-Konfiguration.
+
+```powershell
+az account set --subscription '<ID des Testabonnements>'
+az account show --query '{Name:name,SubscriptionId:id,TenantId:tenantId}' -o table
+
+$reader = @{
+    SubscriptionId    = '<ID des Testabonnements>'
+    ResourceGroupName = 'rg-hpc-codex-reader'
+    Location          = 'westeurope'
+}
+./agent/examples/Initialize-LocalAzureReader.ps1 @reader -WhatIf
+```
+
+Führe die Einrichtung nach der Prüfung mit denselben Werten aus.
+
+```powershell
+./agent/examples/Initialize-LocalAzureReader.ps1 @reader
+codex sandbox -P hpc-azure -- /usr/bin/az account show --query '{SubscriptionId:id,Principal:user.name,PrincipalType:user.type}' -o table
+codex sandbox -P hpc-azure -- /usr/bin/az group show --subscription $reader.SubscriptionId --name $reader.ResourceGroupName --query '{Group:name,Region:location}' -o table
+```
+
+Die Kontoprüfung zeigt unter `PrincipalType` den Wert `servicePrincipal` und unter `Principal` die `ApplicationId` aus der Einrichtung. Der letzte Befehl zeigt die gewählte Ressourcengruppe. Bei einer Unterbrechung führe den Initialisierer nach Behebung des Fehlers mit denselben Werten erneut aus. Azure kann einige Minuten brauchen, bis die neue Rollenzuweisung wirksam ist.
+
+Bewahre den ausgegebenen `OperatorRecord` mit den Kennungen für Wiederaufnahme und Abbau auf. Er liegt außerhalb des Agentenverzeichnisses. Zertifikat und Anmeldung liegen im privaten Azure-CLI-Verzeichnis der Sandbox. Entziehe nach dem Test die Reader-Zuweisung und entferne die dafür erstellte Entra-Anwendung sowie die leere Gruppe. Die Azure-Objekte bleiben auch nach Ablauf des Zertifikats bis zum Abbau bestehen.
+
+## GitHub-Profil wählen
 
 | Entscheidung | Operate | Infra |
 |---|---|---|

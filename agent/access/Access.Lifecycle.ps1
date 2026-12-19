@@ -271,7 +271,7 @@ function Remove-AgentControl($Plan,$Paths,$Directory) {
             Remove-AdminObject $Paths.Policy '2023-04-01'
         }
     }
-    if (Invoke-AdminArm GET $Paths.Control '2022-09-01' -Optional) {
+    if ($Paths['Control'] -and (Invoke-AdminArm GET $Paths.Control '2022-09-01' -Optional)) {
         Assert-MarkedGroup $Plan $Paths $Paths.Control
         $items = Invoke-AdminArm GET "$($Paths.Control)/resources" '2021-04-01'
         if (@($items.value).Count -or $items['nextLink']) { throw 'Control group is not empty.' }

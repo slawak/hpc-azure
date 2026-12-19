@@ -1,0 +1,299 @@
+#requires -Version 7.4
+<#
+.SYNOPSIS
+    Prepare or decommission one disposable Azure Infra lab for local Codex.
+.DESCRIPTION
+    Run in the operator terminal using a trusted checkout and the operator's Azure
+    CLI login. The agent's copy of this script has no access to the operator record.
+    Stop the agent before modifying or removing its Azure handoff.
+#>
+[CmdletBinding(SupportsShouldProcess)]
+param(
+    [Parameter(Mandatory)][ValidateSet('Prepare','Audit','Revoke','Cleanup')]
+    [string]$Action,
+    [Parameter(Mandatory)][guid]$SubscriptionId,
+    [Parameter(Mandatory)][guid]$TenantId,
+    [ValidatePattern('\A[a-z][a-z0-9]{1,14}\z')][string]$Prefix = 'hpcwsl',
+    [ValidatePattern('\A[a-z][a-z0-9]{2,28}\z')][string]$Location = 'westeurope',
+    [ValidatePattern('\AStandard_[A-Za-z0-9_]{2,48}\z')][string]$VmSize = 'Standard_D4s_v5',
+    [ValidateRange(60,360)][int]$LifetimeMinutes = 180,
+    [ValidatePattern('\A[a-z0-9][a-z0-9-]{0,89}\z')][string]$BoundaryResourceGroup = 'rg-hpc-test',
+    [string]$ConfirmLab,
+    [switch]$AcceptHpcLicense
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+. "$PSScriptRoot/../access/Operator.Common.ps1"
+. "$PSScriptRoot/../access/LocalHpc.Common.ps1"
+. "$PSScriptRoot/../access/Access.Model.ps1"
+. "$PSScriptRoot/../access/Access.Arm.ps1"
+. "$PSScriptRoot/../access/Access.Lifecycle.ps1"
+
+if (!$IsLinux) { throw 'Use the regular WSL operator terminal.' }
+Assert-AccessGuid "$SubscriptionId"
+Assert-AccessGuid "$TenantId"
+if (($Action -eq 'Prepare') -ne [bool]$AcceptHpcLicense) {
+    throw 'Use -AcceptHpcLicense with Prepare after reviewing the HPC Pack terms for the unattended lab.'
+}
+$local = Get-LocalHpcPaths
+foreach ($directory in $local.Operator, $local.Handoff, $local.Auth, $local.Work) {
+    $null = Get-OperatorPath $directory -OutsideGit
+    Assert-OperatorPrivate $directory
+}
+
+function Invoke-SetupAz([string[]]$Arguments) {
+    $raw = & $script:AdminCli @Arguments --only-show-errors --output json
+    if ($raw) { return ($raw -join "`n") | ConvertFrom-Json -AsHashtable }
+}
+
+function Save-LocalControl {
+    Write-LocalHpcFile $local.Control ($record | ConvertTo-Json -Depth 20)
+}
+
+function Find-LocalApplication {
+    $apps = @(Invoke-SetupAz @('ad','app','list','--filter',"displayName eq '$applicationName'"))
+    if ($apps.Count -gt 1) { throw 'The recorded application name is ambiguous.' }
+    if (!$apps.Count) { return }
+    $app = $apps[0]
+    Assert-AccessGuid $app.id
+    Assert-AccessGuid $app.appId
+    if ($app.displayName -cne $applicationName -or $app.signInAudience -cne 'AzureADMyOrg' -or
+        ($record.applicationId -and ($app.id -ne $record.applicationId -or $app.appId -ne $record.clientId))) {
+        throw 'Entra application differs from the control record.'
+    }
+    return $app
+}
+
+function Find-LocalPrincipal([string]$ClientId) {
+    Assert-AccessGuid $ClientId
+    $entries = @(Invoke-SetupAz @('ad','sp','list','--filter',"appId eq '$ClientId'"))
+    if ($entries.Count -gt 1) { throw 'The recorded service principal is ambiguous.' }
+    if (!$entries.Count) { return }
+    $identity = $entries[0]
+    Assert-AccessGuid $identity.id
+    if ($identity.appId -ne $ClientId -or $identity.appOwnerOrganizationId -ne $record.tenantId -or
+        $identity.servicePrincipalType -cne 'Application' -or ($record.principalId -and $identity.id -ne $record.principalId)) {
+        throw 'Entra service principal differs from the control record.'
+    }
+    return $identity
+}
+
+function New-LocalCertificate([string]$Pem, [datetimeoffset]$Expiry) {
+    $key = [Security.Cryptography.RSA]::Create(2048)
+    try {
+        $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
+            "CN=$($record.labId)", $key, [Security.Cryptography.HashAlgorithmName]::SHA256,
+            [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $cert = $request.CreateSelfSigned([datetimeoffset]::UtcNow.AddMinutes(-5), $Expiry)
+        try { Write-LocalHpcFile $Pem ($key.ExportPkcs8PrivateKeyPem() + "`n" + $cert.ExportCertificatePem() + "`n") }
+        finally { $cert.Dispose() }
+    } finally { $key.Dispose() }
+}
+
+function Publish-LocalCertificate([string]$Pem) {
+    $uri = "https://graph.microsoft.com/v1.0/applications/$($record.applicationId)"
+    $read = $uri + '?$select=id,appId,keyCredentials,passwordCredentials'
+    $credentials = Invoke-SetupAz @('rest','--method','get','--url',$read)
+    if ($credentials.id -ne $record.applicationId -or $credentials.appId -ne $record.clientId -or
+        $credentials.passwordCredentials.Count -or $credentials.keyCredentials.Count -gt 1) {
+        throw 'Unexpected application credentials.'
+    }
+    $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPemFile((Get-OperatorPath $Pem))
+    try {
+        $thumbprint = [Convert]::ToBase64String($cert.GetCertHash())
+        if (!$credentials.keyCredentials.Count) {
+            $body = @{keyCredentials=@(@{
+                type='AsymmetricX509Cert'; usage='Verify'; displayName=$cert.Subject
+                startDateTime=$cert.NotBefore.ToUniversalTime().ToString('o')
+                endDateTime=$cert.NotAfter.ToUniversalTime().ToString('o')
+                key=[Convert]::ToBase64String($cert.RawData)
+            })} | ConvertTo-Json -Depth 6 -Compress
+            $null = Invoke-SetupAz @('rest','--method','patch','--url',$uri,'--body',$body)
+            $credentials = Invoke-SetupAz @('rest','--method','get','--url',$read)
+        }
+        if ($credentials.keyCredentials.Count -ne 1 -or $credentials.passwordCredentials.Count -or
+            $credentials.keyCredentials[0].customKeyIdentifier -cne $thumbprint -or
+            [datetimeoffset]$credentials.keyCredentials[0].endDateTime -ne [datetimeoffset]$cert.NotAfter) {
+            throw 'Entra certificate readback differed from the local certificate. Review propagation and retry.'
+        }
+    } finally { $cert.Dispose() }
+}
+
+$lock = Enter-LocalHpcLock $local.Operator
+try {
+    $hasRecord = Test-Path -LiteralPath $local.Control
+    if ($hasRecord) {
+        $record = Read-OperatorJson $local.Control
+        if ($record.authentication -cne 'LocalCertificate' -or $record.profile -cne 'Infra' -or
+            $record.subscriptionId -ne "$SubscriptionId" -or $record.tenantId -ne "$TenantId") {
+            throw 'The operator record belongs to a different tenant, subscription or workflow.'
+        }
+        # Structural validation only. The local workflow has its own trust and phases.
+        Assert-AccessPlan $record -ForRevocation
+        if ($record.applicationId) { Assert-AccessGuid $record.applicationId; Assert-AccessGuid $record.clientId }
+        if ($Action -eq 'Prepare') {
+            if ($record.phase -notin 'Preparing','Granting','Active' -or $record.prefix -cne $Prefix -or
+                $record.location -cne $Location -or $record.vmSizes[0] -cne $VmSize -or $record.lifetimeMinutes -ne $LifetimeMinutes -or
+                $record['boundaryResourceGroup'] -cne $BoundaryResourceGroup -or $record['hpcLicenseAccepted'] -ne $true) {
+                throw 'Use the original setup parameters, or finish teardown and archive the previous run.'
+            }
+        } elseif ($ConfirmLab -cne $record.labId) { throw "Supply -ConfirmLab $($record.labId)." }
+    } elseif ($Action -eq 'Prepare') {
+        if ((Get-ChildItem -LiteralPath $local.Auth -Force) -or
+            (Test-Path -LiteralPath $local.Runtime) -or (Test-Path -LiteralPath $local.Manifest)) {
+            throw 'Use fresh local lab directories and an empty agent CLI cache.'
+        }
+        $record = @{
+            format=1; profile='Infra'; authentication='LocalCertificate'; phase='Preparing'
+            subscriptionId="$SubscriptionId"; tenantId="$TenantId"; prefix=$Prefix; location=$Location
+            labId="$Prefix-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+            vmSizes=@($VmSize); lifetimeMinutes=$LifetimeMinutes; expiresUtc=''
+            boundaryResourceGroup=$BoundaryResourceGroup; hpcLicenseAccepted=$true
+            lease=[guid]::NewGuid().ToString(); role=[guid]::NewGuid().ToString()
+            grants=@{Group=[guid]::NewGuid().ToString()}; hashes=@{}
+            applicationId=''; clientId=''; principalId=''
+        }
+        $record.hashes = Get-DefinitionHashes $record
+    } else { throw 'No local lab operator record. Start with Prepare.' }
+
+    $azure = Get-AccessPaths $record
+    $applicationName = "hpc-wsl-$($record.lease)"
+    $operatorPem = Join-Path $local.Operator 'certificate.pem'
+    $agentPem = Join-Path $local.Auth 'certificate.pem'
+    if (!$PSCmdlet.ShouldProcess("$($record.labId) in $SubscriptionId", $Action)) { return }
+
+    Connect-BootstrapAccount $record
+    if ($Action -in 'Prepare','Audit') {
+        $probeGroup = $record['boundaryResourceGroup']
+        if ($probeGroup -cnotmatch '\A[a-z0-9][a-z0-9-]{0,89}\z' -or $probeGroup -eq "rg-$($record.labId)") {
+            throw 'Supply a distinct existing group for the read-only authorization probe.'
+        }
+        $probeId = "$($azure.Subscription)/resourceGroups/$probeGroup"
+        $probe = Invoke-AdminArm GET $probeId '2022-09-01'
+        if ($probe.id -ne $probeId) { throw 'The boundary probe group differs from the requested group.' }
+    }
+    if ($Action -eq 'Prepare') {
+        $definitionHashes = Get-DefinitionHashes $record
+        Assert-MatchingObject $definitionHashes $record.hashes 'reviewed Infra definitions'
+        if ($record.expiresUtc -and [datetimeoffset]$record.expiresUtc -le [datetimeoffset]::UtcNow) {
+            throw 'The access window expired. Revoke and clean up this lab.'
+        }
+        if (!$hasRecord) { Save-LocalControl }
+        Assert-AdminProviders $record $azure
+        Assert-TargetBoundary $record $azure -Create:($record.phase -eq 'Preparing')
+        if ($record.phase -eq 'Preparing') { Assert-TargetBoundary $record $azure -Empty }
+
+        $app = Find-LocalApplication
+        if (!$app -and !$record.applicationId) {
+            $app = Invoke-SetupAz @('ad','app','create','--display-name',$applicationName,'--sign-in-audience','AzureADMyOrg')
+        }
+        if (!$app) { throw 'The recorded application is unavailable.' }
+        Assert-AccessGuid $app.id
+        Assert-AccessGuid $app.appId
+        $record.applicationId = $app.id
+        $record.clientId = $app.appId
+        Save-LocalControl
+        $identity = Find-LocalPrincipal $record.clientId
+        if (!$identity -and !$record.principalId) {
+            $identity = Invoke-SetupAz @('ad','sp','create','--id',$record.clientId)
+        }
+        if (!$identity -or $identity.appId -ne $record.clientId -or $identity.appOwnerOrganizationId -ne $record.tenantId) {
+            throw 'The recorded service principal is unavailable or foreign.'
+        }
+        Assert-AccessGuid $identity.id
+        $record.principalId = $identity.id
+        Save-LocalControl
+
+        Assert-RoleBinding $record $azure -Create:($record.phase -eq 'Preparing')
+        Assert-GuardBinding $record $azure -Create:($record.phase -eq 'Preparing')
+        $assignment = $azure.Assignments.Group
+        if ($record.phase -eq 'Preparing') {
+            Assert-ExistingAssignments $record $azure
+            Test-GuardDeny $record $azure
+            $record.phase = 'Granting'
+            $record.expiresUtc = [datetimeoffset]::UtcNow.AddMinutes($LifetimeMinutes).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+            Save-LocalControl
+        }
+        if ($record.phase -eq 'Granting' -and !(Invoke-AdminArm GET $assignment.id '2022-04-01' -Optional)) {
+            $null = Invoke-AdminArm PUT $assignment.id '2022-04-01' @{properties=@{
+                principalId=$record.principalId; principalType='ServicePrincipal'; roleDefinitionId=$azure.Role
+            }}
+        }
+        Assert-ExistingAssignments $record $azure -Enabled
+        if (!(Test-Path -LiteralPath $operatorPem)) {
+            if ($record.phase -eq 'Active') { throw 'The operator certificate is missing.' }
+            New-LocalCertificate $operatorPem ([datetimeoffset]$record.expiresUtc)
+        }
+        Publish-LocalCertificate $operatorPem
+        Write-LocalHpcFile $agentPem ([IO.File]::ReadAllText((Get-OperatorPath $operatorPem)))
+        $manifest = [ordered]@{
+            authentication=$record.authentication; profile=$record.profile; labId=$record.labId; prefix=$record.prefix
+            tenantId=$record.tenantId; subscriptionId=$record.subscriptionId; location=$record.location; vmSizes=@($record.vmSizes)
+            clientId=$record.clientId; principalId=$record.principalId; resourceGroup="rg-$($record.labId)"
+            boundaryResourceGroup=$record.boundaryResourceGroup; hpcLicenseAccepted=$record.hpcLicenseAccepted
+            accessResourceIds=@($azure.Guard, $azure.Assignments.Group.id)
+            sqlServer="sql-$($record.labId)"; identityName="id-agent-$($record.labId)"
+            localExpiresUtc=$record.expiresUtc; localLease=$record.lease
+        }
+        Write-LocalHpcFile $local.Manifest ($manifest | ConvertTo-Json -Depth 8)
+        $record.phase = 'Active'
+        Save-LocalControl
+    } elseif ($Action -eq 'Audit') {
+        if ($record.phase -ne 'Active') { throw 'Audit requires an active local lab.' }
+        Assert-TargetBoundary $record $azure
+        Assert-RoleBinding $record $azure
+        Assert-GuardBinding $record $azure
+        Assert-ExistingAssignments $record $azure -Enabled
+        if (!(Find-LocalApplication) -or !(Find-LocalPrincipal $record.clientId)) { throw 'The local identity is unavailable.' }
+    } elseif ($Action -eq 'Revoke') {
+        if ($record.phase -eq 'Cleaned') { throw 'This lab has already been cleaned up.' }
+        $record.phase = 'Revoking'
+        Save-LocalControl
+        [IO.File]::Delete($local.Manifest)
+        [IO.File]::Delete($agentPem)
+        $failures = @()
+        try {
+            $assignment = $azure.Assignments.Group
+            $entry = Invoke-AdminArm GET $assignment.id '2022-04-01' -Optional
+            if ($entry) {
+                if ($entry.properties.principalId -ne $record.principalId -or $entry.properties.scope -ne $azure.Lab -or
+                    !(Test-RoleReference $record $azure $entry.properties.roleDefinitionId)) { throw 'Assignment changed.' }
+                Remove-AdminObject $assignment.id '2022-04-01'
+            }
+            if ($record.principalId) { Assert-ExistingAssignments $record $azure }
+        } catch { $failures += 'Azure role assignment' }
+        try {
+            $app = Find-LocalApplication
+            $clientId = if ($app) { $app.appId } else { $record.clientId }
+            if ($clientId) {
+                $identity = Find-LocalPrincipal $clientId
+                if ($identity) { $null = Invoke-SetupAz @('ad','sp','delete','--id',$identity.id) }
+            }
+            if ($app) { $null = Invoke-SetupAz @('ad','app','delete','--id',$app.id) }
+            if ((Find-LocalApplication) -or ($clientId -and (Find-LocalPrincipal $clientId))) {
+                throw 'Deletion has not propagated.'
+            }
+        } catch { $failures += 'Entra application and service principal' }
+        if ($failures.Count) { throw "Revocation incomplete. Review and retry: $($failures -join ', ')." }
+        [IO.File]::Delete($operatorPem)
+        $record.phase = 'Revoked'
+        Save-LocalControl
+    } elseif ($Action -eq 'Cleanup') {
+        if ($record.phase -ne 'Revoked') { throw 'Revoke access successfully before deleting the lab.' }
+        if (Invoke-AdminArm GET $azure.Lab '2022-09-01' -Optional) {
+            Assert-MarkedGroup $record $azure $azure.Lab
+            Remove-AdminObject $azure.Lab '2022-09-01'
+        }
+        # Local setup owns no control resource group.
+        Remove-AgentControl $record @{
+            Subscription=$azure.Subscription; Lab=$azure.Lab; Role=$azure.Role; Policy=$azure.Policy
+        } $local.Operator
+    }
+
+    [pscustomobject]@{
+        LabId=$record.labId; Phase=$record.phase; SubscriptionId=$record.subscriptionId; Group="rg-$($record.labId)"
+        Location=$record.location; VmSize=$record.vmSizes[0]; ExpiresUtc=$record.expiresUtc; OperatorRecord=$local.Control
+    }
+} finally { $lock.Dispose() }

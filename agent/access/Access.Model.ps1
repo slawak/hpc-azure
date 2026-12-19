@@ -20,6 +20,7 @@ function Save-ControlFile($Directory,$Plan) {
 function Get-DefinitionHashes($Plan) {
     $files = @('Operate.actions.json')
     if ($Plan.profile -ceq 'Infra') { $files += 'Infra.actions.json','Guard.rules.json' }
+    if ($Plan['authentication'] -ceq 'LocalCertificate') { $files += 'Access.Model.ps1' }
     if (Test-IsVS50 $Plan) {
         $files += 'VS50.Model.ps1','VS50.Guard.ps1','VS50.Preflight.ps1','VS50.Budget.ps1','VS50.Watchdog.ps1'
     }
@@ -97,6 +98,10 @@ function Get-AgentActions($Plan) {
     $list = @(Get-Content -Raw -LiteralPath "$PSScriptRoot/Operate.actions.json" | ConvertFrom-Json)
     if ($Plan.profile -eq 'Infra') {
         $list += @(Get-Content -Raw -LiteralPath "$PSScriptRoot/Infra.actions.json" | ConvertFrom-Json)
+        if ($Plan['authentication'] -ceq 'LocalCertificate') {
+            # List the contents of the scoped group to verify autonomous teardown.
+            $list += 'Microsoft.Resources/subscriptions/resourceGroups/resources/read'
+        }
     }
     foreach ($action in $list) {
         if ($action -notmatch '\AMicrosoft\.(Compute|Sql|Network|Resources)/[A-Za-z0-9/]+/(read|write|action|delete)\z' -or
