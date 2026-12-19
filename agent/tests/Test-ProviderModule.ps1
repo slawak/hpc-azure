@@ -44,30 +44,20 @@ function Test-AgentModule {
     $contract = $original.Substring($start,$end-$start)
     if ($contract -match '(?m)^\s*(provider|providers|module)\b' -or
         [regex]::Matches($contract,'(?m)^run ').Count -ne 1) { throw 'Review the upstream mock suite.' }
-    $mocks = @'
-mock_provider "azurerm" {
-  mock_data "azurerm_client_config" {
-    defaults = {
-      object_id       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-      tenant_id       = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
-      subscription_id = "11111111-2222-3333-4444-555555555555"
-      client_id       = "cccccccc-cccc-cccc-cccc-cccccccccccc"
-    }
-  }
+    # Keep one shared set of valid ARM link IDs for both modules.
+    $mocks = $original.Substring(0,$original.IndexOf('variables {'))
+    if ($mocks -match '(?m)^\s*(provider|providers|module)\b' -or
+        $mocks -notmatch '(?m)^mock_provider "azurerm" \{' -or
+        $mocks -notmatch '(?m)^mock_provider "random" \{') { throw 'Require isolated mock providers.' }
+    $rg = @'
   mock_data "azurerm_resource_group" {
     defaults = {
       id       = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd"
       location = "westeurope"
     }
   }
-  mock_resource "azurerm_mssql_server" {
-    defaults = {
-      fully_qualified_domain_name = "sql-hpcad8364-1234abcd.database.windows.net"
-    }
-  }
-}
-mock_provider "random" {}
 '@
+    $mocks = $mocks.Replace('mock_provider "azurerm" {',('mock_provider "azurerm" {' + "`n" + $rg))
     if ($Edition -eq 'VisualStudio50') {
         $contract = $contract.TrimEnd()
         if (!$contract.EndsWith('}')) { throw 'Unexpected lab_contract terminator.' }
@@ -121,8 +111,14 @@ run "reject_compute_upgrade" {
     if ($LASTEXITCODE) { throw 'Provider init failed.' }
     & terraform "-chdir=$module" validate -no-color
     if ($LASTEXITCODE) { throw 'Provider validation failed.' }
-    & terraform "-chdir=$module" test -filter=tests/agent.tftest.hcl -no-color
-    if ($LASTEXITCODE) { throw 'Mock-provider suite failed.' }
+    # The disposable module contains only the generated mock suite.
+    $testLog = & terraform "-chdir=$module" test -no-color
+    $code = $LASTEXITCODE
+    $testLog | Write-Host
+    $count = if ($Edition -eq 'VisualStudio50') { 2 } else { 1 }
+    if ($code -or ($testLog -join "`n") -notmatch "Success! $count passed, 0 failed\.") {
+        throw 'Mock-provider suite failed or did not execute all runs.'
+    }
 }
 
 try {

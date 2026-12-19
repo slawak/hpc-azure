@@ -164,6 +164,10 @@ function Test-CompletedExpiry($BaseOptions) {
     Remove-TestTree $paths.Lab
     Expect-Error { Invoke-TestAccess VerifyCleanup } '*federation*'
     Remove-TestTree $paths.Fic
+    $unknown = "$($paths.Identity)/federatedIdentityCredentials/unexpected"
+    $fake.objects[$unknown] = @{id=$unknown}
+    Expect-Error { Invoke-TestAccess VerifyCleanup } '*federation*'
+    $fake.objects.Remove($unknown)
     $fake.extraPrincipal = $fake.agentId
     Expect-Error { Invoke-TestAccess VerifyCleanup } '*assignment*'
     $fake.extraPrincipal = ''

@@ -3,13 +3,16 @@
 mock_provider "azurerm" {
   mock_data "azurerm_client_config" {
     defaults = {
-      object_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-      tenant_id = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+      subscription_id = "11111111-2222-3333-4444-555555555555"
+      client_id       = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+      object_id       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+      tenant_id       = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
     }
   }
 
   mock_resource "azurerm_mssql_server" {
     defaults = {
+      id                          = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Sql/servers/sql-hpcad8364-1234abcd"
       fully_qualified_domain_name = "sql-hpcad8364-1234abcd.database.windows.net"
     }
   }
@@ -19,6 +22,64 @@ mock_provider "random" {
   mock_resource "random_id" {
     defaults = { hex = "1234abcd" }
   }
+}
+
+# AzureRM parses linked IDs even under mocks. Supply valid, isolated fixture paths.
+override_resource {
+  target = azurerm_virtual_network.lab
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/virtualNetworks/vnet-test" }
+}
+override_resource {
+  target = azurerm_subnet.nodes
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/virtualNetworks/vnet-test/subnets/hpc" }
+}
+override_resource {
+  target = azurerm_subnet.sql
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/virtualNetworks/vnet-test/subnets/sql-endpoint" }
+}
+override_resource {
+  target = azurerm_network_security_group.nodes
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/networkSecurityGroups/nsg-nodes" }
+}
+override_resource {
+  target = azurerm_network_security_group.sql
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/networkSecurityGroups/nsg-sql" }
+}
+override_resource {
+  target = azurerm_public_ip.egress
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/publicIPAddresses/pip-test" }
+}
+override_resource {
+  target = azurerm_nat_gateway.egress
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/natGateways/nat-test" }
+}
+override_resource {
+  target = azurerm_private_dns_zone.sql
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/privateDnsZones/privatelink.database.windows.net" }
+}
+override_resource {
+  target = azurerm_managed_disk.directory
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Compute/disks/disk-test" }
+}
+override_resource {
+  target = azurerm_windows_virtual_machine.node["DC01"]
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Compute/virtualMachines/dc01" }
+}
+override_resource {
+  target = azurerm_network_interface.node["HN01"]
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/networkInterfaces/nic-hn01" }
+}
+override_resource {
+  target = azurerm_network_interface.node["DC01"]
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/networkInterfaces/nic-dc01" }
+}
+override_resource {
+  target = azurerm_network_interface.node["CN01"]
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/networkInterfaces/nic-cn01" }
+}
+override_resource {
+  target = azurerm_network_interface.node["CN02"]
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/networkInterfaces/nic-cn02" }
 }
 
 variables {

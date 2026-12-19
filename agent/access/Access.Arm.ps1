@@ -119,7 +119,9 @@ function Assert-MarkedGroup($Plan,$Paths,$Id,[switch]$Create) {
         $null = Invoke-AdminArm PUT $Id '2022-09-01' @{location=$Plan.location;tags=$Paths.Marker}
         $group = Invoke-AdminArm GET $Id '2022-09-01'
     }
-    if ($group -and (Test-IsVS50 $Plan) -and $group.tags['hpcExpiry'] -ne [string]$Plan.expiresUnix) {
+    if ($group -and (Test-IsVS50 $Plan) -and (
+        !$group['tags'] -or $group.tags['hpcExpiry'] -cne [string]$Plan.expiresUnix -or
+        $group.tags['hpcLease'] -cne $Plan.lease -or $group.tags['hpcLab'] -cne $Plan.labId)) {
         throw 'Expiry marker changed.'
     }
     if (!$group -or $group.id -ne $Id -or $group.location -ne $Plan.location -or

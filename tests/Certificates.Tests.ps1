@@ -158,25 +158,26 @@ try {
         # Issue against a fresh ephemeral key, like the real enrollment. Windows
         # deliberately prevents re-export of the key from our first PFX import.
         $enrollmentKey = [Security.Cryptography.RSA]::Create(2048)
-        try { Test-LabIssuedCertificate $leaf $enrollmentKey $pw }
-        finally { $enrollmentKey.Dispose() }
-        foreach ($variant in 'workgroup','foreign') {
-            # Real signed certificates with the wrong SAN set must fail the PS 5.1 policy.
-            $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
-                'CN=HN01', $private, [Security.Cryptography.HashAlgorithmName]::SHA256,
-                [Security.Cryptography.RSASignaturePadding]::Pkcs1)
-            foreach ($ext in $leaf.Extensions) {
-                if ($ext.Oid.Value -ne '2.5.29.17') { $request.CertificateExtensions.Add($ext) }
+        try {
+            Test-LabIssuedCertificate $leaf $enrollmentKey $pw
+            foreach ($variant in 'workgroup','foreign') {
+                # Real signed certificates with the wrong SAN set must fail the PS 5.1 policy.
+                $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
+                    'CN=HN01', $enrollmentKey, [Security.Cryptography.HashAlgorithmName]::SHA256,
+                    [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+                foreach ($ext in $leaf.Extensions) {
+                    if ($ext.Oid.Value -ne '2.5.29.17') { $request.CertificateExtensions.Add($ext) }
+                }
+                $alt = [Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+                $otherNames = if ($variant -eq 'workgroup') { $names[0..2] } else { $names + 'dc01.hpc.test' }
+                foreach ($name in $otherNames) { $alt.AddDnsName($name) }
+                $request.CertificateExtensions.Add($alt.Build())
+                $now = [datetimeoffset]::UtcNow
+                $other = $request.CreateSelfSigned($now.AddMinutes(-1), $now.AddDays(1))
+                try { Assert-CertFailure { Assert-LabCertificateProfile $other } "Reject $variant SANs" 'fixed HPC lab profile' }
+                finally { $other.Dispose() }
             }
-            $alt = [Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
-            $otherNames = if ($variant -eq 'workgroup') { $names[0..2] } else { $names + 'dc01.hpc.test' }
-            foreach ($name in $otherNames) { $alt.AddDnsName($name) }
-            $request.CertificateExtensions.Add($alt.Build())
-            $now = [datetimeoffset]::UtcNow
-            $other = $request.CreateSelfSigned($now.AddMinutes(-1), $now.AddDays(1))
-            try { Assert-CertFailure { Assert-LabCertificateProfile $other } "Reject $variant SANs" 'fixed HPC lab profile' }
-            finally { $other.Dispose() }
-        }
+        } finally { $enrollmentKey.Dispose() }
         $publicOnly = Join-Path $dir 'public.cer'
         [IO.File]::WriteAllBytes($publicOnly, $leaf.RawData)
         Assert-CertFailure { Get-LabCertificateThumbprint $publicOnly $pw } 'No private key'

@@ -16,7 +16,7 @@ function Assert-IdentityBinding($Plan,$Paths,[switch]$Create) {
         throw 'Control identity missing or foreign.'
     }
     if ((Test-IsVS50 $Plan) -and !$Create -and $Plan.phase -in 'Prepared','Active','Granting' -and
-        ($identity.tags['hpcLab'] -cne $Plan.labId -or $identity.tags['hpcExpiry'] -cne [string]$Plan.expiresUnix)) {
+        ($identity.tags['hpcLease'] -cne $Plan.lease -or $identity.tags['hpcLab'] -cne $Plan.labId -or $identity.tags['hpcExpiry'] -cne [string]$Plan.expiresUnix)) {
         throw 'Identity expiry markers changed.'
     }
     $p = $identity.properties

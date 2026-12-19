@@ -11,7 +11,7 @@ function New-VS50HttpAction($Method,$Id,$Api) {
         inputs=@{
             method=$Method; uri="https://management.azure.com$($Id)?api-version=$Api"
             authentication=@{type='ManagedServiceIdentity';audience='https://management.azure.com/'}
-            retryPolicy=@{type='none'}
+            retryPolicy=@{type='None'}
         }
     }
     # Re-check all markers on the next tick. Never follow a DELETE to a provider operation URL.
@@ -182,6 +182,10 @@ function Test-VS50Cleanup($Plan,$Paths) {
     if (!(Test-IsVS50 $Plan) -or !$Plan['startedUnix']) { throw 'Only deployed VS50 plans support VerifyCleanup.' }
     if (Invoke-AdminArm GET $Paths.Lab '2022-09-01' -Optional) { throw 'Lab group still present. Inspect locks and deletion status.' }
     if (Invoke-AdminArm GET $Paths.Fic '2023-01-31' -Optional) { throw 'Federation still present. Revoke now.' }
+    if (Invoke-AdminArm GET $Paths.Identity '2023-01-31' -Optional) {
+        Assert-IdentityBinding $Plan $Paths
+        Assert-TrustBinding $Plan $Paths
+    }
     if ($Plan.principalId) { Assert-ExistingAssignments $Plan $Paths }
     $control = Invoke-AdminArm GET $Paths.Control '2022-09-01' -Optional
     [pscustomobject]@{
