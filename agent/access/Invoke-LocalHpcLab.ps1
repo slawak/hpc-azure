@@ -9,7 +9,7 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [Parameter(Mandatory)][ValidateSet('Probe','TestProviders','Check','Initialize','Plan','Apply','Domain','CaTest',
-        'Install','Test','Rotate','Rollback','Retire','Destroy','Full')][string]$Action
+        'Install','Test','Rotate','Rollback','Retire','All','Destroy','Full')][string]$Action
 )
 
 Set-StrictMode -Version Latest
@@ -21,6 +21,7 @@ $env:AZURE_CORE_COLLECT_TELEMETRY = 'no'
 $env:HPC_LAB_SKIP_DIRECTORY_LOOKUP = '1'
 . "$PSScriptRoot/Operator.Common.ps1"
 . "$PSScriptRoot/LocalHpc.Common.ps1"
+. "$PSScriptRoot/LocalHpc.Verification.ps1"
 . "$PSScriptRoot/Access.Model.ps1"
 
 if (!$IsLinux) { throw 'The local HPC runner requires WSL or Linux.' }
@@ -315,9 +316,7 @@ try {
         $lab = Invoke-LabTerraform @('output','-json','lab') -ReadJson
         if ($lab.subscription_id -ne $manifest.subscriptionId -or $lab.resource_group -cne $manifest.resourceGroup -or
             $lab.lab_id -cne $manifest.labId) { throw 'Terraform state belongs to another lab.' }
-        $controller = Get-OperatorPath "$runtime/Invoke-Lab.ps1"
-        Write-Output "$([datetimeoffset]::UtcNow.ToString('o')) HPC $Stage"
-        & $controller -LabId $manifest.labId -Action $Stage -AcceptHpcLicense:($Stage -eq 'Install')
+        Invoke-LocalHpcController $manifest $runtime $Stage
     }
 
     switch ($Action) {
@@ -340,7 +339,7 @@ try {
                 Initialize-LabTerraform
                 New-LabPlan
                 Invoke-LabApply
-                foreach ($stage in 'Domain','CaTest','Install','Test','Rotate','Test','Rollback','Test','Rotate','Test','Retire','Test') {
+                foreach ($stage in 'Domain','CaTest','Install','Test','Rotate','Test','Rollback','Test','Rotate','Test','Retire','Test','All') {
                     Invoke-LabGuestStage $stage
                 }
             } catch { $failure = $_ }

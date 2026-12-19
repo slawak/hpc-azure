@@ -1,6 +1,6 @@
 # Eigener Test-Forest auf DC01
 
-Das Labor erzeugt eine **neue, isolierte AD-DS-Gesamtstruktur** mit einer einzigen Domäne `hpc.test` und dem NetBIOS-Namen `HPCLAB`. Die [Test-Endung](https://www.rfc-editor.org/rfc/rfc2606.html#section-2) soll keine öffentliche Zone ersetzen. Für einen Aufbau im eigenen Unternehmen sind entsprechend registrierte Namen und eine separate Architekturprüfung nötig. Kein Peering zu produktiven Netzen, keine Vertrauensstellung, kein Entra Connect. Nach dem Domänenaufbau kann der Controller für den isolierten Test optional eine [eigenständige Stamm-CA](authority.md) auf DC01 installieren. Microsoft Entra bleibt für Azure und Azure SQL zuständig.
+Das Labor erzeugt eine **neue, isolierte AD-DS-Gesamtstruktur** mit einer einzigen Domäne `hpc.test` und dem NetBIOS-Namen `HPCLAB`. Die [Test-Endung](https://www.rfc-editor.org/rfc/rfc2606.html#section-2) soll keine öffentliche Zone ersetzen. Für einen Aufbau im eigenen Unternehmen sind entsprechend registrierte Namen und eine separate Architekturprüfung nötig. Kein Peering zu produktiven Netzen, keine Vertrauensstellung, kein Entra Connect. Nach dem Domänenaufbau richtet der Controller die [eigenständige Stamm-CA](authority.md) im lokalen WSL-Profil auf CA01 ein. CA01 bleibt außerhalb des Forests. Bei vier VMs ist die CA auf DC01 optional. Microsoft Entra bleibt für Azure und Azure SQL zuständig.
 
 ## Aufbau und Prüfpunkte
 

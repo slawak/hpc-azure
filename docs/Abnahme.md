@@ -10,7 +10,7 @@ Für den lokalen WSL-Lauf dokumentiert der Agent dieselben Prüfschritte und das
 |---|---|---|---|
 | 01 | Sicherheitsgrenze | Testsubscription, Budget, separater State, keine Verbindung zu produktiven Netzen, Image und Quoten bestätigt | offen |
 | 02 | Terraform | `fmt`, `init`, `validate` und alle fünf Mock-Tests erfolgreich, geprüfter Plan ohne Ersatz oder Fremdobjekte | offen |
-| 03 | Ressourcen | Lokal fünf private VMs einschließlich CA01, sonst vier VMs, 1 öffentliche IP für NAT, 7 leere DBs, Private Endpoint genehmigt, SQL public access aus | offen |
+| 03 | Ressourcen | Lokal fünf private VMs einschließlich CA01, sonst vier VMs, 1 öffentliche IP für NAT, 7 leere DBs, Private Endpoint genehmigt, SQL bereit, öffentlicher Zugriff aus, Entra-only mit erwarteter Objekt-ID, TLS 1.2 und Proxy | offen |
 | 04 | Gastkontext | VM-Agent bereit, Forest und Beitritt als SYSTEM, HPC unter erhöhtem HPCLAB-Setupkonto x64, Windows 2025 en-US | offen |
 | 04a | Neuer Forest | DC01 als einziger PDC, AD-Daten auf F:, ADWS, DNS, NTDS und Netlogon laufen. SYSVOL und NETLOGON freigegeben | offen |
 | 04b | DNS | Alle Mitglieder fragen nur 10.77.0.4. SRV und vier A-Records korrekt. DC leitet an 168.63.129.16 weiter, privater SQL-Name bleibt privat | offen |
@@ -19,7 +19,7 @@ Für den lokalen WSL-Lauf dokumentiert der Agent dieselben Prüfschritte und das
 | 04e | Getrennte Zertifikate | DC01 erhält keinen privaten HPC-Schlüssel. Der private CA-Schlüssel bleibt auf dem CA-Host, im lokalen Lauf ausschließlich auf CA01. Das gemeinsame HPC-Zertifikat enthält die drei kurzen Namen und drei FQDNs der HPC-Server | offen |
 | 04f | Optional · CA | Lokal CA01 als Arbeitsgruppenserver mit Azure-DNS, ohne Domänenbeitritt, öffentliche IP oder verwaltete Identität. Nur ADCS-Cert-Authority auf dem CA-Host. AD-Inventar auf DC01 vor und nach Einrichtung und CRL-Verteilung leer. Eigenständige Stamm-CA mit erwartetem Namen, RSA 3072, SHA-256, unveränderte Pinbindung und keine ungewollte Veröffentlichung im AD | offen |
 | 04g | Optional · Probe | Im lokalen Lauf CA-Pin auf CA01 erneut lesen. CA-Antrag zuerst ausstehend und genau einmal freigegeben. Eine Probe, drei gültige Ketten. Nach Sperrung höhere CRL-Nummer, dreimal ausdrücklich Revoked, keine Probe als PFX | offen |
-| 05 | Netzwerk | HN01 löst den SQL-Namen ausschließlich privat auf. TLS und Token funktionieren auf HN01. CN01 und CN02 erreichen Port 1433 dort nicht. Effektive NSG-Regeln kontrollieren | offen |
+| 05 | Netzwerk | HN01 löst den SQL-Namen ausschließlich privat auf. TLS und Token funktionieren auf HN01. CN01 und CN02 erreichen Port 1433 dort nicht. Effektive NSG-Regeln auf allen VM-Netzwerkkarten kontrollieren, lokal einschließlich CA01 | offen |
 | 06 | Setup | Gültige Microsoft-Signaturen, 0 oder 3010, bei 3010 anderer Windows-Start, Dienstdateien 6.3.8364.0, kein lokaler SQL-Fallback | offen |
 | 07 | Datenbanken | Alle Tabellenproben und sieben gespeicherten Zuordnungen bestehen. Keine Anmeldedialoge. Aktivität der HPC-Dienste mit erwarteter Managed Identity per SQL-Audit belegen | offen |
 | 08 | Rechte | HN01 ohne Compute-Rolle und für Scheduling offline, `HPCLAB\hpcjob` ohne Adminrolle, Job-Cache aus, Ausgabe von `whoami` bestätigt dasselbe Prozesskonto | offen |
@@ -43,7 +43,7 @@ Für den lokalen WSL-Lauf dokumentiert der Agent dieselben Prüfschritte und das
 | `Seal` oder `DirectoryCheck` | OU-Inhalt, Status des Join-Kontos und objektbezogene Delegation prüfen. Keine erweiterten Rechte erteilen. |
 | `DomainCheck` | RunAs-Anmeldung als `HPCLAB\hpcsetup`, lokales Admin-Token, DNS-Antworten und Secure Channel kontrollieren. |
 | `CaInstall` oder `CaCheck` | Auf dem CA-Host Rolle, effektive Rechte von SYSTEM, Dienst CertSvc, `CAPolicy.inf`, Schutz der CA-Ordner, AD-Veröffentlichung und CA-Fingerabdruck kontrollieren. Bei unvollständiger Ersteinrichtung keine fremde CA übernehmen. |
-| `CaIssue` oder `CaRevoke` | Auf DC01 `issue-<Generation>.json` im geschützten Ordner `C:\ProgramData\Hpc8364Lab\authority` mit CA-Datenbank abgleichen. Fehlt im Status `submitting` die sichere Zuordnung, keinen weiteren Antrag einreichen. [Statusmodell](../research/issuance.md) prüfen. |
+| `CaIssue` oder `CaRevoke` | Auf dem CA-Host (lokal CA01) `issue-<Generation>.json` im geschützten Ordner `C:\ProgramData\Hpc8364Lab\authority` mit CA-Datenbank abgleichen. Fehlt im Status `submitting` die sichere Zuordnung, keinen weiteren Antrag einreichen. [Statusmodell](../research/issuance.md) prüfen. |
 | `TrustCa` oder `CheckRevoked` | Zeit, Aussteller, CRL-Nummer, Seriennummer, lokalen Verteilungspunkt und Windows-Kettenstatus prüfen. Kein pauschales Löschen von Caches. Keine Abschaltung der Sperrprüfung. Bei `retiring` niemals zurückschalten. |
 | `Bootstrap` oder `Transport` | Gastname, Betriebssystem, lokale Gruppen, VM-Agent, Secondary Logon, erhöhte Rechte, Uhrzeit und Transportzertifikat prüfen. Geänderte Zertifikatspins nicht blind ersetzen. |
 | `Prepare` oder `Setup` | IMDS und Client-ID, Azure-SQL-Administrator, DNS, DTU-Bereitschaft, effektive Rechte und Fremdobjekte prüfen. [SQL-Diagnose](../research/database.md). |
@@ -104,7 +104,7 @@ Zusätzlich Kerberos-Tickets oder Audit-Ereignisse aus der tatsächlichen Sitzun
 
 ## Nur bei AD CS ausfüllen
 
-Auf DC01 im bereits autorisierten Verwaltungskontext den öffentlichen CA-Fingerabdruck mit dem [Controller](../src/Pki.ps1) vergleichen. Keine privaten Schlüssel exportieren. Die folgenden Kommandos lesen ausschließlich Status- und Zertifikatsdaten.
+Auf dem **CA-Host** (im lokalen WSL-Profil CA01, bei vier VMs DC01) im bereits autorisierten Verwaltungskontext den öffentlichen CA-Fingerabdruck mit dem [Controller](../src/Pki.ps1) vergleichen. Keine privaten Schlüssel exportieren. Die folgenden Kommandos lesen ausschließlich Status- und Zertifikatsdaten.
 
 ```powershell
 Get-WindowsFeature ADCS-* | Where-Object Installed | Select-Object Name
@@ -115,14 +115,19 @@ Get-ChildItem "$dir\issue-*.json" | ForEach-Object {
     Get-Content $_.FullName -Raw | ConvertFrom-Json |
         Select-Object generation,id,stage,serial,thumbprint
 }
+```
+
+Der SHA-256-Wert muss mit `ca_sha256` des Controllers übereinstimmen. Die AD-Abfrage immer auf **DC01** ausführen.
+
+```powershell
 Get-ADObject -SearchBase 'CN=Public Key Services,CN=Services,CN=Configuration,DC=hpc,DC=test' `
     -LDAPFilter '(|(cACertificate=*)(certificateRevocationList=*)(objectClass=pKIEnrollmentService))' |
     Select-Object Name,ObjectClass
 ```
 
-Der SHA-256-Wert muss mit `ca_sha256` des Controllers übereinstimmen. Die letzte Abfrage soll in dieser dedizierten Domäne leer bleiben. Bei einem Treffer stoppen und Ursache sowie Reichweite dokumentieren. Eine eigenständige CA auf einem Domänenmitglied garantiert allein keine leere AD-PKI. Ein frischer Versuch ist bei ungeklärtem Zustand sicherer als die manuelle Reparatur von Vertrauensobjekten.
+Die AD-Abfrage soll in dieser dedizierten Domäne leer bleiben. Bei einem Treffer stoppen und Ursache sowie Reichweite dokumentieren. Eine eigenständige CA auf einem Domänenmitglied garantiert allein keine leere AD-PKI. Ein frischer Versuch ist bei ungeklärtem Zustand sicherer als die manuelle Reparatur von Vertrauensobjekten.
 
-Auf **jedem** Mitglied den SHA-256-Wert der vollständigen Sperrliste und die öffentlichen Zertifikate vergleichen. Der CA-Schlüssel gehört ausschließlich auf DC01. Ein Fingerabdruck des aktiven Endzertifikats muss zur aktuellen Generation im Journal und zum HPC-Clusterwert passen.
+Auf **jedem** Mitglied den SHA-256-Wert der vollständigen Sperrliste und die öffentlichen Zertifikate vergleichen. Der private CA-Schlüssel bleibt ausschließlich auf dem CA-Host. Ein Fingerabdruck des aktiven Endzertifikats muss zur aktuellen Generation im Journal und zum HPC-Clusterwert passen.
 
 ```powershell
 Get-ChildItem C:\ProgramData\Hpc8364Lab\pki\*.crl | Get-FileHash -Algorithm SHA256

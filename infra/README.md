@@ -1,6 +1,6 @@
 # Azure-Infrastruktur für das HPC-Labor
 
-Das [Terraform-Modul](main.tf) erstellt vier Windows-Server, ein privates Netzwerk und einen Azure-SQL-Server mit sieben Datenbanken. Nach `terraform apply` übernimmt [PowerShell](../README.md#3-domäne-einrichten) die Einrichtung der Domäne und des Clusters.
+Das [Terraform-Modul](main.tf) erstellt standardmäßig vier Windows-Server, ein privates Netzwerk und einen Azure-SQL-Server mit sieben Datenbanken. Mit `workgroup_ca = true` kommt im [lokalen WSL-Profil](../agent/LocalCodex.md) CA01 als fünfte private VM mit Azure-DNS und eigener Betriebssystemplatte hinzu. Nach `terraform apply` übernimmt [PowerShell](../README.md#3-domäne-einrichten) die Einrichtung der Domäne und des Clusters.
 
 Diese Seite beschreibt die Einstellungen für den [manuellen Aufbau](../README.md#manueller-aufbau). Für den [Agentenbetrieb](../agent/README.md) legt der Administrator die Laborgruppe vorab an. Für [VisualStudio50](../agent/VisualStudio50.md) gelten eigene VM-Größen und ein eigener Plan.
 
@@ -24,8 +24,8 @@ az vm list-usage --subscription $sub --location $region --output table
 ### Kapazität und Kosten
 
 - Alle drei Ressourcenanbieter müssen `Registered` melden. Das [Modul](versions.tf) registriert keine Anbieter im Abonnement.
-- Prüfe die Verfügbarkeit des [Windows-Images](https://learn.microsoft.com/cli/azure/vm/image), der VM-Größe und der [Quoten](https://learn.microsoft.com/cli/azure/vm). Vier `Standard_D4s_v5` benötigen 16 freie vCPUs der Familie Dsv5 und dieselbe freie Kapazität in der Region.
-- Kalkuliere die Kosten für vier Windows-VMs, fünf Datenträger, NAT-Gateway, öffentliche IP, privaten Endpunkt, DNS und [sieben einzelne Datenbanken](sql.tf). Azure rechnet eine S3-, drei S1- und drei S0-Datenbanken getrennt ab. Prüfe [Leistungsstufen](https://learn.microsoft.com/azure/azure-sql/database/resource-limits-dtu-single-databases) und [Preise](https://azure.microsoft.com/pricing/calculator/) vor dem Aufbau.
+- Prüfe die Verfügbarkeit des [Windows-Images](https://learn.microsoft.com/cli/azure/vm/image), der VM-Größe und der [Quoten](https://learn.microsoft.com/cli/azure/vm). Vier `Standard_D4s_v5` benötigen 16 freie vCPUs der Familie Dsv5 und dieselbe freie Kapazität in der Region. Mit CA01 sind es jeweils 20 vCPUs.
+- Kalkuliere die Kosten für vier Windows-VMs und fünf Datenträger (lokal fünf VMs und sechs Datenträger), NAT-Gateway, öffentliche IP, privaten Endpunkt, DNS und [sieben einzelne Datenbanken](sql.tf). Azure rechnet eine S3-, drei S1- und drei S0-Datenbanken getrennt ab. Prüfe [Leistungsstufen](https://learn.microsoft.com/azure/azure-sql/database/resource-limits-dtu-single-databases) und [Preise](https://azure.microsoft.com/pricing/calculator/) vor dem Aufbau.
 
 ### Rechte und Anmeldung
 
@@ -58,12 +58,12 @@ Fällt DC01 aus, fehlen DNS und Domänenanmeldung. Dieses Labor hat nur einen Do
 
 ## Netzwerk und SQL
 
-Die [Netzwerkregeln](security.tf) gelten für die vier VMs im [Labornetz](network.tf). Prüfe auf den VMs zusätzlich die Windows-Firewall.
+Die [Netzwerkregeln](security.tf) gelten für alle VMs im [Labornetz](network.tf). Prüfe auf den VMs zusätzlich die Windows-Firewall.
 
 | Verbindung | Regel |
 |---|---|
 | Verwaltung | Eingehendes RDP und WinRM sind gesperrt. Der Controller verwendet Azure Run Command. |
-| HN01, CN01 und CN02 untereinander | Der Verkehr zwischen den drei HPC-Adressen ist weitgehend freigegeben. DC01 gehört nicht zu dieser Gruppe. |
+| HN01, CN01 und CN02 untereinander | Der Verkehr zwischen den drei HPC-Adressen ist weitgehend freigegeben. DC01 und CA01 gehören nicht zu dieser Gruppe. |
 | HPC-Server zu DC01 | Für [Active Directory](https://learn.microsoft.com/en-us/troubleshoot/windows-server/active-directory/config-firewall-for-ad-domains-and-trusts) sind TCP 53, 88, 135, 389, 445, 464, 3268 und 49152–65535 sowie UDP 53, 88, 123, 389, 464 und ICMP erlaubt. |
 | HN01 zu Azure SQL | Nur HN01 darf TCP 1433 auf `10.77.1.10` erreichen. Die Verbindung nutzt den [Proxy-Modus](https://learn.microsoft.com/azure/azure-sql/database/connectivity-connection-policy). Verwende für TLS den regulären Servernamen aus `lab.sql_fqdn`. |
 | Ausgehend | Die öffentliche IP gehört zum NAT-Gateway. TCP 80 und 443 erlauben auch Zugriffe auf andere Internetseiten. TCP 1688 ist für die Windows-Aktivierung vorgesehen. |
@@ -72,12 +72,12 @@ HN01 hat als einzige VM eine verwaltete Identität. Lokale Prozesse können dere
 
 ## Terraform-State und Übergabe an PowerShell
 
-Die [Ausgabe](outputs.tf) `lab` enthält Namen, IP-Adressen und die vier VM-IDs. PowerShell vergleicht die IDs mit Azure. Eine neu erstellte VM kann denselben Namen und eine andere ID haben. Verwende dann ein neues Labor mit eigenem Journal.
+Die [Ausgabe](outputs.tf) `lab` enthält Namen, IP-Adressen und alle VM-IDs. PowerShell vergleicht die IDs mit Azure. Eine neu erstellte VM kann denselben Namen und eine andere ID haben. Verwende dann ein neues Labor mit eigenem Journal.
 
-Der State enthält die vier VM-Kennwörter, das Kennwort zur Wiederherstellung der Verzeichnisdienste, drei Domänenkennwörter und das PFX-Kennwort. Schütze State, Sicherungen und Plan-Dateien wie Zugangsdaten. Zeige nur `terraform -chdir=infra output -json lab` an. Die vollständige JSON-Ausgabe enthält auch die geheimen Werte.
+Der State enthält alle VM-Kennwörter, das Kennwort zur Wiederherstellung der Verzeichnisdienste, drei Domänenkennwörter und das PFX-Kennwort. Schütze State, Sicherungen und Plan-Dateien wie Zugangsdaten. Zeige nur `terraform -chdir=infra output -json lab` an. Die vollständige JSON-Ausgabe enthält auch die geheimen Werte.
 
 ## Prüfungen ohne Azure-Anmeldung
 
-Die [Befehle in Schritt 1](../README.md#1-umgebung-vorbereiten) laden die festgelegten Provider. Die [Testsuite](tests/lab.tftest.hcl) prüft in einem simulierten Aufbau die Ausgaben, das Netz und die Sicherheitseinstellungen. Drei weitere Tests prüfen ungültige Eingaben.
+Die [Befehle in Schritt 1](../README.md#1-umgebung-vorbereiten) laden die festgelegten Provider. Die [Testsuite](tests/lab.tftest.hcl) prüft in einem simulierten Aufbau die Ausgaben, das Netz und die Sicherheitseinstellungen. Ein weiterer Test prüft die fünfte VM CA01. Drei Tests prüfen ungültige Eingaben.
 
 Bei gesperrten Unix-Sockets unter Linux kannst du die [Loopback-Tests](../research/loopback.md) verwenden. Für eine Teilprüfung ohne Provider steht im Repository-Stamm `python3 tests/terraform_projection.py` zur Verfügung. Sie wertet nur Variablen, lokale Werte und Ausgabeausdrücke aus.

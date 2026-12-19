@@ -43,7 +43,7 @@ The failure happened inside Windows setup, before the controller applied exit-mo
 
 ### Run 05 approval questions
 
-**Approved on 19 December 2026 — 1A, 2 both, 3B, 4B.** Use CA01, both group-scoped permissions and one paid Sweden Central deployment. Proceed to HPC only after SQL and CA pass and time permits. The 120-minute limit starts at launch. Reserve minutes 100–120 for cleanup. The operator handoff is pending. No new deployment has started.
+**Approved on 19 December 2026 — 1A, 2 both, 3B, 4B.** Use CA01, both group-scoped permissions and one paid Sweden Central deployment. Proceed to HPC only after SQL and CA pass and time permits. **Window updated on 20 December 2026.** Plan for four hours (240 minutes) from the start of deployment, including about 20 minutes for cleanup. Timing is operator-managed. The operator handoff is pending. No new deployment has started.
 
 1. **May we move AD CS from DC01 to a fifth VM named CA01 and update the acceptance criteria?**  
    **A (approved)** — Use one additional Windows Server 2025 `Standard_D4s_v5` VM in Sweden Central. This raises the total from 16 to 20 vCPUs and adds VM and disk costs. CA01 stays outside the domain, with no public IP, no SQL access and no direct enrollment traffic from members. The controller relays certificate requests, public certificates and CRLs through Azure Run Command. The CA private key stays on CA01. DC01 continues to host AD DS and DNS.  
@@ -60,7 +60,7 @@ The failure happened inside Windows setup, before the controller applied exit-mo
 
 4. **Do you authorize a paid Azure run after the code and owner-side changes are ready?**  
    **A** — Local implementation and tests only. No Azure changes or spend.  
-   **B (approved)** — Authorize one Sweden Central deployment for up to 120 minutes from launch, including cleanup. Reserve the last 20 minutes for teardown and verification. Include any spending cap or earlier UTC deadline in your reply. The subscription owner checks cost and quota before launch and reconciles billing afterward.
+   **B (approved)** — Authorize one Sweden Central deployment within the updated four-hour window, including teardown and verification. The subscription owner checks cost and quota before launch and reconciles billing afterward.
 
 ### Local readiness
 
@@ -72,14 +72,14 @@ Use a regular WSL PowerShell terminal with the subscription owner’s Azure logi
 
 1. Stop the agent before changing its handoff. Verify that the operator checkout on `codex/local-lab-run-04` and the agent worktree on `codex/local-lab-run-05` use the same reviewed commit. With Run 04 in phase `Cleaned`, archive both private directories (`~/.local/state/hpc-azure-lab` and `~/.local/state/hpc-azure-lab-operator`) together under a mode-0700 directory before creating a fresh allocation. The initializer supports one active local record.
 2. Follow [local sandbox setup](../../../agent/LocalCodex.md#1-werkzeuge-und-sandbox-vorbereiten) to recreate the launcher, private directories and provider mirror. Verify the five provider tests. In the test subscription, confirm the budget, SQL availability, 20 free regional vCPUs and 20 free DSv5 vCPUs, then run the operation and alias checks. Create `rg-hpc-test-probe` if needed and leave it empty. Reserve the unused name `rg-hpc-test-05` for `Prepare` to create and mark. [Azure preparation](../../../agent/LocalCodex.md#2-azure-vorbereiten-und-die-rechte-prüfen)
-3. In the setup shell, use the following settings after defining `$azure`, `$agentRepo` and `$launcher` as in the guide. The 180-minute credential gives time for handoff and cleanup. The paid test remains limited to 120 minutes.
+3. In the setup shell, use the following settings after defining `$azure`, `$agentRepo` and `$launcher` as in the guide. The 360-minute credential starts during setup and allows time for handoff before the four-hour deployment window. The sandbox initializer regenerates the launcher with telemetry disabled. It leaves the Azure handoff to `Prepare` and the private runtime to `Initialize` or `Full`.
 
 ```powershell
 $settings = @{
     Prefix = 'hpcwsl05'
     Location = 'swedencentral'
     VmSize = 'Standard_D4s_v5'
-    LifetimeMinutes = 180
+    LifetimeMinutes = 360
     ResourceGroupName = 'rg-hpc-test-05'
     BoundaryResourceGroup = 'rg-hpc-test-probe'
     AcceptHpcLicense = $true
@@ -97,8 +97,9 @@ Confirm the boundary group exists and the HPC terms remain accepted before runni
 
 ### Run 05 execution plan
 
-1. **Prepare locally.** For 1A, update [Terraform](../../../infra/), the [local VM allowlist and role](../../../agent/access/Access.Model.ps1), [controller inventory](../../../Invoke-Lab.ps1), guest routing and [criteria 03, 04e–04g and 12a](../../Abnahme.md). Bind CA operations to CA01’s VM ID and local SYSTEM context. Keep directory audits on DC01. Test rejection of a domain-joined CA, changed VM ID, changed pin or unexpected publication. Refresh reviewed hashes and run local tests. For 1B, stop before deployment.
-2. **Verify the allocation.** For 4B, have the owner confirm the five-VM policy, selected role changes, available regional and DSv5 quota, budget and lease. Verify an empty group, the boundary denial and a scoped plan. Use individual actions to track time. Start the clock at the first deployment step, log the UTC deadline and start cleanup by minute 100. Do not start a stage that cannot fit. The general-purpose `Full` action has no two-hour cutoff.
-3. **Prove SQL first.** Use the assigned principal object ID. Avoid reusing a server name while Azure operations are pending. Verify Entra-only authentication, TLS 1.2, Proxy, disabled public access and an approved endpoint. Confirm seven empty databases over TLS from HN01 and blocked TCP 1433 from both compute nodes.
-4. **Prove CA isolation and revocation.** Compare DC01’s AD PKI inventory before and after CA setup, restart and CRL publication. Require zero publications, an unchanged pin on repeat, one pending request and one approval. Require all three members to report a valid chain, then a higher CRL number and explicit revocation. Stop on any failure. Never adopt a partial CA.
-5. **Apply the selected stopping point.** For 3B, proceed only with both checks green and enough time to finish the next stage before teardown. For every live outcome, run `Destroy` and `Check`, repeat the fresh sign-in and empty ARM inventory checks, verify zero managed instances and pending commands, and save sanitized evidence under the new run’s dated log directory. Preserve the group and principal.
+1. **Verify the allocation.** Confirm the five-VM policy, both scoped permissions, quota, budget and credential lifetime. Check the boundary denial and empty inventory with `Check`. For individual actions, run `Initialize` once for the new handoff, then `Plan` and review the scoped changes. `Full` initializes a missing runtime automatically.
+2. **Deploy and join.** Start the four-hour window at `Apply` (or launch of `Full`). Aim to begin cleanup around minute 220. The runner has no elapsed-time cutoff. Use individual actions to decide when to stop. After a successful apply, run `Domain`.
+3. **Prove SQL and networking.** `CaTest` first reads back the server, connection policy and private endpoint. Require the assigned principal object ID, Entra-only authentication, TLS 1.2, Proxy, disabled public access and an approved private link. Verify effective subnet NSG rules on DC01, CA01, HN01, CN01 and CN02. The guest probes must confirm blocked TCP 1433 from both compute nodes and seven empty databases over TLS from HN01.
+4. **Prove CA isolation and revocation.** The same `CaTest` then compares DC01’s AD PKI inventory before and after CA setup, restart and CRL publication on CA01. Require zero publications, an unchanged pin on repeat, one pending request and one approval. Require all three members to report a valid chain, then a higher CRL number and explicit revocation. Stop on any failure. Never adopt a partial CA.
+5. **Exercise HPC if prerequisites pass and time permits.** Run `Install → Test → Rotate → Test → Rollback → Test → Rotate → Test → Retire → Test → All`. The final `All` requires phase `done` and repeats the checks and both jobs.
+6. **Clean up on every outcome.** Run `Destroy` and `Check` even after a failure. `Full` attempts its own teardown. Repeat the fresh sign-in and empty ARM inventory checks, verify zero managed instances and pending commands, and save sanitized evidence under the new run’s dated log directory. Preserve the group and principal.

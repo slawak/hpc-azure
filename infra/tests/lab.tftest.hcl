@@ -96,11 +96,11 @@ run "lab_contract" {
 
   assert {
     condition = (
-      output.lab.location == "swedencentral" &&
+      output.lab.location == var.location &&
       azurerm_mssql_server.lab.location == output.lab.location &&
       alltrue([for vm in azurerm_windows_virtual_machine.node : vm.location == output.lab.location])
     )
-    error_message = "The default lab, SQL server and all four VMs must use Sweden Central."
+    error_message = "The lab, SQL server and all four VMs must use the configured region."
   }
 
   assert {
@@ -296,6 +296,10 @@ run "workgroup_ca" {
   override_resource {
     target = azurerm_network_interface.node["CA01"]
     values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/networkInterfaces/nic-ca01" }
+  }
+  assert {
+    condition     = output.lab.location == "swedencentral"
+    error_message = "The default lab region must be Sweden Central."
   }
   assert {
     condition = (

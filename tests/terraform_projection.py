@@ -61,8 +61,8 @@ def project() -> str:
 
 def cases() -> str:
     suite = read("tests/lab.tftest.hcl")
-    failures = suite[suite.index('run "reject_placeholder"'):]
-    if 'command = apply' in failures or failures.count("expect_failures") < 3:
+    failures = suite[suite.index('run "reject_placeholder"'):suite.index('run "workgroup_ca"')]
+    if 'command = apply' in failures or failures.count("expect_failures") != 3:
         raise ValueError("Check negative test cases before running the projection")
     return """
 variables {
@@ -98,6 +98,22 @@ run "projected_contract" {
       length(local.sql_databases) == 7 && local.sql_databases.HPCScheduler == "S3"
     )
     error_message = "Projected inventory, secret boundary or database sizing changed."
+  }
+}
+run "projected_workgroup_ca" {
+  command = plan
+  variables {
+    workgroup_ca = true
+  }
+  assert {
+    condition = (
+      output.lab.location == "swedencentral" &&
+      length(output.lab.vm_names) == 5 &&
+      output.lab.private_ips.CA01 == "10.77.0.5" &&
+      !contains(values(local.hpc_nodes), output.lab.private_ips.CA01) &&
+      toset(keys(output.credentials.vm_passwords)) == toset(keys(output.lab.vm_names))
+    )
+    error_message = "Expected an isolated fifth CA VM with a dedicated credential."
   }
 }
 """ + failures

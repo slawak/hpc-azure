@@ -62,7 +62,7 @@ jobs:
           grep -Eq '^run "lab_contract" *\{' "infra/$suite"
           log="$RUNNER_TEMP/terraform-mocks.log"
           terraform -chdir=infra test -filter="$suite" -no-color | tee "$log"
-          grep -Fxq 'Success! 4 passed, 0 failed.' "$log"
+          grep -Fxq 'Success! 5 passed, 0 failed.' "$log"
 
   powershell:
     strategy:

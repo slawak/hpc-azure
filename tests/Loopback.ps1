@@ -174,7 +174,7 @@ function Test-LoopbackBase($Context, [string]$Root, $Sources, [string]$Mocks) {
         }
     }
     [IO.File]::WriteAllText("$module/tests/lab.tftest.hcl",$Mocks)
-    Test-LoopbackModule $Context $module 'lab.tftest.hcl' 4 -Base
+    Test-LoopbackModule $Context $module 'lab.tftest.hcl' 5 -Base
 
     . "$PSScriptRoot/Loopback.Random.ps1"
     Test-LoopbackRandom $Context $Root $Sources['infra/main.tf']
