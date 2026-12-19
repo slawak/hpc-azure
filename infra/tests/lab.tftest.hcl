@@ -10,7 +10,7 @@ mock_provider "azurerm" {
 
   mock_resource "azurerm_mssql_server" {
     defaults = {
-      fully_qualified_domain_name = "sql-hpc8364-1234abcd.database.windows.net"
+      fully_qualified_domain_name = "sql-hpcad8364-1234abcd.database.windows.net"
     }
   }
 }
@@ -30,11 +30,16 @@ run "lab_contract" {
 
   assert {
     condition = (
-      output.lab.lab_id == "hpc8364-1234abcd" &&
+      output.lab.lab_id == "hpcad8364-1234abcd" &&
       output.lab.sql_admin == "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" &&
       output.lab.head_principal_id == azurerm_windows_virtual_machine.node["HN01"].identity[0].principal_id &&
-      output.lab.sql_fqdn == "sql-hpc8364-1234abcd.database.windows.net" &&
-      toset(keys(output.lab.vm_names)) == toset(["HN01", "CN01", "CN02"]) &&
+      output.lab.sql_fqdn == "sql-hpcad8364-1234abcd.database.windows.net" &&
+      output.lab.domain_fqdn == "hpc.test" && output.lab.domain_netbios == "HPCLAB" &&
+      output.lab.admin_user == "hpclabadmin" &&
+      output.lab.private_ips.DC01 == "10.77.0.4" &&
+      toset(keys(output.lab.vm_names)) == toset(["DC01", "HN01", "CN01", "CN02"]) &&
+      toset(keys(output.lab.vm_ids)) == toset(keys(output.lab.vm_names)) &&
+      alltrue([for k, id in output.lab.vm_ids : id == azurerm_windows_virtual_machine.node[k].virtual_machine_id]) &&
       toset(keys(output.lab.private_ips)) == toset(keys(output.lab.vm_names))
     )
     error_message = "The PowerShell inventory or the identity contract changed."
@@ -48,7 +53,7 @@ run "lab_contract" {
       vm.source_image_reference[0].sku == "2025-datacenter-g2" &&
       (key == "HN01" ? vm.identity[0].type == "SystemAssigned" : length(vm.identity) == 0)
     ])
-    error_message = "All three nodes need a trusted Windows 2025 image and only the head may get an identity."
+    error_message = "All four VMs need a trusted Windows 2025 image and only the head may get an identity."
   }
 
   assert {
@@ -57,16 +62,30 @@ run "lab_contract" {
       length(nic.ip_configuration) == 1 &&
       nic.ip_configuration[0].public_ip_address_id == null &&
       nic.ip_configuration[0].private_ip_address_allocation == "Static" &&
-      nic.ip_configuration[0].private_ip_address == output.lab.private_ips[key]
+      nic.ip_configuration[0].private_ip_address == output.lab.private_ips[key] &&
+      (key == "DC01" ? length(nic.dns_servers) == 0 : nic.dns_servers == tolist([output.lab.private_ips.DC01]))
     ])
-    error_message = "VM interfaces must carry just the expected static private addresses."
+    error_message = "VMs need fixed private addresses. Only DC01 boots with Azure DNS."
   }
 
   assert {
     condition = (
-      toset(keys(output.credentials)) == toset(["vm_passwords", "pfx_password", "job_password"]) &&
+      azurerm_managed_disk.directory.name == "disk-${output.lab.lab_id}-adds" &&
+      azurerm_managed_disk.directory.disk_size_gb == 32 &&
+      azurerm_managed_disk.directory.create_option == "Empty" &&
+      azurerm_virtual_machine_data_disk_attachment.directory.managed_disk_id == azurerm_managed_disk.directory.id &&
+      azurerm_virtual_machine_data_disk_attachment.directory.virtual_machine_id == azurerm_windows_virtual_machine.node["DC01"].id &&
+      azurerm_virtual_machine_data_disk_attachment.directory.lun == 0 &&
+      azurerm_virtual_machine_data_disk_attachment.directory.caching == "None"
+    )
+    error_message = "The AD DS data disk must be attached only to DC01 at LUN 0 without host caching."
+  }
+
+  assert {
+    condition = (
+      toset(keys(output.credentials)) == toset(["vm_passwords", "pfx_password", "job_password", "dsrm_password", "join_password", "setup_password"]) &&
       toset(keys(output.credentials.vm_passwords)) == toset(keys(output.lab.vm_names)) &&
-      length(random_password.lab) == 5 &&
+      length(random_password.lab) == 9 &&
       alltrue([for p in random_password.lab : p.length == 32 && p.min_special > 0 && p.override_special == "_!-+"])
     )
     error_message = "Credential outputs or password generation settings changed."
@@ -106,12 +125,39 @@ run "lab_contract" {
       azurerm_subnet_network_security_group_association.nodes.network_security_group_id == azurerm_network_security_group.nodes.id &&
       azurerm_subnet_network_security_group_association.sql.network_security_group_id == azurerm_network_security_group.sql.id &&
       toset([for r in azurerm_network_security_group.nodes.security_rule : r.direction if r.access == "Deny" && r.priority == 4096]) == toset(["Inbound", "Outbound"]) &&
-      alltrue([for r in azurerm_network_security_group.nodes.security_rule :
-        r.direction != "Inbound" || r.access != "Allow" ||
-        (r.source_address_prefixes == toset(values(output.lab.private_ips)) && r.destination_address_prefixes == toset(values(output.lab.private_ips)))
+      anytrue([for r in azurerm_network_security_group.nodes.security_rule :
+        r.direction == "Inbound" && r.access == "Deny" && r.priority == 100 &&
+        r.destination_port_ranges == toset(["3389", "5985", "5986"])
+      ]) &&
+      length([for r in azurerm_network_security_group.nodes.security_rule : r if r.direction == "Inbound" && r.access == "Allow"]) == 4 &&
+      alltrue([for direction in ["Inbound", "Outbound"] :
+        anytrue([for r in azurerm_network_security_group.nodes.security_rule :
+          r.direction == direction && r.access == "Allow" &&
+          r.source_address_prefixes == toset(values(local.hpc_nodes)) &&
+          r.destination_address_prefixes == toset(values(local.hpc_nodes))
+        ])
       ])
     )
     error_message = "The cluster subnet must reject non-cluster inbound traffic and use explicit egress."
+  }
+
+  assert {
+    condition = (
+      !contains(values(local.hpc_nodes), output.lab.private_ips.DC01) &&
+      alltrue([for direction in ["Inbound", "Outbound"] :
+        alltrue([for protocol in ["Tcp", "Udp", "Icmp"] :
+          anytrue([for r in azurerm_network_security_group.nodes.security_rule :
+            r.direction == direction && r.access == "Allow" && r.protocol == protocol &&
+            r.source_address_prefixes == toset(values(local.hpc_nodes)) &&
+            r.destination_address_prefix == output.lab.private_ips.DC01 &&
+            (protocol == "Tcp" ? r.destination_port_ranges == toset(["53", "88", "135", "389", "445", "464", "3268", "49152-65535"]) :
+              protocol == "Udp" ? r.destination_port_ranges == toset(["53", "88", "123", "389", "464"]) :
+            r.destination_port_range == "*")
+          ])
+        ])
+      ])
+    )
+    error_message = "Only the HPC clients may initiate the allowed domain traffic to DC01."
   }
 
   assert {

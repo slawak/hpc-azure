@@ -1,5 +1,5 @@
-# Azure-only topology without AD, following the single-head Windows sample.
-# https://github.com/Azure/hpcpack-template/blob/dea762e0b8150a2fcf9788a8226a48e74f9cd366/Bicep/new-1hn-wincn-no-ad.bicep
+# Dedicated single DC for a disposable AD DS forest. Never peer this lab.
+# https://learn.microsoft.com/azure/virtual-network/virtual-networks-name-resolution-for-vms-and-role-instances
 resource "azurerm_network_interface" "node" {
   for_each = local.nodes
 
@@ -7,6 +7,10 @@ resource "azurerm_network_interface" "node" {
   location            = azurerm_resource_group.lab.location
   resource_group_name = azurerm_resource_group.lab.name
   tags                = local.tags
+
+  # Start DC01 with the VNet default (Azure DNS). PowerShell sets the DC's
+  # local DNS client and forwarder. Do not mix public DNS into domain members.
+  dns_servers = each.key == "DC01" ? [] : [local.nodes.DC01]
 
   ip_configuration {
     name                          = "private"
@@ -29,7 +33,7 @@ resource "azurerm_windows_virtual_machine" "node" {
   network_interface_ids = [azurerm_network_interface.node[each.key].id]
   admin_username        = local.admin_user
   admin_password        = random_password.lab[each.key].result
-  tags                  = merge(local.tags, { role = each.key == "HN01" ? "head" : "compute" })
+  tags                  = merge(local.tags, { role = local.roles[each.key] })
 
   provision_vm_agent         = true
   allow_extension_operations = true
@@ -63,4 +67,23 @@ resource "azurerm_windows_virtual_machine" "node" {
     azurerm_subnet_nat_gateway_association.nodes,
     azurerm_nat_gateway_public_ip_association.egress
   ]
+}
+
+# NTDS, logs and SYSVOL belong on persistent storage with host caching off.
+# https://learn.microsoft.com/en-us/azure/architecture/example-scenario/identity/adds-extend-domain
+resource "azurerm_managed_disk" "directory" {
+  name                 = "disk-${local.lab_id}-adds"
+  location             = azurerm_resource_group.lab.location
+  resource_group_name  = azurerm_resource_group.lab.name
+  storage_account_type = "StandardSSD_LRS"
+  create_option        = "Empty"
+  disk_size_gb         = 32
+  tags                 = local.tags
+}
+
+resource "azurerm_virtual_machine_data_disk_attachment" "directory" {
+  managed_disk_id    = azurerm_managed_disk.directory.id
+  virtual_machine_id = azurerm_windows_virtual_machine.node["DC01"].id
+  lun                = 0
+  caching            = "None"
 }

@@ -19,9 +19,10 @@ locals {
   operator = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
   vms = {for key in keys(local.nodes) : key => {
     name     = "${local.lab_id}-${lower(key)}"
+    virtual_machine_id = uuidv5("dns", "${lower(key)}.hpc.test")
     identity = key == "HN01" ? [{ principal_id = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb" }] : []
   }}
-  passwords = {for key in concat(keys(local.nodes), ["job", "pfx"]) :
+  passwords = {for key in concat(keys(local.nodes), ["job", "pfx", "setup", "join", "dsrm"]) :
     key => {result = sensitive("fixture-${key}")}
   }
 }
@@ -34,7 +35,7 @@ SUBSTITUTIONS = {
     "azurerm_resource_group.lab.name": '"rg-${local.lab_id}"',
     "azurerm_resource_group.lab.location": "var.location",
     "azurerm_windows_virtual_machine.node": "local.vms",
-    "azurerm_mssql_server.lab.fully_qualified_domain_name": '"sql-hpc8364-1234abcd.database.windows.net"',
+    "azurerm_mssql_server.lab.fully_qualified_domain_name": '"sql-hpcad8364-1234abcd.database.windows.net"',
     "data.azurerm_client_config.current.object_id": "local.operator",
     "random_password.lab": "local.passwords",
 }
@@ -71,13 +72,29 @@ run "projected_contract" {
   command = plan
   assert {
     condition = (
-      output.lab.lab_id == "hpc8364-1234abcd" &&
+      output.lab.lab_id == "hpcad8364-1234abcd" &&
       output.lab.sql_admin == local.operator &&
       output.lab.head_principal_id == local.vms.HN01.identity[0].principal_id &&
-      toset(keys(output.lab.vm_names)) == toset(["HN01", "CN01", "CN02"]) &&
+      output.lab.domain_fqdn == "hpc.test" && output.lab.domain_netbios == "HPCLAB" &&
+      output.lab.admin_user == "hpclabadmin" &&
+      output.lab.private_ips.DC01 == "10.77.0.4" &&
+      !contains(values(local.hpc_nodes), output.lab.private_ips.DC01) &&
+      toset(keys(local.hpc_nodes)) == toset(["HN01", "CN01", "CN02"]) &&
+      toset(keys(output.lab.vm_names)) == toset(["DC01", "HN01", "CN01", "CN02"]) &&
+      alltrue([for key, value in output.lab.vm_names : value == "${output.lab.lab_id}-${lower(key)}"]) &&
       toset(keys(output.lab.vm_names)) == toset(keys(output.credentials.vm_passwords)) &&
+      toset(keys(output.lab.vm_ids)) == toset(keys(output.lab.vm_names)) &&
+      length(toset(values(output.lab.vm_ids))) == 4 &&
+      alltrue([for k, id in output.lab.vm_ids : id == local.vms[k].virtual_machine_id]) &&
       issensitive(output.credentials) &&
-      length(toset(concat(values(output.lab.private_ips), [output.lab.sql_private_ip]))) == 4 &&
+      toset(keys(output.credentials)) == toset(["vm_passwords", "pfx_password", "job_password", "dsrm_password", "join_password", "setup_password"]) &&
+      alltrue([for key in ["pfx", "job", "dsrm", "join", "setup"] :
+        output.credentials["${key}_password"] == local.passwords[key].result
+      ]) &&
+      alltrue([for key in keys(local.nodes) :
+        output.credentials.vm_passwords[key] == local.passwords[key].result
+      ]) &&
+      length(toset(concat(values(output.lab.private_ips), [output.lab.sql_private_ip]))) == 5 &&
       length(local.sql_databases) == 7 && local.sql_databases.HPCScheduler == "S3"
     )
     error_message = "Projected inventory, secret boundary or database sizing changed."

@@ -12,7 +12,7 @@ variable "subscription_id" {
 variable "prefix" {
   type        = string
   description = "Short label. Terraform appends a random suffix for each state."
-  default     = "hpc8364"
+  default     = "hpcad8364"
   nullable    = false
 
   validation {

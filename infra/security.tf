@@ -1,4 +1,4 @@
-# The lab trusts only these three private VM addresses for inter-node traffic.
+# Broad inter-node access is confined to the three HPC addresses, excluding DC01.
 # HPC Pack manages Windows Firewall rules. The NSG deliberately avoids copying
 # the historical HPC port matrix. Do not peer this test network with production.
 # https://learn.microsoft.com/powershell/high-performance-computing/understanding-firewall-configuration-for-hpc-networks?view=hpc19-ps
@@ -30,8 +30,57 @@ resource "azurerm_network_security_group" "nodes" {
       protocol                     = "*"
       source_port_range            = "*"
       destination_port_range       = "*"
-      source_address_prefixes      = values(local.nodes)
-      destination_address_prefixes = values(local.nodes)
+      source_address_prefixes      = values(local.hpc_nodes)
+      destination_address_prefixes = values(local.hpc_nodes)
+    }
+  }
+
+  # Client-to-DC flows must pass the same subnet NSG at both ends. Responses
+  # are stateful. This single-DC lab requires no cross-DC replication rules.
+  # https://learn.microsoft.com/troubleshoot/windows-server/active-directory/config-firewall-for-ad-domains-and-trusts
+  dynamic "security_rule" {
+    for_each = toset(["Inbound", "Outbound"])
+    content {
+      name                       = "AllowAdTcp${security_rule.value}"
+      priority                   = 111
+      direction                  = security_rule.value
+      access                     = "Allow"
+      protocol                   = "Tcp"
+      source_port_range          = "*"
+      destination_port_ranges    = ["53", "88", "135", "389", "445", "464", "3268", "49152-65535"]
+      source_address_prefixes    = values(local.hpc_nodes)
+      destination_address_prefix = local.nodes.DC01
+    }
+  }
+
+  dynamic "security_rule" {
+    for_each = toset(["Inbound", "Outbound"])
+    content {
+      name                       = "AllowAdUdp${security_rule.value}"
+      priority                   = 112
+      direction                  = security_rule.value
+      access                     = "Allow"
+      protocol                   = "Udp"
+      source_port_range          = "*"
+      destination_port_ranges    = ["53", "88", "123", "389", "464"]
+      source_address_prefixes    = values(local.hpc_nodes)
+      destination_address_prefix = local.nodes.DC01
+    }
+  }
+
+  # Windows LDAP and the redirector can check DC liveness via ICMP.
+  dynamic "security_rule" {
+    for_each = toset(["Inbound", "Outbound"])
+    content {
+      name                       = "AllowAdIcmp${security_rule.value}"
+      priority                   = 113
+      direction                  = security_rule.value
+      access                     = "Allow"
+      protocol                   = "Icmp"
+      source_port_range          = "*"
+      destination_port_range     = "*"
+      source_address_prefixes    = values(local.hpc_nodes)
+      destination_address_prefix = local.nodes.DC01
     }
   }
 
