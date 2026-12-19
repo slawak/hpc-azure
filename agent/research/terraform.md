@@ -68,7 +68,7 @@ In einem geschützten, zugelassenen GitHub-Job die [Agentensitzung](../access/Co
     $ErrorActionPreference = 'Stop'
     terraform -chdir=/private/hpc/lab/infra init -input=false -lockfile=readonly
     terraform -chdir=/private/hpc/lab/infra validate
-    terraform -chdir=/private/hpc/lab/infra plan -input=false -out=lab.tfplan
+    terraform -chdir=/private/hpc/lab/infra plan -input=false '-out=lab.tfplan'
 }
 ```
 

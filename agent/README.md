@@ -1,62 +1,65 @@
-# Eingeschränkter Agentenzugriff für das HPC-Labor
+# Agentenzugriff für das HPC-Labor
 
-Stand 19. Dezember 2026 · HPC Pack 2019, Build 6.3.8364.0 · Windows Server 2025 · Azure Public Cloud
+Ein Administrator legt fest, welche Azure-Ressourcen der Agent verwenden darf. Der Agent meldet sich aus einem geschützten GitHub-Workflow über OpenID Connect (OIDC) an. Azure stellt dafür eine eigene verwaltete Identität bereit. Ein dauerhaftes Kennwort für die Anmeldung entfällt.
 
-**AzureRM 5.16.0.** [Migration und Nachweise](docs/HPC8364-AzureRM-5.16.0.md) · [Azure Policy und API-Versionen](research/v5-policy.md) · [Dependabot und CI](research/dependabot.md). Nur eine neue Agentenfreigabe in einer neuen Laborgruppe verwenden. Einen alten Versuch mit dem freigegebenen alten Controller und dessen Journal beenden. Keine Vermischung der Rollen, Richtlinien, Arbeitskopien oder States.
+**Für das persönliche Visual-Studio-Guthaben nutze die [Anleitung zu VisualStudio50](VisualStudio50.md).** Sie beschreibt die Frist, den geprüften Terraform-Plan und die automatische Löschung. Die folgenden Schritte gelten für `Operate` und `Infra`. Bei beiden Profilen muss der Administrator den Abbau selbst sicherstellen.
 
-**Persönlicher Visual-Studio-Test mit 50 USD.** Die [Anleitung für VisualStudio50](VisualStudio50.md) beschreibt die eingeschränkte Variante von `Infra` mit verbindlicher Frist, eigenem Azure-Workflow, engeren Ressourcenregeln und geprüftem Terraform-Erstplan. Bei diesem Profil gilt der [eigene Ablauf zum Entzug](research/vs50-expiry.md). Die beiden allgemeinen Profile weiter unten haben keinen unabhängigen Azure-Timer. [Bericht als Markdown](docs/HPC8364-VisualStudio50.md) · [PDF](docs/HPC8364-VisualStudio50.pdf).
-
-**Empfehlung für die erste Agentensitzung.** Wenn ein Administrator das Labor vorher installieren kann, `Operate` verwenden. Für eigenständige Entwicklung an Terraform, AD-Aufbau, CA-Installation oder SQL-Setup das Profil `Infra` in einer separaten, entbehrlichen Testsubscription wählen. Der einmalige Bootstrap nutzt eine **verwaltete Identität mit eigenem Entra-Dienstprinzipal**. Die Vertrauensstellung verbindet ihn per GitHub-OIDC mit einem geschützten Environment. Das erfordert kein langlebiges Client-Secret.
-
-> **Beide Profile erlauben die vollständige Kontrolle der Windows-Gäste.** Run Command auf DC01 bedeutet faktisch Kontrolle von `hpc.test` und einer dort installierten CA. HN01 kann seine SQL-Identität nutzen. Weder ein zusätzlicher AD-Benutzer noch der PowerShell-Wrapper würden einen böswilligen Agenten daran hindern. Keine Vertrauensbeziehung, kein erreichbares Produktionsnetz, keine gemeinsam genutzten Schlüssel. Ist diese Kontrolle unzulässig, **kein Profil freigeben**. Dann braucht es einen getrennten Dienst mit festem, geprüftem Funktionsumfang und ohne beliebige Agentenbefehle auf den Gästen.
-
-[Prüfbericht als Markdown](docs/HPC8364-ADCS-Agentenbericht.md) · [PDF](docs/HPC8364-ADCS-Agentenbericht.pdf) · [Abnahmeprotokoll](docs/Abnahme.md) · [Rollen und Quellcode](research/infra-actions.md)
+## Profil wählen
 
 | Entscheidung | Operate | Infra |
 |---|---|---|
-| Ausgangspunkt | Fertiges, exklusives, vom Admin installiertes Labor | Neue Laborgruppe mit fester ID und Richtlinie, leer bis zur Freigabe |
-| Azure-Zuweisung | [Sechs Aktionen](access/Operate.actions.json) an jeder der vier VM-Ressourcen einzeln | [67 Infrastrukturaktionen](access/Infra.actions.json) plus die Betriebsaktionen, 71 eindeutige Rechte an genau einer Gruppe |
-| Arbeitsumfang | Jobs, Zertifikatsrotation, Rückfall und Stilllegung | Terraform-Lebenszyklus, neuer Forest, optionale AD CS, Silent Setup und Betrieb |
-| SQL | Keine direkte Agenten-Adminzuweisung. Über HN01 dennoch Zugriff auf die Labordaten möglich | Agent ist Entra-Administrator des logischen SQL-Testservers. Separate Befugnis auf Datenebene |
-| Betriebsmaterial | Reduzierte geheime Übergabe, verschlüsselte PFX und Journal | Eigener State mit allen Kennwörtern sowie PFX und Journal |
-| Ausgeschlossen | Erstellen, Ändern und Löschen der Azure-VM-Ressourcen | Löschen der Laborgruppe, Ändern der Kontrollgruppe und der Schutzrichtlinie |
-| Für beide | Keine Azure-Rollenzuweisungen, keine Identitätsverwaltung, kein Abonnement-Reader | Kein Owner, Contributor, Directory Readers oder globales Graph-Anwendungsrecht |
+| Wer baut das Labor auf? | Der Betreiber folgt dem [manuellen Aufbau](../README.md#manueller-aufbau) bis einschließlich `Install` und prüft die Jobs. | Der Administrator legt eine leere Laborgruppe an. Der Agent erstellt darin das Labor. |
+| Was soll der Agent tun? | Jobs ausführen und Zertifikate wechseln | Terraform ausführen, Domäne und optional die CA einrichten, HPC installieren und testen |
+| Wo gelten die Rechte? | [Einzeln an den vier VMs](access/Operate.actions.json) | [An genau einer Laborgruppe](access/Infra.actions.json) mit [Azure Policy](research/guard.md) |
+| Welche Daten erhält er? | [Reduzierte Übergabe](research/operate.md) mit drei Kennwörtern, Zertifikaten und Journal | Terraform-State mit allen Kennwörtern sowie separate Zertifikate und Journal |
+| Wer verwaltet SQL? | Der Betreiber bleibt SQL-Administrator. | Der Agent wird Entra-Administrator des SQL-Servers. |
 
-Die letzte Zeile beschreibt die hier erteilten Rechte. Zusätzliche Gruppen-, Daten- und Drittzugriffe des Tenants immer unabhängig prüfen. `Operate` ist ein eigenständiges Ausgangsszenario. Wer bereits `Infra` besaß, kann Kennwörter, fremde Konten oder andere Zugänge behalten. Ein Rollenwechsel bereinigt dies nicht.
+**Beide Profile erlauben beliebige Befehle auf allen vier VMs.** Wer DC01 kontrolliert, kontrolliert auch die Labordomäne und ihre Zertifizierungsstelle. Über HN01 kann der Agent auf SQL zugreifen. Gib daher nur ein isoliertes, entbehrliches Labor frei. Ein Wechsel von `Infra` zu `Operate` macht gespeicherte Kennwörter oder Änderungen an den VMs nicht rückgängig.
 
-## 1. Dateien und Voraussetzungen
+Die [Rollen](research/infra-actions.md) erlauben dem Agenten keine eigenen Rollenzuweisungen und keinen Zugriff auf die Kontrollgruppe. Prüfe getrennt, ob er über andere Gruppen oder Identitäten zusätzliche Rechte erhält.
 
-Das vollständige Git-Repository enthält das [Labor](../README.md) und die Erweiterung im Verzeichnis `agent/`. Die [Git-Historie und die geprüften Quellen](research/integration.md) sind enthalten. Das vorherige ZIP ist für den Betrieb entbehrlich. Die Befehlsfolge im Stamm des ausgepackten Repositorys starten. Für alle weiteren Aufrufe in `agent/` bleiben.
+## Ablauf
+
+1. Der Administrator richtet [Arbeitsplätze und GitHub](#1-arbeitsplätze-und-github-vorbereiten) ein.
+2. Er [plant den Zugriff](#2-als-administrator-den-zugriff-planen) für genau ein Profil.
+3. Er prüft die Ressourcen und [öffnet das Zeitfenster](#3-als-administrator-den-zugang-freigeben).
+4. Der Agent [prüft seine Rechte und testet das Labor](#4-als-agent-die-rechte-prüfen-und-das-labor-testen).
+5. Der Administrator [entzieht den Zugang und löscht das Labor](#5-als-administrator-den-zugang-entziehen-und-das-labor-löschen).
+
+## 1. Arbeitsplätze und GitHub vorbereiten
+
+Der Administrator und der Agent arbeiten in getrennten Kopien. Verwende für den Agenten einen isolierten Linux-Runner. Führe auf dem Admin-Rechner niemals Skripte oder Provider aus dem Arbeitsverzeichnis des Agenten aus. Lade dort auch keinen Terraform-State des Agenten.
+
+Installiere PowerShell ab 7.4, Terraform 1.11.4 und die Azure CLI. Starte die lokalen Tests im Stamm des Repositorys. Alle weiteren Beispiele verwenden `agent/` als Arbeitsverzeichnis.
 
 ```powershell
 Set-Location ./agent
 ./tests/Run.ps1
 ```
 
-Zum lokalen Testen Linux, PowerShell ab 7.4 und Terraform 1.11.4 verwenden. Für den eigentlichen Zugang zusätzlich die aktuelle Azure CLI. Auf den isolierten Agenten gehört ausschließlich die freigegebene Arbeitskopie. Der Administrator arbeitet aus einem anderen, unveränderlichen Checkout. Niemals Agentenänderungen, Terraform-State eines Agenten oder seine Provider unter Admin-Anmeldung ausführen.
-
-Vor dem ersten Start eine dedizierte, leere Testsubscription oder eine gleichwertig abgetrennte Umgebung vorbereiten. Kostenalarm, regionale Quoten, Laufzeit, Egress, Entzug und Löschverantwortung festlegen. Ein Budget warnt, es verhindert keine weiteren Kosten. `Infra` kann beispielsweise mehrere Datenträger anlegen, Gäste neu erstellen und erlaubte Ressourcen wiederholt verwenden. Der Schutz der Netzwerkgrenze muss außerhalb der Agentengruppe liegen.
+Lege vorab Kostenalarm, Laufzeit, erlaubten Netzwerkverkehr und den Verantwortlichen für den Abbau fest. Ein Budget warnt bei Überschreitung. Es stoppt keine Ressourcen.
 
 ### Vertrauensstellung für den Agenten
 
-1. Ein privates, dediziertes GitHub-Repository und ein Environment `hpc-lab` einrichten. Nur geschütztes `main` zulassen. Einen unabhängigen Reviewer verlangen, Selbstfreigabe verhindern und Bypass einschränken. Schutz der Workflows und ihrer Abhängigkeiten über Rulesets und Reviews erzwingen. Falls der GitHub-Tarif diese Kontrollen nicht bietet, kein produktives Vertrauen einrichten.
-2. [Beispielworkflow](examples/agent-check.yml) nach Prüfung in `.github/workflows/agent-check.yml` im Repository-Stamm übernehmen. Aus dem Ordner `agent/` geht das mit `Copy-Item ./examples/agent-check.yml ../.github/workflows/agent-check.yml`. Die Environment-Variable `HPC_AGENT_MANIFEST` beim ersten Lauf **leer lassen**. Manuell auf `main` auslösen. Der Workflow zeigt im ersten Schritt das genaue öffentliche `sub` an. Niemals das JWT kopieren. Der Workflow ist eine Anmelde- und Rechteprobe, kein Deployment.
-3. Repository und IDs gegenprüfen. Bei neueren Repositories kann `repo:ORG@123/NAME@456:environment:hpc-lab` erforderlich sein. Ältere verwenden teilweise `repo:ORG/NAME:environment:hpc-lab`. Den tatsächlich geprüften Wert unverändert verwenden. [GitHub zum Subjekt](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) und [OIDC-Laufzeit](research/login.md).
-4. Für den Betrieb einen isolierten Linux-Runner ohne andere Anmeldungen, Cloud-Identitäten oder Geheimnisse einsetzen. Das OIDC-Subjekt autorisiert das Environment. Jeder zugelassene Job darin kann Tokens anfordern. Dem Agenten keine Schreibrechte an den Schutzregeln geben.
+1. Lege in einem privaten GitHub-Repository das Environment `hpc-lab` an. Erlaube nur den geschützten Branch `main`. Verlange eine unabhängige Freigabe und schütze die Workflows vor ungeprüften Änderungen. Richte die Vertrauensstellung erst ein, wenn der GitHub-Tarif diese Regeln zulässt.
+2. Prüfe den [Beispielworkflow](examples/agent-check.yml) und übernimm ihn in `.github/workflows/agent-check.yml`. Starte ihn manuell auf `main`. Lass die Environment-Variable `HPC_AGENT_MANIFEST` zunächst leer.
+3. Übernimm aus dem ersten Schritt nur den geprüften Wert von `sub`. Dieses [OIDC-Subjekt](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) identifiziert das Repository und das Environment. Je nach Repository enthält es auch die IDs von Besitzer und Repository. Kopiere niemals das Token.
+4. Erlaube nur geprüfte Jobs in diesem Environment. Jeder zugelassene Job kann ein Token anfordern. Der Agent darf die Schutzregeln nicht ändern. [Details zur Anmeldung](research/login.md)
 
-## 2. Administrator plant offline
+## 2. Als Administrator den Zugriff planen
 
-Ein getrenntes Konto mit zeitweise aktivierten Rechten verwenden. Die [Berechtigungsmatrix](docs/Abnahme.md) nennt die benötigten Vorgänge. Vorab die Anbieter `Microsoft.Compute`, `Microsoft.ManagedIdentity` und bei `Infra` zusätzlich `Microsoft.Network` und `Microsoft.Sql` administrativ registrieren. Die Skripte registrieren sie nicht eigenmächtig. IDs und Region auf dem getrennten Admin-Rechner prüfen.
+Verwende ein separates Konto mit den [benötigten Rechten](docs/Abnahme.md). Registriere vorab die Anbieter `Microsoft.Compute` und `Microsoft.ManagedIdentity`. Für `Infra` brauchst du zusätzlich `Microsoft.Network` und `Microsoft.Sql`. Prüfe Mandant, Abonnement und Region.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-az login --tenant '<Tenant-GUID>'
+$PSNativeCommandUseErrorActionPreference = $true
+az login --tenant '<Tenant-GUID>' --output none
 az account set --subscription '<Testsubscription-GUID>'
 $acct = az account show -o json | ConvertFrom-Json
 $acct | Select-Object id, tenantId, name, environmentName
 ```
 
-Für die Planung die Zielwerte unabhängig mit der Freigabe abgleichen. Platzhalter im Beispiel ersetzen, besonders das tatsächlich angezeigte OIDC-Subjekt. Der neue Ordner muss außerhalb aller Git-Arbeitsverzeichnisse liegen. Die Planung selbst funktioniert offline mit bekannten IDs.
+Ersetze die Platzhalter durch die geprüften Werte, besonders das OIDC-Subjekt aus Schritt 1. Verwende ein neues Verzeichnis außerhalb von Git. Mit bekannten IDs läuft die Planung lokal.
 
 ```powershell
 $dir = Join-Path $HOME 'hpc-admin-01'
@@ -70,13 +73,17 @@ $settings = @{
 }
 ```
 
-**Genau eine Variante wählen.** Für `Operate` die reale Labor-ID einsetzen. Der vertrauenswürdige Betreiber muss das ursprüngliche Terraform-Labor, `Domain`, optional `CaTest` und `Install` bereits erfolgreich ausgeführt haben.
+### Operate für ein installiertes Labor
+
+Wähle genau ein Profil. Für `Operate` setze die Labor-ID aus der Terraform-Ausgabe `lab` ein.
 
 ```powershell
 $plan = ./access/New-AgentAccess.ps1 @settings -ExistingLabId 'hpcad8364-12345678'
 ```
 
-**Alternativ für den Neuaufbau durch den Agenten** die erlaubten VM-Größen exakt an den geplanten Terraform-Lauf anpassen. Beispielwerte sind keine Pflichtgrößen. Eine neue Labor-ID wird erzeugt.
+### Infra für ein neues Labor
+
+Für `Infra` gib die erlaubten VM-Größen an. Das Skript erzeugt die Labor-ID.
 
 ```powershell
 $plan = ./access/New-AgentAccess.ps1 @settings -NewPrefix 'hpcad8364' `
@@ -85,33 +92,46 @@ $plan = ./access/New-AgentAccess.ps1 @settings -NewPrefix 'hpcad8364' `
 ./tests/Guard.Tests.ps1 -CheckAliasesInSubscription $acct.id
 ```
 
-Die beiden Prüfbefehle lesen den Operationskatalog und die Policy-Aliase. Den Abgleich vor der ersten Infra-Freigabe abschließen. Das [Rollenmapping](research/infra-actions.md) erklärt die erforderlichen Aktionen. Die Liste enthält drei NAT-Lebenszyklusoperationen, deren genaue Namen im Abonnement zu bestätigen sind. Fehlende Berechtigungen ausschließlich anhand der konkreten ARM-Fehler prüfen. Keine Wildcards ergänzen.
+Prüfe vor der Freigabe die [Azure-Aktionen](research/infra-actions.md) und die [Felder der Azure Policy](research/v5-policy.md) im Zielabonnement. Die beiden Tests lesen dafür den Operationskatalog und die Policy-Aliase. Kläre fehlende Rechte anhand der konkreten Fehlermeldung. Ergänze keine pauschalen Berechtigungen.
 
-## 3. Admin bereitet vor und erteilt Zugang
+## 3. Als Administrator den Zugang freigeben
+
+### Ressourcen vorbereiten
+
+Prüfe zuerst die geplante Rolle und die Vorschau mit `-WhatIf`. Führe `Prepare` erst nach dieser Prüfung aus.
 
 ```powershell
 $plan
 Get-Content -Raw (Join-Path $dir 'role.preview.json')
 $access = @{Directory=$dir; ConfirmLab=$plan.labId}
 ./access/Invoke-AgentAccess.ps1 @access -Action Prepare -WhatIf
+```
+
+Wenn Profil, Abonnement und Labor-ID stimmen, lege die Ressourcen an und prüfe sie.
+
+```powershell
 ./access/Invoke-AgentAccess.ps1 @access -Action Prepare
 ./access/Invoke-AgentAccess.ps1 @access -Action Audit
 ```
 
-`Prepare` erstellt eine separate Kontrollgruppe und eine ungebundene benutzerseitig zugewiesene verwaltete Identität. Der Dienstprinzipal erhält zunächst weder die Laborrolle noch einen OIDC-Vertrauensanker. Für `Infra` entstehen zusätzlich eine neue Laborgruppe, eine Policy-Definition an der Subscription und eine Zuweisung an der Laborgruppe. `Operate` prüft die vorhandenen VM-IDs und die systemseitige Head-Identität. Es übernimmt keine fremde Ressourcengruppe.
+Erwarte nach `Prepare` und `Audit` den Status `Prepared`. `Prepare` legt eine Kontrollgruppe und eine verwaltete Identität an. Die Identität hat noch keinen Zugriff. Für `Infra` erstellt das Skript zusätzlich die Laborgruppe und weist ihr eine Richtlinie zu. Für `Operate` prüft es die vier vorhandenen VM-IDs und die Identität von HN01.
 
-- `control.json`, `access.lock` und die geprüfte Rollendefinition bleiben auf dem Admin-System. `control.json` ist für die Integrität des Entzugs entscheidend. Gegen Änderungen und Verlust schützen.
-- Nur den unveränderten Inhalt von `agent.json` als geschützte GitHub-Environment-**Variable** `HPC_AGENT_MANIFEST` eintragen. Das Manifest enthält Kennungen und keine Zugangsdaten.
-- Bei `Operate` **zusätzlich** die [reduzierte Übergabe](research/operate.md) erzeugen. Das folgende Beispiel setzt den vertrauenswürdigen Originalcontroller mit State, gültigem Laborjournal und PFX voraus.
+### Dateien übergeben
+
+- Bewahre `control.json`, `access.lock` und die Rollendefinition geschützt auf dem Admin-Rechner auf. Für den Entzug brauchst du `control.json`.
+- Trage den Inhalt von `agent.json` in die geschützte GitHub-Environment-Variable `HPC_AGENT_MANIFEST` ein. Die Datei enthält Kennungen und keine Zugangsdaten.
+- **Nur Operate.** Erzeuge zusätzlich die [private Übergabe](research/operate.md) aus deiner vertrauenswürdigen Kopie mit State, Journal und PFX. Passe die absoluten Pfade an.
 
 ```powershell
 ./access/Export-OperatorHandoff.ps1 -Manifest (Join-Path $dir 'agent.json') `
     -Repository '/privat/admin/hpc-azure-ad' -Handoff '/privat/admin/transfer'
 ```
 
-Die Übergabe enthält drei Kennwörter, PFX und das für die Fortsetzung notwendige Journal. Nur per geschütztem Geheimnistransfer auf dem exklusiven Runner bereitstellen. Sie gehört weder ins Manifest noch in Git, CI-Artefakte oder gewöhnliche Job-Logs. Ab Übergabe nur einen aktiven Controller verwenden.
+Übertrage die drei Kennwörter, PFX-Dateien und das Journal verschlüsselt auf den exklusiven Runner. Halte sie aus Git, Manifest, CI-Artefakten und Logs heraus. Ab der Übergabe darf nur noch der Agent das Labor steuern.
 
-**Zeitfenster öffnen.** Die folgende Variante erteilt Zugriff und läuft auf dem Admin-Rechner weiter. Nur für `Infra` kommt die zweite ausdrückliche Bestätigung hinzu. Den genehmigten GitHub-Job während dieses Fensters separat starten.
+### Zeitfenster öffnen
+
+Dieser Aufruf erteilt Zugriff für einen geplanten Zeitraum von zwei Stunden. Lass die Sitzung auf dem Admin-Rechner offen. Starte den genehmigten GitHub-Job während dieses Zeitfensters separat.
 
 ```powershell
 $approval = @{AcknowledgeGuestControl=$true}
@@ -119,15 +139,19 @@ if ($plan.profile -eq 'Infra') { $approval.AcknowledgeInfrastructureControl=$tru
 ./access/Open-AgentWindow.ps1 @access @approval -Minutes 120
 ```
 
-Die Laufzeit ist ein lokaler Timer. Bei Netzverlust, beendetem Rechner, verlorener MFA-Sitzung oder hartem Prozessabbruch kann der Entzug ausbleiben. `ReviewHours` markiert nur den Kontrolltermin. Für unabhängigen Entzug aus einer zweiten vertrauenswürdigen Sitzung sorgen. Alternativ `./access/Invoke-AgentAccess.ps1 @access @approval -Action Grant` aufrufen. Dann ist der Entzug manuell erforderlich. Die beiden Varianten nicht nacheinander starten.
+**Der Timer läuft lokal.** Bei einem Ausfall des Rechners, der Anmeldung oder des Netzes kann der Entzug ausbleiben. Halte eine zweite Admin-Sitzung für den [manuellen Entzug](#zugriff-entziehen) bereit. `ReviewHours` setzt nur einen Kontrolltermin.
 
-Bei `Infra` versucht der Admin vor der Freigabe, eine leere, nicht verbundene NSG mit dem reservierten Namen `deny-probe-<labId>` anzulegen. Nur das ausdrückliche Verbot der erwarteten Richtlinienzuweisung gilt als Erfolg. Bei fehlender Durchsetzung kann diese leere NSG entstehen. Dann bleibt das Labor gesperrt. Ursache und Zugehörigkeit prüfen, eine versehentlich angelegte Probe administrativ entfernen und die Prüfung nach der Richtlinienverteilung wiederholen. [Schutzregeln und Lücken](research/guard.md).
+Bei `Infra` versucht das Skript vor der Freigabe, die Netzwerksicherheitsgruppe `deny-probe-<labId>` anzulegen. Die [zugewiesene Richtlinie](research/guard.md) muss das ausdrücklich verbieten. Entsteht die Gruppe trotzdem, bleibt der Zugang gesperrt. Prüfe die Ursache und entferne nur die eindeutig zugeordnete Testgruppe. Wiederhole die Prüfung, sobald die Richtlinie greift.
 
-## 4. Agent prüft und arbeitet
+## 4. Als Agent die Rechte prüfen und das Labor testen
 
-Den Beispielworkflow erneut auslösen. Mit gesetztem `HPC_AGENT_MANIFEST` prüft er die Anmeldung, erlaubte Lesezugriffe und ein erwartetes HTTP 403 auf der Kontrollgruppe. Bei `Operate` muss die Instanzansicht jeder VM vor dem ersten Neustart abrufbar sein. Bei Fehlern keine weitere Arbeit starten. Für den eigentlichen Betrieb den freigegebenen Workflow um einen überprüften Schritt mit geschütztem Arbeitsverzeichnis ergänzen. Die Beispiele setzen dieselben OIDC- und Branch-Regeln voraus. `$manifestPath` bezeichnet die lokale Kopie von `agent.json`.
+Starte den Beispielworkflow mit gesetztem `HPC_AGENT_MANIFEST` erneut. Die erlaubten Lesezugriffe müssen gelingen. Für die Kontrollgruppe muss Azure HTTP 403 liefern. Bei `Operate` muss der Status jeder VM abrufbar sein. Stoppe bei jeder Abweichung.
 
-**Operate** benötigt auf dem Agenten eine frische Original-Arbeitskopie ohne State oder installierte Provider. Die private Übergabe und die Arbeitskopie liegen auf demselben lokalen Datenträger. Die erste Benutzung verschiebt den Journalordner. Danach gemeinsam gesichert weiterverwenden.
+Der Beispielworkflow prüft nur die Anmeldung und die Zugriffsgrenzen. Ergänze für den Betrieb einen separat geprüften Schritt mit geschütztem Arbeitsverzeichnis. Setze `$manifestPath` auf die lokale Kopie von `agent.json`. Verwende in jedem Job dasselbe private Laufwerk, wechsle in `agent/` und setze die Pfadvariablen erneut.
+
+### Operate im bestehenden Labor
+
+Verwende eine frische Kopie ohne State oder installierte Provider. Die private Übergabe und die Arbeitskopie liegen auf demselben lokalen Datenträger. Beim ersten Aufruf verschiebt das Skript das Journal. Halte die Übergabe und die Arbeitskopie danach zusammen.
 
 ```powershell
 & ./access/Connect-Agent.ps1 -Manifest $manifestPath -Run {
@@ -137,9 +161,11 @@ Den Beispielworkflow erneut auslösen. Mit gesetztem `HPC_AGENT_MANIFEST` prüft
 }
 ```
 
-Für den Wechsel anschließend `Rotate`, `Test`, optional `Rollback` und erneut `Rotate` verwenden. Erst nach geprüften Ergebnissen `Retire` freigeben. Diese Auswahl ist eine Bedienhilfe. Der Agent kann mit seinem VM-Recht eigene Skripte ausführen.
+Rufe für den Wechsel anschließend `Rotate` und `Test` auf. Für einen Rückwechsel folgen `Rollback`, `Rotate` und `Test`. Gib `Retire` erst nach der [Abnahme](../docs/Abnahme.md) frei.
 
-**Infra** erzeugt genau einmal eine getrennte Arbeitskopie. Das Skript liest 26 geprüfte Dateien aus dem Repository und setzt die Ressourcengruppe in Terraform als Datenquelle. Das Ziel muss neu sein und außerhalb von Git in einem bereits geschützten Ordner liegen. Die Standardgröße ist `Standard_D4s_v5`, soweit freigegeben. Bei abweichender Freigabe wird die erste zugelassene Größe aus dem Manifest eingesetzt. Über `-VmSize` kann eine bestimmte zugelassene Größe gewählt werden. Siehe [Terraform-Anpassung](research/terraform.md).
+### Infra in der neuen Laborgruppe
+
+Erstelle einmalig eine getrennte Arbeitskopie aus den [freigegebenen Dateien](access/Lab.files.json). Wähle dafür ein neues Verzeichnis in einem geschützten Ordner außerhalb von Git. Terraform verwendet die vorhandene Laborgruppe. Mit `-VmSize` kannst du eine [zugelassene Größe](research/terraform.md) auswählen.
 
 ```powershell
 $runtime = '/privat/runner/hpc-build'
@@ -150,12 +176,12 @@ $runtime = '/privat/runner/hpc-build'
     if ($LASTEXITCODE) { throw 'init fehlgeschlagen' }
     terraform "-chdir=$runtime/infra" validate
     if ($LASTEXITCODE) { throw 'validate fehlgeschlagen' }
-    terraform "-chdir=$runtime/infra" plan -input=false -out=lab.tfplan
+    terraform "-chdir=$runtime/infra" plan -input=false '-out=lab.tfplan'
     if ($LASTEXITCODE) { throw 'plan fehlgeschlagen' }
 }
 ```
 
-Nur den unabhängig geprüften Plan im selben privaten Arbeitsbereich anwenden. Das Anmeldeskript gibt dem AzureRM-Provider direktes OIDC. Das bestehende PowerShell-Labor verwendet parallel die kurzlebige Azure-CLI-Anmeldung. Erst nach Prüfung der Microsoft-Lizenzbedingungen die Option `-AcceptHpcLicense` verwenden.
+Wende nur den unabhängig geprüften Plan im selben privaten Arbeitsbereich an. Prüfe vorher die [Microsoft-Lizenzbedingungen](https://www.microsoft.com/en-us/download/details.aspx?id=108895). Verwende `-AcceptHpcLicense` nur bei Zustimmung. Lass die Zeile mit `CaTest` für selbstsignierte Zertifikate weg.
 
 ```powershell
 & ./access/Connect-Agent.ps1 -Manifest $manifestPath -Run {
@@ -172,7 +198,7 @@ Nur den unabhängig geprüften Plan im selben privaten Arbeitsbereich anwenden. 
 }
 ```
 
-Die folgenden Aktionen ermöglichen einen kontrollierten Rotationstest im bereits geprüften Labor. Ohne `Retire` bleibt der Rückfall möglich. Die alte Generation erst nach der [Abnahme](../docs/Abnahme.md) mit einem separaten, freigegebenen Aufruf stilllegen.
+Prüfe die Jobs nach dem Wechsel auf v2 und nach dem Rückwechsel auf v1. Wechsle anschließend wieder auf v2. Gib `Retire` erst nach der [Abnahme](../docs/Abnahme.md) in einem eigenen Aufruf frei.
 
 ```powershell
 & ./access/Connect-Agent.ps1 -Manifest $manifestPath -Run {
@@ -184,11 +210,13 @@ Die folgenden Aktionen ermöglichen einen kontrollierten Rotationstest im bereit
 }
 ```
 
-Weitere Aktionen einzeln mit demselben Runner-Zustand ausführen. Das Weglassen von `CaTest` wählt beim ersten `Install` den selbstsignierten Standard. Das ursprüngliche `All` umfasst auch den endgültigen Entzug der alten Zertifikatsgeneration.
+Führe weitere Aktionen einzeln im selben Arbeitsverzeichnis aus. `All` entfernt am Ende auch das Zertifikat v1.
 
-## 5. Sperren, nachweisen und abbauen
+## 5. Als Administrator den Zugang entziehen und das Labor löschen
 
-**Notfallentzug** auf dem unabhängigen Admin-Rechner. Aktive Jobs stoppen, den Runner isolieren, Environment sperren, den Zugriff widerrufen und Audit wiederholen. Die folgenden Befehle sind auch bei abgestürztem Timer nutzbar.
+### Zugriff entziehen
+
+Stoppe bei einem Notfall die aktiven Jobs, isoliere den Runner und sperre das Environment. Mit den folgenden Befehlen kannst du den Zugang auch nach einem Ausfall des lokalen Timers entziehen und prüfen.
 
 ```powershell
 $dir = Join-Path $HOME 'hpc-admin-01'
@@ -198,23 +226,29 @@ $access = @{Directory=$dir; ConfirmLab=$control.labId}
 ./access/Invoke-AgentAccess.ps1 @access -Action Audit
 ```
 
-`Revoke` entfernt zuerst die Föderation, die bekannten Rollenzuweisungen und die dedizierte Agentenidentität. Die lokale Freigabe ist damit geschlossen. Die Wirkung in Azure kann sich verzögern. Bei noch sichtbaren Zuweisungen oder anderen Fehlern bleibt der Status `Revoking`. Den gemeldeten Punkt abgleichen, die Propagierung abwarten und `Revoke` wiederholen. Eingriffe im Gast, bereits ausgegebene Tokens, Taskprozesse, SQL-Administratorzuordnung, PFX und Kopien bleiben separat zu behandeln. Dem ehemaligen Agenten keine Folgeidentität im selben Labor erteilen.
+`Revoke` entfernt die OIDC-Vertrauensstellung, die bekannten Rollenzuweisungen und die Agentenidentität. Warte bei `Revoking` auf die Aktualisierung in Azure, prüfe die Meldung und wiederhole `Revoke`. Kontrolliere den Status `Revoked`, bevor du fortfährst.
 
-`Infra` kann vor dem Entzug kontrolliert seine Terraform-Ressourcen abbauen. Bei Verdacht auf Manipulation stattdessen administrativ **nach dem Entzug** die gesamte markierte Laborgruppe löschen. Dafür das ARM-Inventar unabhängig prüfen. Das umfasst gegebenenfalls Domäne, CA, Datenbanken und Datenträger. Der folgende Aufruf verlangt eine zusätzliche explizite Rückfrage und funktioniert ausschließlich beim Profil `Infra`.
+Bereits ausgegebene Tokens, laufende Prozesse, SQL-Rechte und Kopien der Schlüssel können weiter bestehen. Vergib im selben Labor keine neue Identität an den Agenten.
+
+### Labor löschen
+
+**Nur Infra.** Prüfe nach dem Entzug in Azure, welche Ressourcen zur Laborgruppe gehören. Die folgende Aktion löscht die ganze Gruppe einschließlich Domäne, CA, Datenbanken und Datenträger. Sie verlangt eine zusätzliche Bestätigung.
 
 ```powershell
 ./access/Invoke-AgentAccess.ps1 @access -Action DestroyLab
 ```
 
-Bei laufender Löschung später erneut kontrollieren. `Operate` lässt die ursprüngliche Gruppe unangetastet. Der vertrauenswürdige Eigentümer baut das Wegwerflabor nach Abschluss über den ursprünglichen, unveränderten State oder administrativ ab. Sobald die Laborgruppe bei `Infra` gelöscht ist oder `Operate` widerrufen ist, die Rechteobjekte und die leere Kontrollgruppe bereinigen.
+Warte auf die abgeschlossene Löschung und kontrolliere das Ergebnis.
+
+**Nur Operate.** Der Eigentümer löscht das Labor mit dem [eigenen Terraform-State](../README.md#6-azure-ressourcen-löschen). Der Agent hat dafür keine Azure-Rechte.
+
+### Kontrollgruppe bereinigen
+
+Entferne nach dem Entzug und dem Abbau die verbleibenden Rollen und die leere Kontrollgruppe.
 
 ```powershell
 ./access/Invoke-AgentAccess.ps1 @access -Action Cleanup
 ./access/Invoke-AgentAccess.ps1 @access -Action Audit
 ```
 
-Kontrollprotokoll, Azure Activity Log, Entra-Anmeldungen und Abrechnung getrennt aufbewahren. Einen neuen Lauf mit eigener Identität, Gruppe und neuer Labor-ID beginnen. Der Entzug setzt kein kompromittiertes Windows oder AD zurück.
-
-## Prüfstand
-
-Die acht Agententestsuiten arbeiten direkt mit den Laborquellen. Erfolgreich waren der zusätzliche Vergleich mit dem ursprünglichen ZIP, 69 lokale Richtlinienfälle sowie die Steuerung des realen Controllers mit simulierten Azure-Antworten. Die ursprünglichen Tests bleiben im [Labor](../tests/Run.ps1). Die [Prüfungen mit Terraform-Providern](research/terraform.md) benötigen eine Umgebung, die lokale Plugin-Sockets zulässt. Ein GitHub- oder Azure-Deployment steht aus. Der [Prüfbericht](docs/HPC8364-ADCS-Agentenbericht.md) und das [Abnahmeprotokoll](docs/Abnahme.md) trennen geprüfte Aussagen und offene Punkte.
+Prüfe den Status `Cleaned` und kontrolliere in Azure, dass die Kontrollgruppe tatsächlich gelöscht ist. Bewahre Kontrollprotokoll, Azure-Aktivitätsprotokoll, Entra-Anmeldungen und Abrechnung getrennt auf. Dokumentiere den Abschluss im [Abnahmeprotokoll](docs/Abnahme.md).

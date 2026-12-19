@@ -1,12 +1,12 @@
-# Infrastruktur für das Azure-Labor mit AD DS
+# Azure-Infrastruktur für das HPC-Labor
 
-Der [Hauptleitfaden](../README.md) verbindet Terraform mit den PowerShell-Schritten. Dieses Verzeichnis enthält die Azure-Ressourcen. Terraform stellt vier Windows-VMs, Netzwerk, DNS-Anbindung, Datenträger und Azure SQL bereit. Anschließend richtet PowerShell den eigenen Forest `hpc.test` mit dem NetBIOS-Namen `HPCLAB` ein, nimmt die drei HPC-VMs in die Domäne auf und installiert HPC Pack.
+Das [Terraform-Modul](main.tf) erstellt vier Windows-Server, ein privates Netzwerk und einen Azure-SQL-Server mit sieben Datenbanken. Nach `terraform apply` übernimmt [PowerShell](../README.md#3-domäne-einrichten) die Einrichtung der Domäne und des Clusters.
 
-**Eigene Umgebung für den AD-Versuch verwenden.** Die Arbeitsgruppenvariante im Git-Zweig `workgroup` besitzt ein anderes Inventar. Mit einem eigenen Checkout und leerem Terraform-State beginnen. Nie einen vorhandenen Arbeitsgruppen-State auf diesen Stand umstellen. Den Namensraum `hpc.test` nur in diesem isolierten Labor verwenden. Es werden weder öffentliche DNS-Registrierungen noch Vertrauensstellungen zur Unternehmensdomäne eingerichtet.
+Diese Seite beschreibt die Einstellungen für den [manuellen Aufbau](../README.md#manueller-aufbau). Für den [Agentenbetrieb](../agent/README.md) legt der Administrator die Laborgruppe vorab an. Für [VisualStudio50](../agent/VisualStudio50.md) gelten eigene VM-Größen und ein eigener Plan.
 
 ## Vor dem ersten Plan
 
-Verwende eine isolierte Testsubscription in der öffentlichen Azure-Cloud. Die Werte unten entsprechen den Standardwerten in [variables.tf](variables.tf). Die Befehle lesen nur die verfügbare Konfiguration. Sie reservieren keine Kapazität.
+Melde dich mit der Azure CLI am Testabonnement an. Prüfe die folgenden Punkte in der Zielregion. Die Abfragen lesen nur die Konfiguration.
 
 ```powershell
 $sub = az account show --query id -o tsv
@@ -21,46 +21,63 @@ az vm list-skus --subscription $sub --location $region --size Standard_D4s_v5 --
 az vm list-usage --subscription $sub --location $region --output table
 ```
 
-- Alle drei Anbieter müssen registriert sein. Terraform nimmt keine subscriptionweite Registrierung vor. Für die Standardeinstellung sind für vier VMs mindestens 16 freie vCPUs der Dsv5-Familie und insgesamt 16 freie regionale vCPUs erforderlich. Auch die Verfügbarkeit von Azure SQL, der öffentlichen NAT-IP und des VM-Images prüfen. Siehe [Azure-CLI für VMs](https://learn.microsoft.com/cli/azure/vm) und [Marketplace-Images](https://learn.microsoft.com/cli/azure/vm/image).
-- Für reproduzierbare Durchläufe die in der Zielregion verfügbare konkrete `image_version` statt `latest` verwenden. Eine Änderung der Imageversion kann den Austausch bestehender VMs verursachen.
-- Erforderlich sind die Rechte für eine eigene Ressourcengruppe, VMs und deren Run Commands, Netzwerk einschließlich Private DNS, den SQL-Server, seine Datenbanken und den Entra-Administrator. Die [Berechtigungen für Entra-only](https://learn.microsoft.com/azure/azure-sql/database/authentication-azure-ad-only-authentication-create-server) sind getrennt von der SQL-Administration zu prüfen. Ein Azure-Administrator sollte die tatsächlich delegierten Rechte prüfen. Die Konfiguration erstellt keine eigenen Rollen.
-- Das angemeldete Terraform-Konto wird Entra-Administrator des dedizierten SQL-Servers. Bei Bedarf `sql_admin_name` auf den tatsächlichen Anzeigenamen oder UPN setzen. Die Objekt-ID kommt aus [azurerm_client_config](https://registry.terraform.io/providers/hashicorp/azurerm/5.16.0/docs/data-sources/client_config). Bei Benutzerwechsel kann ein neuer Apply den Administrator ändern. Für Terraform und die anschließende PowerShell-Provisionierung denselben Operator verwenden.
+### Kapazität und Kosten
 
-## Reihenfolge und DNS
+- Alle drei Ressourcenanbieter müssen `Registered` melden. Das [Modul](versions.tf) registriert keine Anbieter im Abonnement.
+- Prüfe die Verfügbarkeit des [Windows-Images](https://learn.microsoft.com/cli/azure/vm/image), der VM-Größe und der [Quoten](https://learn.microsoft.com/cli/azure/vm). Vier `Standard_D4s_v5` benötigen 16 freie vCPUs der Familie Dsv5 und dieselbe freie Kapazität in der Region.
+- Kalkuliere die Kosten für vier Windows-VMs, fünf Datenträger, NAT-Gateway, öffentliche IP, privaten Endpunkt, DNS und [sieben einzelne Datenbanken](sql.tf). Azure rechnet eine S3-, drei S1- und drei S0-Datenbanken getrennt ab. Prüfe [Leistungsstufen](https://learn.microsoft.com/azure/azure-sql/database/resource-limits-dtu-single-databases) und [Preise](https://azure.microsoft.com/pricing/calculator/) vor dem Aufbau.
 
-1. **DC01** erhält die feste private Azure-Adresse `10.77.0.4`. Seine NIC übernimmt beim ersten Start die DNS-Vorgabe des VNet. Azure-DNS steht damit für den ersten Abruf des VM-Agents zur Verfügung. Ein [separater 32-GiB-Datenträger](https://learn.microsoft.com/en-us/azure/architecture/example-scenario/identity/adds-extend-domain) mit LUN 0 und deaktiviertem Hostcache ist für NTDS, Protokolle und SYSVOL reserviert. Er trägt den Namen `disk-<lab_id>-adds`. Bei unerwartetem Inhalt oder abweichender Zuordnung die Einrichtung abbrechen.
-2. **HN01, CN01 und CN02** erhalten bereits über ihre [Netzwerkschnittstellen](compute.tf) ausschließlich `10.77.0.4` als DNS-Server. Zwischen Terraform-Apply und der Einrichtung von AD DS steht die Namensauflösung dort noch aus. Der Plattformkanal des VM-Agents zu [168.63.129.16](https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16) verwendet TCP 80 und 32526. Die NSG filtert diese Verbindung nicht. Der Gast muss sie erlauben. Erweiterungsdownloads und andere Dienste können trotzdem auf DNS angewiesen sein.
-3. **Zuerst den DC bereitstellen.** Nach der Heraufstufung muss DC01 seinen lokalen DNS-Dienst nutzen und externe Anfragen an den [Azure-Resolver](https://learn.microsoft.com/en-us/azure/virtual-network/virtual-networks-name-resolution-for-vms-and-role-instances) unter `168.63.129.16` weiterleiten. Dadurch kann der DC auch die verknüpfte Private-DNS-Zone von Azure SQL auflösen. Auf Mitgliedern keine öffentlichen Ersatzresolver eintragen.
-4. **Vor dem Beitritt** die Verfügbarkeit des VM-Agents und der AD-Dienste prüfen. Erwartet werden SRV-Einträge unter `_ldap._tcp.dc._msdcs.hpc.test` sowie die korrekte Auflösung des regulären SQL-Servernamens zur privaten IP. Bei verzögerter DNS-Bereitschaft auf erfolgreiche Auflösung warten, bevor die Mitgliedsknoten eingerichtet werden.
+### Rechte und Anmeldung
 
-Das einzelne AD-System bildet einen gemeinsamen Ausfallpunkt für DNS und Domänenanmeldung. Die Konfiguration dient der Funktionsprüfung. Sie umfasst keine AD-Replikation und keinen Wiederherstellungsplan.
+Verwende für Terraform und die anschließenden PowerShell-Aufrufe dasselbe Konto. Es braucht Rechte für die Ressourcengruppe, VMs einschließlich Run Command, Netzwerk, privates DNS, SQL-Server, Datenbanken und den [Microsoft-Entra-Administrator für SQL](https://learn.microsoft.com/azure/azure-sql/database/authentication-azure-ad-only-authentication-create-server).
 
-## Netz und Datenhaltung
+Terraform trägt die [Objekt-ID des angemeldeten Kontos](https://registry.terraform.io/providers/hashicorp/azurerm/5.16.0/docs/data-sources/client_config) als SQL-Administrator ein. Ein Wechsel des Kontos kann diese Zuordnung bei einem erneuten `apply` ändern. Das Modul vergibt keine Azure-Rollen.
 
-| Grenze | Umsetzung |
+### Einstellungen anpassen
+
+Lass `ARM_PROVIDER_ENHANCED_VALIDATION` in der Shell ungesetzt. Das Modul legt die [Prüfungen des Providers](versions.tf) fest.
+
+Für den Standardlauf reicht die Abonnement-ID aus der [Hauptanleitung](../README.md#2-infrastruktur-planen-und-erstellen). Passe bei Bedarf die [Variablen](variables.tf) vor dem Plan an. Verwende entweder `TF_VAR_<Name>` oder eine lokale Kopie von [terraform.tfvars.example](terraform.tfvars.example) als `infra/terraform.tfvars`. Die Datei hat Vorrang. Ersetze darin die Beispiel-ID.
+
+| Variable | Verwendung |
 |---|---|
-| Drei HPC-VMs | HN01, CN01 und CN02 haben die privaten IPs 10.77.0.10 bis .12. Innerhalb dieser Gruppe sind die NSG-Regeln für HPC breit. Die Windows-Firewall ist separat zu kontrollieren. RDP und WinRM bleiben eingehend für alle vier VMs gesperrt. |
-| Domänencontroller | [Mitglieder zu DC01](https://learn.microsoft.com/en-us/troubleshoot/windows-server/active-directory/config-firewall-for-ad-domains-and-trusts) über TCP 53, 88, 135, 389, 445, 464, 3268 und 49152–65535 für dynamisches RPC sowie UDP 53, 88, 123, 389, 464 und ICMP. Im gemeinsamen Subnetz werden beide Richtungen derselben Verbindung freigeschaltet. Rückantworten sind zustandsbehaftet erlaubt. DC01 erhält keine pauschale Freigabe zur Einleitung von Verbindungen zu HPC-Knoten. |
-| Azure SQL Database | Ausschließlich HN01 darf TCP 1433 auf 10.77.1.10 erreichen. Das gilt auch nach erfolgreicher DNS-Auflösung durch DC01. [Proxy](https://learn.microsoft.com/azure/azure-sql/database/connectivity-connection-policy) hält die SQL-Verbindungen auf diesem Port. Für TLS immer den regulären Server-FQDN verwenden. Keine öffentliche SQL-Freigabe. |
-| Ausgehend | Die einzige öffentliche IP ist dem NAT-Gateway zugeordnet. TCP 80/443 ist für Downloads, Statusabfragen und Agent-Kommunikation ins Internet erlaubt. NSGs bieten keine Filterung nach Domänennamen. Azure-Lizenzierung ist über TCP 1688 berücksichtigt. Die Azure-Plattformdienste für DNS, IMDS und VM-Agent haben eigene Regeln. |
-| Identitäten | Nur HN01 hat eine systemseitig zugewiesene Identität. Lokale Prozesse auf HN01 können diese grundsätzlich über IMDS verwenden. Keine Benutzerjobs auf dem Head zulassen. Bei Austausch des Heads ändern sich die Identitätsdaten. Datenbankbenutzer vor einer erneuten Freigabe prüfen. |
-| Zustand | Alle neun Kennwörter stehen im Terraform-State. Dazu zählen vier VM-Zugänge, das Wiederherstellungskennwort für Verzeichnisdienste (DSRM), drei getrennte AD-Zugänge für Beitritt, Setup und Jobs sowie das PFX-Kennwort. Die DC-Zugangsdaten nach der Heraufstufung als Domänengeheimnis schützen. Den State, Backups, Plan-Dateien und vollständige JSON-Ausgaben wie Geheimnisse behandeln. Für gemeinsam genutzte Umgebungen einen zugriffsbeschränkten, verschlüsselten Backend-Speicher mit Sperren einrichten. |
+| `location`, `vm_size` | Region und gemeinsame VM-Größe. Passe auch die Abfragen oben an. |
+| `image_version` | Setze für wiederholbare Tests die verfügbare Versionsnummer anstelle von `latest`. Ein späterer Wechsel kann VMs ersetzen. |
+| `prefix` | Kurzer Namensanfang für die Labor-ID. Terraform ergänzt einen zufälligen Wert. |
+| `sql_admin_name` | Anzeigename des SQL-Administrators. Die Objekt-ID bestimmt, wer sich anmelden kann. |
 
-Die öffentliche Ausgabe `lab` enthält VM-Namen, vier Instanz-UUIDs in `vm_ids`, die privaten Adressen und beide Domänennamen. Die Instanz-UUID ist von der ARM-Ressourcenadresse zu unterscheiden. Ein neu erstellter DC mit demselben Namen kann einen anderen Forest enthalten. Bei geänderten IDs die frühere Installation und das Journal nicht automatisch weiterverwenden.
+Wenn die Voraussetzungen erfüllt sind, erstelle den [Terraform-Plan](../README.md#2-infrastruktur-planen-und-erstellen). Verwende pro Labor ein eigenes Arbeitsverzeichnis und einen leeren State.
 
-Neben den Kosten für die drei HPC-Gäste kommen die vierte Windows-VM, ihre Betriebssystemplatte und der separate Datenträger für AD DS hinzu. [sql.tf](sql.tf) verwendet einen logischen Azure-SQL-Server mit sieben einzelnen Datenbanken. Eine S3-, drei S1- und drei S0-Datenbanken werden separat abgerechnet. Die beiden HA-Kataloge sind hier als S0 dimensioniert. Vor dem Aufbau die [Leistungsstufen](https://learn.microsoft.com/azure/azure-sql/database/resource-limits-dtu-single-databases) und die [regionalen Preise](https://azure.microsoft.com/pricing/calculator/) prüfen. Gestoppte VMs beenden die Kosten für SQL, Datenträger, NAT, Private Endpoint und DNS nicht.
+## Warum die Domäne vor dem Cluster eingerichtet wird
 
-## Prüfungen ohne Cloudzugriff
+1. **DNS für DC01.** Beim Start nutzt DC01 den DNS-Dienst des virtuellen Netzwerks. Der [zusätzliche Datenträger](compute.tf) mit 32 GiB an LUN 0 ist für die AD-Datenbank, Protokolle und SYSVOL reserviert. Er hat keinen Hostcache. Prüfe vor der Einrichtung die Zuordnung und brich bei unerwarteten Daten ab.
+2. **DNS für die Mitglieder.** HN01, CN01 und CN02 verwenden ab dem ersten Start ausschließlich DC01 (`10.77.0.4`). Bis der DNS-Dienst dort läuft, können Namensauflösung und Downloads auf den drei VMs fehlschlagen. Der VM-Agent benötigt den [Azure-Plattformkanal](https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16) über TCP 80 und 32526.
+3. **Domänenbeitritt.** Nach der Einrichtung nutzt DC01 den eigenen DNS-Dienst. Anfragen für externe Namen leitet er an den [Azure-Resolver](https://learn.microsoft.com/en-us/azure/virtual-network/virtual-networks-name-resolution-for-vms-and-role-instances) `168.63.129.16` weiter. Prüfe den SRV-Eintrag `_ldap._tcp.dc._msdcs.hpc.test` und die private SQL-Adresse. Lass auf den Mitgliedern ausschließlich DC01 als DNS-Server eingetragen.
 
-Aus dem Repository-Stamm mit Terraform 1.11.4 und den per Lockdatei fixierten Providern ausführen. Beim ersten Init werden die Provider geladen, sofern kein lokaler Spiegel konfiguriert ist.
+Fällt DC01 aus, fehlen DNS und Domänenanmeldung. Dieses Labor hat nur einen Domänencontroller.
 
-```powershell
-terraform -chdir=infra fmt -check -recursive
-terraform -chdir=infra init -backend=false -lockfile=readonly -input=false
-terraform -chdir=infra validate
-terraform -chdir=infra test -filter=tests/lab.tftest.hcl
-```
+## Netzwerk und SQL
 
-Die [Testsuite](tests/lab.tftest.hcl) verwendet zwei Mock-Provider. Ihr simuliertes Apply prüft den Datenvertrag sowie Netz- und Sicherheitseinstellungen. Drei weitere Läufe prüfen ungültige Eingaben. Auch Mock-Provider benötigen lokal ausführbare Plugins und deren Schemas.
+Die [Netzwerkregeln](security.tf) gelten für die vier VMs im [Labornetz](network.tf). Prüfe auf den VMs zusätzlich die Windows-Firewall.
 
-Falls die Umgebung lokale Plugin-Sockets blockiert, prüft `python3 tests/terraform_projection.py` zusätzlich eine isolierte Kopie der Variablen, Locals und Ausdrücke für die Ausgaben mit festen Beispieldaten. Diese Teilprüfung bewertet keine Ressourcen und ersetzt weder die vollständige Testsuite noch einen echten Azure-Plan.
+| Verbindung | Regel |
+|---|---|
+| Verwaltung | Eingehendes RDP und WinRM sind gesperrt. Der Controller verwendet Azure Run Command. |
+| HN01, CN01 und CN02 untereinander | Der Verkehr zwischen den drei HPC-Adressen ist weitgehend freigegeben. DC01 gehört nicht zu dieser Gruppe. |
+| HPC-Server zu DC01 | Für [Active Directory](https://learn.microsoft.com/en-us/troubleshoot/windows-server/active-directory/config-firewall-for-ad-domains-and-trusts) sind TCP 53, 88, 135, 389, 445, 464, 3268 und 49152–65535 sowie UDP 53, 88, 123, 389, 464 und ICMP erlaubt. |
+| HN01 zu Azure SQL | Nur HN01 darf TCP 1433 auf `10.77.1.10` erreichen. Die Verbindung nutzt den [Proxy-Modus](https://learn.microsoft.com/azure/azure-sql/database/connectivity-connection-policy). Verwende für TLS den regulären Servernamen aus `lab.sql_fqdn`. |
+| Ausgehend | Die öffentliche IP gehört zum NAT-Gateway. TCP 80 und 443 erlauben auch Zugriffe auf andere Internetseiten. TCP 1688 ist für die Windows-Aktivierung vorgesehen. |
+
+HN01 hat als einzige VM eine verwaltete Identität. Lokale Prozesse können deren SQL-Rechte über den Azure-Metadatendienst nutzen. Führe Benutzerjobs deshalb nur auf CN01 und CN02 aus.
+
+## Terraform-State und Übergabe an PowerShell
+
+Die [Ausgabe](outputs.tf) `lab` enthält Namen, IP-Adressen und die vier VM-IDs. PowerShell vergleicht die IDs mit Azure. Eine neu erstellte VM kann denselben Namen und eine andere ID haben. Verwende dann ein neues Labor mit eigenem Journal.
+
+Der State enthält die vier VM-Kennwörter, das Kennwort zur Wiederherstellung der Verzeichnisdienste, drei Domänenkennwörter und das PFX-Kennwort. Schütze State, Sicherungen und Plan-Dateien wie Zugangsdaten. Zeige nur `terraform -chdir=infra output -json lab` an. Die vollständige JSON-Ausgabe enthält auch die geheimen Werte.
+
+## Prüfungen ohne Azure-Anmeldung
+
+Die [Befehle in Schritt 1](../README.md#1-umgebung-vorbereiten) laden die festgelegten Provider. Die [Testsuite](tests/lab.tftest.hcl) prüft in einem simulierten Aufbau die Ausgaben, das Netz und die Sicherheitseinstellungen. Drei weitere Tests prüfen ungültige Eingaben.
+
+Bei gesperrten Unix-Sockets unter Linux kannst du die [Loopback-Tests](../research/loopback.md) verwenden. Für eine Teilprüfung ohne Provider steht im Repository-Stamm `python3 tests/terraform_projection.py` zur Verfügung. Sie wertet nur Variablen, lokale Werte und Ausgabeausdrücke aus.
