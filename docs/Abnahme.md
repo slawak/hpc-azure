@@ -1,6 +1,6 @@
 # Erste Abnahme in Azure
 
-Dieses Protokoll ist zum Ausfüllen nach dem [Aufbau](../README.md) vorgesehen. Alle Cloud-Prüfungen sind **offen**. Das Labor wird ausschließlich vom vorgesehenen Controller verwaltet. Die Reihenfolge verhindert, dass Datenbankzugriffe, Jobtests und Schlüsselwechsel gleichzeitig als Fehlerursache infrage kommen.
+Dieses Protokoll ist zum Ausfüllen nach dem [Aufbau](../README.md) vorgesehen. Die Statusspalte beginnt für jeden Lauf mit **offen**. In [Versuch 03](experiment-logs/20261219-03/README.md) gelangen Domänenbeitritt und Abbau. Die CA veröffentlichte Daten im AD und Azure lehnte die SQL-Bereitstellung ab. Das Labor wird ausschließlich vom vorgesehenen Controller verwaltet. Die Reihenfolge verhindert, dass Datenbankzugriffe, Jobtests und Schlüsselwechsel gleichzeitig als Fehlerursache infrage kommen.
 
 Für jeden Lauf Region, Datum, Git-Commit, Betriebssystem-Imageversion, Terraform- und Provider-Versionen, HPC-Dateiversionen, Start-/Endzeit und Ergebnis erfassen. Nur bereinigte Nachweise weitergeben. Kennwörter, OAuth-Tokens, PFX, vollständige Setup-Protokolle oder vollständige Run-Command-Antworten gehören nicht in Tickets.
 

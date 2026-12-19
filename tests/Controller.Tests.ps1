@@ -79,6 +79,9 @@ function Invoke-LabWorkflow {
     $expectedClient=''
     & $entry @install
     $directoryUnavailable=$false
+    $env:HPC_LAB_SKIP_DIRECTORY_LOOKUP='1'
+    & $entry -Action Test -LabId lab-1234
+    $env:HPC_LAB_SKIP_DIRECTORY_LOOKUP=$null
     $expectedClient=$clientId
     & $entry -Action Test -LabId lab-1234
     $directoryUnavailable=$true

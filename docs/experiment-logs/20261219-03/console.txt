@@ -1,0 +1,54 @@
+2026-12-19, UTC. Selected console lines and summaries from the checked receipts.
+
+15:57:02  Full
+PASS Infra lab read and explicit probe group denial.
+Terraform: Resource precondition failed. The provider client ID differed from the handoff.
+15:57:54  Full exit 1. Scoped inventory empty.
+15:58:59  Full retry. Plan: 41 to add, 0 to change, 0 to destroy.
+Apply interrupted after the sandbox blocked an Azure CLI telemetry request.
+16:02:11  Check exit 0. Azure inventory: 11 resources, including one detached NIC outside state.
+Verified the NIC's lab ownership and Azure confirmed its deletion.
+
+16:04:11  Recovery Apply exit 1.
+SecurityRuleInvalidAccessType for Allow with AzurePlatformLKM.
+Azure SQL: ProvisioningDisabled. Provisioning is restricted in this region.
+16:06:46  Directory-only Plan exit 1. Private NSG referenced an undeclared managed group.
+16:07:32  Plan exit 0 after correcting the private group data source.
+16:09:00  Directory-only Apply exit 0.
+Supplemental Probe was blocked by the Azure CLI update endpoint. Installed versions were read locally.
+16:10:12  TestProviders exit 0. 4 passed, 0 failed. Terraform formatting passed.
+16:10:31  Inventory exit 0. Four private VMs with ready agents, one NAT public IP, no VNet peers.
+Image 2025-datacenter-g2 26100.34034.261209. Node NSG limited activation and denied RDP and WinRM ingress.
+16:15:16  Local controller test suite exit 0. Full HPC media ZIP check skipped.
+
+16:18:20  DC01 promotion succeeded. 16:20:19 confirmed a new boot.
+16:21:22  Domain exit 1. LAB_ERROR:Directory line=162 type=RuntimeException hresult=-2146233087
+16:25:12  Directory retry passed with DirectoryEntry base members. Quota 0.
+16:31:33  HN01 member checks passed after join and reboot.
+16:35:18  PASS correct NSG associations on both lab subnets.
+16:37:44  CN01 member checks passed after join and reboot.
+16:43:42  CN02 member checks passed after join and reboot.
+16:44:42  Seal succeeded. Join account disabled and delegation removed.
+16:45:40  DirectoryCheck succeeded. One DC. AD database, logs, and SYSVOL on F:.
+16:46:35  Domain exit 1. LAB_ERROR:DomainCheck line=83 type=RuntimeException hresult=-2146233087
+16:49:49  Diagnostic confirmed an unexpected positional argument bound to the optional envelope.
+16:55:35  Domain retry exit 0. All three elevated secure-channel and AD name checks passed.
+
+16:58:06  CaTest exit 1 after malformed Base64 in a preliminary domain-check response.
+17:03:27  Preliminary domain checks passed on retry. CaInstall started.
+17:07:17  CaTest exit 1. LAB_ERROR:CaInstall line=100 type=RuntimeException hresult=-2146233087
+17:10:11  Read-only audit exit 0. One default Microsoft exit module in a registry multi-string.
+Successful setup-account Kerberos events by source VM: HN01 10, CN01 4, CN02 4.
+17:13:40  Publication audit exit 0. Only ADCS-Cert-Authority installed. Standalone RSA 3072/SHA-256 root.
+Lab root found in Enrollment Services, Certification Authorities, and AIA. CRL found in the CDP.
+CertSvc stopped. No CA pin, probe request, issuance, or PFX in the controller.
+
+17:14:38  SQL retry. Plan: 9 to add, 0 to change, 0 to destroy. SQL-related creates only.
+17:15:20  Apply exit 1. Azure SQL returned ProvisioningDisabled again.
+17:16:22  Destroy started. Plan: 0 to add, 0 to change, 32 to destroy.
+17:19:36  Destroy exit 0. Scoped cleanup verified.
+17:19:49  Check exit 0. Lab resources in the scoped inventory: 0.
+PASS fresh certificate login and matching service principal
+PASS retained group and lease markers match handoff
+ARM resource inventory: 0 lab resources, 0 total list entries
+17:19:54  Fresh verification exit 0. Terraform managed instances: 0. Pending commands: 0.

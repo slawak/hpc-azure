@@ -45,9 +45,12 @@ try {
     function Invoke-GuestCommand($Context,$Node,$Config,$Values=@{}) {
         $action = $Config.action
         $events.Add("$Node/$action")
-        $source = New-GuestSource $Config
+        $hasEnvelope = $Values.Count -gt 0
+        $source = New-GuestSource $Config -HasEnvelope:$hasEnvelope
         $errors = $null
-        $null = [Management.Automation.Language.Parser]::ParseInput($source,[ref]$null,[ref]$errors)
+        $scriptAst = [Management.Automation.Language.Parser]::ParseInput($source,[ref]$null,[ref]$errors)
+        Assert-True (($null -ne $scriptAst.ParamBlock) -eq $hasEnvelope) "Unexpected parameter binding for $action"
+        Assert-True ($source.EndsWith(' -Envelope $Envelope') -eq $hasEnvelope) "Wrong envelope forwarding for $action"
         Assert-True (!$errors) "Parse error in combined $action source: $errors"
         Assert-True (!$source.Contains($sentinel)) 'Plaintext in guest source.'
         if ($fake.fail -eq "$Node/$action") { throw 'injected interruption' }

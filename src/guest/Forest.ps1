@@ -153,19 +153,19 @@ function Sync-ForestDelegation {
     $rule = [DirectoryServices.ActiveDirectoryAccessRule]::new($Sid,'CreateChild','Allow',$computer,'None')
     $entry = [DirectoryServices.DirectoryEntry]::new("LDAP://DC01.hpc.test/$Ou")
     try {
-        $entry.Options.SecurityMasks = 'Dacl'
-        $acl = $entry.ObjectSecurity
+        $entry.PSBase.Options.SecurityMasks = 'Dacl'
+        $acl = $entry.PSBase.ObjectSecurity
         if ($Action -eq 'Directory') {
             $acl.AddAccessRule($rule)
         } elseif ($Action -eq 'Seal') {
             $acl.RemoveAccessRuleSpecific($rule)
         }
         if ($Action -ne 'DirectoryCheck') {
-            $entry.ObjectSecurity=$acl
-            $entry.CommitChanges()
-            $entry.RefreshCache()
+            $entry.PSBase.ObjectSecurity = $acl
+            $entry.PSBase.CommitChanges()
+            $entry.PSBase.RefreshCache()
         }
-        $access = $entry.ObjectSecurity.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+        $access = $entry.PSBase.ObjectSecurity.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
         $rules = @($access | Where-Object { $_.IdentityReference.Value -eq $Sid.Value })
         if ($Action -eq 'Directory') {
             if ($rules.Count -ne 1 -or $rules[0].ObjectType -ne $computer -or
@@ -174,7 +174,7 @@ function Sync-ForestDelegation {
                 throw 'Expected a single computer delegation.'
             }
         } elseif ($rules.Count) { throw 'Join delegation remains.' }
-    } finally { $entry.Dispose() }
+    } finally { $entry.PSBase.Dispose() }
 }
 
 function Assert-ForestComputers {

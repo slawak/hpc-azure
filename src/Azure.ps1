@@ -94,7 +94,7 @@ function Protect-LabPayload {
 }
 
 function New-GuestSource {
-    param([hashtable]$Config)
+    param([hashtable]$Config,[switch]$HasEnvelope)
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($Config | ConvertTo-Json -Depth 6 -Compress)))
     $modules = switch ($Config.action) {
         { $_ -in 'Promote','Directory','Seal','DirectoryCheck' } { 'Forest' }
@@ -111,7 +111,9 @@ function New-GuestSource {
         'Setup' { 'Setup' }
     }
     $parts = @(
-        'param([string]$Envelope = "")'
+        # A RunAs invocation can supply a positional argument even when the
+        # request has no parameters. Bind an envelope only when one was sent.
+        if ($HasEnvelope) { 'param([string]$Envelope = "")' }
         'Set-StrictMode -Version Latest'
         '$ErrorActionPreference = "Stop"'
         '$ProgressPreference = "SilentlyContinue"'
@@ -120,7 +122,8 @@ function New-GuestSource {
         foreach ($module in @($modules) + 'Main') {
             if ($module) { Get-Content -Raw -Encoding utf8 -LiteralPath "$PSScriptRoot/guest/$module.ps1" }
         }
-        'Start-GuestRequest -Config $config -Envelope $Envelope'
+        if ($HasEnvelope) { 'Start-GuestRequest -Config $config -Envelope $Envelope' }
+        else { 'Start-GuestRequest -Config $config' }
     )
     $parts -join [Environment]::NewLine
 }
@@ -132,7 +135,7 @@ function Invoke-GuestCommand {
     $command = 'hpc-' + $Config.action.ToLowerInvariant() + '-' + [guid]::NewGuid().ToString('N').Substring(0,12)
     $endpoint = "$vmUri/runCommands/$command" + '?api-version=2025-04-01'
     $properties = @{
-        source = @{script = New-GuestSource $Config}
+        source = @{script = New-GuestSource $Config -HasEnvelope:($Values.Count -gt 0)}
         asyncExecution = $true
         timeoutInSeconds = 3900
     }

@@ -211,6 +211,16 @@ run "lab_contract" {
   }
 
   assert {
+    condition = anytrue([for r in azurerm_network_security_group.nodes.security_rule :
+      r.name == "AllowActivation" && r.direction == "Outbound" && r.access == "Allow" &&
+      r.protocol == "Tcp" && r.destination_port_range == "1688" &&
+      r.source_address_prefixes == toset(values(local.nodes)) &&
+      r.destination_address_prefixes == toset(["20.118.99.224", "40.83.235.53"])
+    ])
+    error_message = "Windows activation must target the two Azure KMS addresses over TCP 1688."
+  }
+
+  assert {
     condition = (
       !contains(values(local.hpc_nodes), output.lab.private_ips.DC01) &&
       alltrue([for direction in ["Inbound", "Outbound"] :

@@ -113,15 +113,18 @@ resource "azurerm_network_security_group" "nodes" {
 
   # https://learn.microsoft.com/azure/virtual-network/service-tags-overview
   security_rule {
-    name                       = "AllowActivation"
-    priority                   = 140
-    direction                  = "Outbound"
-    access                     = "Allow"
-    protocol                   = "Tcp"
-    source_port_range          = "*"
-    destination_port_range     = "1688"
-    source_address_prefixes    = values(local.nodes)
-    destination_address_prefix = "AzurePlatformLKM"
+    # AzurePlatformLKM is valid for deny rules only. Keep activation scoped to
+    # the Azure public-cloud KMS endpoints documented by Microsoft.
+    # https://learn.microsoft.com/troubleshoot/azure/virtual-machines/windows/windows-vm-activation-error-0xc004f074
+    name                         = "AllowActivation"
+    priority                     = 140
+    direction                    = "Outbound"
+    access                       = "Allow"
+    protocol                     = "Tcp"
+    source_port_range            = "*"
+    destination_port_range       = "1688"
+    source_address_prefixes      = values(local.nodes)
+    destination_address_prefixes = ["20.118.99.224", "40.83.235.53"]
   }
 
   # Azure's platform endpoints (agent, default DNS and IMDS) have separate

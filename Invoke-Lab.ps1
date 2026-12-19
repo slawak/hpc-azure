@@ -91,7 +91,7 @@ try {
     Assert-LabAzureInventory -Lab $lab
     if ($context.Journal['head_client_id']) {
         $context.HeadClientId = ([guid]$context.Journal.head_client_id).ToString()
-    } else {
+    } elseif ($env:HPC_LAB_SKIP_DIRECTORY_LOOKUP -ne '1') {
         # Optional read-only lookup. IMDS on HN01 can also identify the client.
         # A caller may have enabled PSNativeCommandUseErrorActionPreference.
         # Directory lookup is optional, even in that case.
