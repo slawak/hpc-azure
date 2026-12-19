@@ -43,6 +43,8 @@ Erwarte vier bestandene Terraform-Tests und einen erfolgreichen letzten Aufruf o
 
 ## 2. Azure vorbereiten und die Rechte prüfen
 
+Neue Labore verwenden standardmäßig `swedencentral`. Ein vorhandenes Labor behält die Region aus dem Betreiberjournal und dem Agentenmanifest. Schließe beim Regionswechsel die [bisherige Umgebung](#5-ausgangsumgebung-endgültig-stilllegen) ab und bereite eine neue Laborgruppe vor. Prüfe vor `Full`, dass `$lab.Location` den Wert `swedencentral` für das neue Labor anzeigt.
+
 Bleibe für die Azure-Vorbereitung in der regulären PowerShell-Sitzung im Stamm der Betreiberkopie. Wähle das Azure-Public-Testabonnement. Prüfe verfügbare vCPUs der VM-Familie und Region sowie Bereitstellbarkeit von Windows Server und Azure SQL. Das Labor erstellt vier VMs, sieben Datenbanken und ein NAT-Gateway. Plane die Kosten und genügend Zeit für Aufbau, Test und Abbau innerhalb der Zertifikatslaufzeit ein. Das Zertifikatsende begrenzt neue Anmeldungen. Laufende Azure-Ressourcen verursachen bis zur Löschung Kosten. [Azure-Voraussetzungen](../infra/README.md#vor-dem-ersten-plan)
 
 Das Betreiberkonto braucht Rechte für die Ressourcengruppe, benutzerdefinierte Rolle, Rollenzuweisung und Policy sowie für die Entra-Anwendung und ihren Dienstprinzipal. Als Ziel für den negativen Lesetest verwende eine zweite, bestehende Gruppe im selben Abonnement. Im Beispiel ist das `rg-hpc-test` aus dem Reader-Versuch. Der Initialisierer liest diese Gruppe mit dem Betreiberkonto und erstellt eine separate Laborgruppe für den Aufbau. Registriere erforderliche Ressourcenanbieter vorab auf Abonnementsebene. Lies vor `Prepare` die HPC-Pack-Lizenzbedingungen und gib `-AcceptHpcLicense` bei Zustimmung einmal für den unbeaufsichtigten Test an. [Entra-Zertifikate](https://learn.microsoft.com/en-us/graph/applications-how-to-add-certificate) · [HPC-Pack-Lizenzbedingungen](https://www.microsoft.com/en-us/download/details.aspx?id=108895)
@@ -57,7 +59,7 @@ $azure = @{
 }
 $settings = @{
     Prefix = 'hpcwsl'
-    Location = 'westeurope'
+    Location = 'swedencentral'
     VmSize = 'Standard_D4s_v5'
     LifetimeMinutes = 360
     BoundaryResourceGroup = 'rg-hpc-test'

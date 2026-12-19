@@ -14,6 +14,7 @@ function Read-LabSource {
         'src/guest/Certificates.ps1'
         'src/guest/Forest.ps1'
         'infra/.terraform.lock.hcl'
+        'infra/variables.tf'
         'infra/versions.tf'
         'infra/compute.tf'
         'infra/security.tf'

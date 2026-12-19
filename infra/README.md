@@ -10,7 +10,7 @@ Melde dich mit der Azure CLI am Testabonnement an. Prüfe die folgenden Punkte i
 
 ```powershell
 $sub = az account show --query id -o tsv
-$region = 'westeurope'
+$region = 'swedencentral'
 $urn = 'MicrosoftWindowsServer:WindowsServer:2025-datacenter-g2:latest'
 
 foreach ($provider in 'Microsoft.Compute', 'Microsoft.Network', 'Microsoft.Sql') {

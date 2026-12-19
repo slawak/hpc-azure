@@ -96,6 +96,15 @@ run "lab_contract" {
 
   assert {
     condition = (
+      output.lab.location == "swedencentral" &&
+      azurerm_mssql_server.lab.location == output.lab.location &&
+      alltrue([for vm in azurerm_windows_virtual_machine.node : vm.location == output.lab.location])
+    )
+    error_message = "The default lab, SQL server and all four VMs must use Sweden Central."
+  }
+
+  assert {
+    condition = (
       output.lab.lab_id == "hpcad8364-1234abcd" &&
       output.lab.sql_admin == "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" &&
       output.lab.head_principal_id == azurerm_windows_virtual_machine.node["HN01"].identity[0].principal_id &&

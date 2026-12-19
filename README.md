@@ -103,7 +103,7 @@ az account show --query '{name:name,id:id,tenant:tenantId}' -o table
 $env:TF_VAR_subscription_id = $sub
 ```
 
-Prüfe jetzt [Rechte, Ressourcenanbieter, Image und Quoten](infra/README.md#vor-dem-ersten-plan). Die [Standardwerte](infra/variables.tf) sehen vier `Standard_D4s_v5` in `westeurope` vor. Dafür brauchst du 16 freie vCPUs der Dsv5-Familie und 16 freie regionale vCPUs.
+Prüfe jetzt [Rechte, Ressourcenanbieter, Image und Quoten](infra/README.md#vor-dem-ersten-plan). Die [Standardwerte](infra/variables.tf) sehen vier `Standard_D4s_v5` in `swedencentral` vor. Dafür brauchst du 16 freie vCPUs der Dsv5-Familie und 16 freie regionale vCPUs.
 
 ```powershell
 terraform -chdir=infra init -input=false -lockfile=readonly

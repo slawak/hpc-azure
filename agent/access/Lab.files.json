@@ -8,7 +8,7 @@
   "infra/outputs.tf": "81c77e9542654fb7b64d0cd77ea67f3d21765b9d3e9aa01e09803e4c91611ed3",
   "infra/security.tf": "98495e08f1c36f5baf6709e38519bb91f474e5afcd5aeb20694526f993c99aa3",
   "infra/sql.tf": "84adb157a53bfdf7288998d97979f5c3f8ef667a9ace9816bac8918b7494dfc9",
-  "infra/variables.tf": "27f5fa4486727bfd8d656a26ef767051b800143706076c05f15403bbe9358121",
+  "infra/variables.tf": "a84605a617cffb34609a3b45873a60f1b24d2e178e2192994703220562ebf299",
   "infra/versions.tf": "9d8c3af5f1550c6d5d95bfcd725c452dbeca65f027f21884957e2467f69b6fcc",
   "src/Azure.ps1": "3c647cc4f90e047586655efee9bea47c1b6971526fd7ffc95e711197ecdde785",
   "src/Certificates.ps1": "17ada0eaa0d68af677d0c82b470154dade93de31ad1ce7ef5e994fbe5767ce5a",
