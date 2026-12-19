@@ -22,7 +22,8 @@ $ErrorActionPreference = 'Stop'
 if (Get-ChildItem 'Env:TF_CLI_ARGS*') { throw 'Clear Terraform argument overrides.' }
 $target = Get-OperatorPath $Destination -New -OutsideGit
 $parent = [IO.Path]::GetDirectoryName($target)
-$config = Get-Content -Raw -LiteralPath $Manifest | ConvertFrom-Json -AsHashtable
+$manifestText = Get-Content -Raw -LiteralPath $Manifest
+$config = $manifestText | ConvertFrom-Json -AsHashtable
 if ($config.profile -cne 'Infra') { throw 'This workspace requires the Infra profile.' }
 foreach ($field in 'subscriptionId','tenantId','principalId','clientId') {
     if ($config[$field] -isnot [string] -or $config[$field] -notmatch '\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z' -or
@@ -44,10 +45,60 @@ if ($sizes -isnot [array] -or $sizes.Count -notin 1..4 -or
     @($sizes | Where-Object { $_ -isnot [string] -or $_ -cnotmatch '\AStandard_[A-Za-z0-9_]{2,48}\z' }).Count) {
     throw 'Manifest must list one to four approved Standard VM sizes.'
 }
-if (!$VmSize) {
-    $VmSize = if ('Standard_D4s_v5' -cin $sizes) { 'Standard_D4s_v5' } else { $sizes[0] }
+$limited = $config['edition'] -ceq 'VisualStudio50'
+if ($limited) {
+    if ($PSBoundParameters.ContainsKey('VmSize')) { throw 'VisualStudio50 requires per-node sizes. Omit -VmSize.' }
+    $hosts = @('DC01','HN01','CN01','CN02')
+    $map = $config['nodeSizes']
+    if ($map -isnot [Collections.IDictionary] -or $map.Count -ne 4 -or
+        $sizes.Count -ne @($sizes | Sort-Object -Unique).Count -or
+        @($sizes | Where-Object { $_ -cnotin 'Standard_D2s_v5','Standard_D4s_v5' }).Count) {
+        throw 'Invalid VisualStudio50 SKU set or node map.'
+    }
+    # Keep a canonical order so the approval job can reconstruct byte-identical HCL.
+    $nodeSizes = [ordered]@{}
+    foreach ($node in $hosts) {
+        if ($node -cnotin $map.Keys -or $map[$node] -isnot [string] -or $map[$node] -cnotin $sizes) {
+            throw "Missing or unapproved VisualStudio50 size for $node."
+        }
+        $nodeSizes[$node] = $map[$node]
+    }
+    # Preserve the exact JSON value on PowerShell 7.4, which converts dates automatically.
+    $document = [Text.Json.JsonDocument]::Parse($manifestText)
+    try {
+        $fields = @($document.RootElement.EnumerateObject() | Where-Object Name -ceq 'expiresUtc')
+        if ($fields.Count -ne 1 -or $fields[0].Value.ValueKind -ne 'String') { throw 'Expected one UTC expiry.' }
+        $expiresUtc = $fields[0].Value.GetString()
+        try {
+            $minutes = $document.RootElement.GetProperty('lifetimeMinutes').GetInt32()
+            $max = $document.RootElement.GetProperty('maxRunUsd').GetDecimal()
+            $estimate = $document.RootElement.GetProperty('estimatedRunUsd').GetDecimal()
+        } catch { throw 'Expected a whole-minute duration and numeric VisualStudio50 USD amounts.' }
+    } finally { $document.Dispose() }
+    if ($config.location -cne 'westeurope' -or $minutes -lt 60 -or $minutes -gt 360 -or
+        $max -lt 1 -or $max -gt 12 -or $estimate -le 0 -or $estimate -gt $max) {
+        throw 'VisualStudio50 location, duration or approved USD budget is invalid.'
+    }
+    $deadline = [datetimeoffset]::MinValue
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    if (![datetimeoffset]::TryParseExact($expiresUtc,"yyyy-MM-dd'T'HH:mm:ss'Z'",$culture,
+            [Globalization.DateTimeStyles]::AssumeUniversal,[ref]$deadline) -or
+        $deadline -le [datetimeoffset]::UtcNow -or $deadline -gt [datetimeoffset]::UtcNow.AddMinutes($minutes)) {
+        throw 'VisualStudio50 requires a future UTC expiry in yyyy-MM-ddTHH:mm:ssZ format.'
+    }
+    $entries = @($hosts | ForEach-Object { "$_ = `"$($nodeSizes[$_])`"" }) -join ', '
+    $sizeCheck = @"
+var.node_sizes == tomap({ $entries }) &&
+        local.agent_budget_allowed
+"@
+} else {
+    if ($config['nodeSizes'] -or $config['expiresUtc']) { throw 'Unexpected per-node configuration for this edition.' }
+    if (!$VmSize) {
+        $VmSize = if ('Standard_D4s_v5' -cin $sizes) { 'Standard_D4s_v5' } else { $sizes[0] }
+    }
+    if ($VmSize -cnotin $sizes) { throw 'Unapproved VM size.' }
+    $sizeCheck = "var.vm_size == `"$VmSize`""
 }
-if ($VmSize -cnotin $sizes) { throw 'Unapproved VM size.' }
 
 # This converter targets one reviewed release. Require a single match for every change.
 function Set-AgentBlock {
@@ -77,9 +128,33 @@ $variables = [ordered]@{
     subscription_id = $config.subscriptionId
     location = $config.location
     prefix = $config.prefix
-    vm_size = $VmSize
-    sql_admin_name = $config.identityName
 }
+if ($limited) {
+    Set-AgentBlock '(?ms)^variable\s+"vm_size"\s*\{.*?^\}' {
+        @"
+# Fixed names and per-node costs are checked against the manifest in main.tf.
+variable "node_sizes" {
+  type     = map(string)
+  nullable = false
+}
+
+locals {
+  agent_expires_utc = "$expiresUtc"
+  agent_lifetime_minutes = $minutes
+  agent_estimated_run_usd = $($estimate.ToString('G29',$culture))
+  agent_max_run_usd = $($max.ToString('G29',$culture))
+  agent_budget_allowed = (
+    local.agent_lifetime_minutes >= 60 && local.agent_lifetime_minutes <= 360 &&
+    local.agent_max_run_usd >= 1 && local.agent_max_run_usd <= 12 &&
+    local.agent_estimated_run_usd > 0 && local.agent_estimated_run_usd <= local.agent_max_run_usd
+  )
+}
+"@
+    }
+    $variables.node_sizes = $nodeSizes
+} else { $variables.vm_size = $VmSize }
+$variables.sql_admin_name = $config.identityName
+$hcl = ($runtime[$tfPaths] -join "`n")
 foreach ($name in $variables.Keys) {
     if ($hcl -notmatch ('variable\s+"' + $name + '"')) { throw "Missing lab variable $name." }
 }
@@ -95,7 +170,7 @@ data "azurerm_resource_group" "lab" {
   lifecycle {
     precondition {
       condition = (
-        var.vm_size == "$VmSize" &&
+        $sizeCheck &&
         var.sql_admin_name == "$($config.identityName)" &&
         var.prefix == "$($config.prefix)" &&
         var.location == "$($config.location)" &&
@@ -131,6 +206,44 @@ if ($hcl -notmatch 'resource_provider_registrations\s*=\s*"none"' -or
     $hcl -notmatch 'login_username\s*=\s*var\.sql_admin_name\b' -or
     $hcl -notmatch 'name\s*=\s*"sql-\$\{local\.lab_id\}"') { throw 'Unexpected provider or SQL name binding.' }
 
+if ($limited) {
+    Set-AgentBlock '(?m)^  size[ \t]*=[ \t]*var\.vm_size[ \t]*\r?$' { '  size = var.node_sizes[each.key]' }
+    Set-AgentBlock '(?m)^  os_disk \{' {
+        '  os_disk {' + "`n" + '    name = "os-${local.lab_id}-${lower(each.key)}"'
+    }
+    Set-AgentBlock '(?m)^resource "azurerm_private_endpoint" "sql" \{' {
+        param($header)
+        $header + "`n" + '  custom_network_interface_name = "nic-${local.lab_id}-sql"'
+    }
+    Set-AgentBlock '(?m)^resource "azurerm_managed_disk" "directory" \{' {
+        param($header)
+        $header + "`n" + '  network_access_policy = "DenyAll"' + "`n  public_network_access_enabled = false"
+    }
+    # Guard each creating/updating resource individually, never the group lookup:
+    # teardown must remain possible. A saved plan can outlive its planning time.
+    # https://developer.hashicorp.com/terraform/language/functions/plantimestamp
+    # https://developer.hashicorp.com/terraform/language/functions/timestamp
+    $timeGate = @'
+  lifecycle {
+    precondition {
+      condition     = timecmp(plantimestamp(), local.agent_expires_utc) < 0
+      error_message = "VisualStudio50 deadline reached before planning."
+    }
+    precondition {
+      condition     = timecmp(timestamp(), local.agent_expires_utc) < 0
+      error_message = "VisualStudio50 deadline reached during apply."
+    }
+  }
+'@
+    $declaration = '(?m)^resource "azurerm_[a-z0-9_]+" "[a-z0-9_]+" \{'
+    $count = 0
+    foreach ($path in $tfPaths) {
+        $count += [regex]::Matches($runtime[$path],$declaration).Count
+        $runtime[$path] = $runtime[$path] -creplace $declaration,('$0' + "`n" + $timeGate + "`n")
+    }
+    if ($count -ne 20) { throw 'Unexpected VisualStudio50 resource inventory.' }
+}
+
 if (!$PSCmdlet.ShouldProcess($target,'Create isolated Terraform runtime from verified HPC lab sources')) { return }
 $staging = Join-Path $parent ('.lab-init-' + [guid]::NewGuid().ToString('N'))
 New-OperatorDirectory $staging
@@ -147,7 +260,11 @@ try {
     & $terraform "-chdir=$staging/infra" fmt -no-color | Out-Null
     if ($LASTEXITCODE) { throw 'Terraform could not parse the generated module.' }
     [IO.Directory]::Move($staging,$target)
-    [pscustomobject]@{destination=$target; labId=$config.labId; group=$config.resourceGroup; vmSize=$VmSize; files=$runtime.Count}
+    $result = [ordered]@{destination=$target; labId=$config.labId; group=$config.resourceGroup}
+    if ($limited) { $result.nodeSizes = $nodeSizes; $result.expiresUtc = $expiresUtc }
+    else { $result.vmSize = $VmSize }
+    $result.files = $runtime.Count
+    [pscustomobject]$result
 } finally {
     if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Force -Recurse }
 }

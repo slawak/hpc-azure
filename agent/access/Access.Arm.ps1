@@ -18,8 +18,10 @@ function Connect-BootstrapAccount($Plan) {
 
 function Invoke-AdminArm {
     param([ValidateSet('GET','PUT','DELETE')][string]$Method,[string]$Path,[string]$Version,
-        $Body=$null,[switch]$Optional,[string]$ExpectDeny='',[string]$PrincipalFilter='')
-    if (!$Path.StartsWith("$script:ApprovalSubscription/",[StringComparison]::OrdinalIgnoreCase) -or
+        $Body=$null,[switch]$Optional,[string]$ExpectDeny='',[string]$PrincipalFilter='',
+        [switch]$WestEuropeSkus,[string]$SkuNextLink='')
+    $subscriptionRead = $Method -eq 'GET' -and $Path -eq $script:ApprovalSubscription
+    if ((!$subscriptionRead -and !$Path.StartsWith("$script:ApprovalSubscription/",[StringComparison]::OrdinalIgnoreCase)) -or
         $Path -cnotmatch '\A/[a-zA-Z0-9._/-]+\z' -or $Path.Contains('..') -or
         $Version -notmatch '\A20\d\d-\d\d-\d\d(?:-preview)?\z') { throw 'Invalid administrator ARM destination.' }
     if (!$script:AdminBearer) {
@@ -32,6 +34,20 @@ function Invoke-AdminArm {
         Method=$Method; Uri="https://management.azure.com$($Path)?api-version=$Version"
         Authentication='Bearer'; Token=$script:AdminBearer; MaximumRedirection=0
         SkipHttpErrorCheck=$true; TimeoutSec=120; ErrorAction='Stop'; Verbose=$false; Debug=$false
+    }
+    if ($WestEuropeSkus -or $SkuNextLink) {
+        if ($Method -ne 'GET' -or $Path -ne "$script:ApprovalSubscription/providers/Microsoft.Compute/skus" -or
+            $PrincipalFilter -or ($WestEuropeSkus -and $SkuNextLink)) { throw 'Unexpected SKU catalog request.' }
+        if ($WestEuropeSkus) {
+            $request.Uri += '&$filter=' + [uri]::EscapeDataString("location eq 'westeurope'")
+        } else {
+            $page = [uri]$SkuNextLink
+            if ($page.Scheme -ne 'https' -or $page.Authority -ne 'management.azure.com' -or
+                $page.AbsolutePath -ne $Path -or $page.UserInfo -or $page.Fragment -or !$page.Query) {
+                throw 'Untrusted SKU pagination URL.'
+            }
+            $request.Uri = "https://management.azure.com$Path$($page.Query)"
+        }
     }
     if ($PrincipalFilter) {
         Assert-AccessGuid $PrincipalFilter
@@ -86,6 +102,7 @@ function Remove-AdminObject($Path,$Version) {
 function Assert-AdminProviders($Plan,$Paths) {
     $providers = @('Microsoft.ManagedIdentity','Microsoft.Compute')
     if ($Plan.profile -eq 'Infra') { $providers += 'Microsoft.Network','Microsoft.Sql' }
+    if (Test-IsVS50 $Plan) { $providers += 'Microsoft.Logic' }
     foreach ($namespace in $providers) {
         $provider = Invoke-AdminArm GET "$($Paths.Subscription)/providers/$namespace" '2021-04-01'
         if ($provider.registrationState -ne 'Registered') {
@@ -102,6 +119,9 @@ function Assert-MarkedGroup($Plan,$Paths,$Id,[switch]$Create) {
         $null = Invoke-AdminArm PUT $Id '2022-09-01' @{location=$Plan.location;tags=$Paths.Marker}
         $group = Invoke-AdminArm GET $Id '2022-09-01'
     }
+    if ($group -and (Test-IsVS50 $Plan) -and $group.tags['hpcExpiry'] -ne [string]$Plan.expiresUnix) {
+        throw 'Expiry marker changed.'
+    }
     if (!$group -or $group.id -ne $Id -or $group.location -ne $Plan.location -or
         !$group['tags'] -or $group.tags['hpcLease'] -ne $Plan.lease -or $group.tags['hpcLab'] -ne $Plan.labId) {
         throw "Resource group absent, unmarked or foreign: $Id"
@@ -113,7 +133,12 @@ function Assert-TargetBoundary($Plan,$Paths,[switch]$Create,[switch]$Empty) {
         Assert-MarkedGroup $Plan $Paths $Paths.Lab -Create:$Create
         if ($Empty) {
             $items = Invoke-AdminArm GET "$($Paths.Lab)/resources" '2021-04-01'
-            if (@($items.value).Count -or $items['nextLink']) { throw 'Infra needs an empty, fresh group.' }
+            $inventory = @($items.value)
+            if (Test-IsVS50 $Plan) {
+                $budget = Get-VS50BudgetId $Plan $Paths
+                $inventory = @($inventory | Where-Object { $_.id -ne $budget })
+            }
+            if ($inventory.Count -or $items['nextLink']) { throw 'Infra needs an empty, fresh group.' }
         }
         return
     }

@@ -88,6 +88,150 @@ run "reject_$($pair.Key)" {
     Write-Host 'PASS isolated Terraform projection, one permitted and eleven rejected identity/target combinations'
 
 
+    # VisualStudio50 is a separate contract. The original, single-size profile
+    # above must still have its old interface and no short-runtime deadline.
+    Assert-Test (!$hcl.Contains('agent_expires_utc') -and !$hcl.Contains('node_sizes')) 'Mixed edition guards'
+    $limited = $manifest.Clone()
+    $limited.edition = 'VisualStudio50'
+    $limited.maxRunUsd = 12
+    $limited.lifetimeMinutes = 60
+    $limited.estimatedRunUsd = 3.13d
+    $limited.nodeSizes = @{HN01='Standard_D4s_v5';CN02='Standard_D2s_v5';DC01='Standard_D2s_v5';CN01='Standard_D2s_v5'}
+    $limited.expiresUtc = [datetime]::UtcNow.AddHours(1).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $limited | ConvertTo-Json | Set-Content $json
+    $budget = Join-Path $fixture 'vs-lab'
+    $deployment = & $converter -Manifest $json -Destination $budget
+    $module = (Get-Content -Raw "$budget/infra/*.tf") -join "`n"
+    $auto = Get-Content -Raw "$budget/infra/agent.auto.tfvars.json" | ConvertFrom-Json -AsHashtable
+    Assert-Test ($deployment.expiresUtc -ceq $limited.expiresUtc -and $module.Contains($limited.expiresUtc) -and
+        !$auto.Contains('vm_size') -and !$module.Contains('var.vm_size') -and
+        $module -match 'size\s*=\s*var\.node_sizes\[each.key\]' -and
+        $module.Contains('os-${local.lab_id}-${lower(each.key)}') -and $module.Contains('nic-${local.lab_id}-sql') -and
+        $module -match 'network_access_policy\s*=\s*"DenyAll"' -and $module -match 'public_network_access_enabled\s*=\s*false' -and
+        [regex]::Matches($module,'timecmp\(plantimestamp\(\), local\.agent_expires_utc\) < 0').Count -eq 20 -and
+        [regex]::Matches($module,'timecmp\(timestamp\(\), local\.agent_expires_utc\) < 0').Count -eq 20) 'Missing budget guard'
+    foreach ($node in $limited.nodeSizes.Keys) {
+        Assert-Test ($auto.node_sizes[$node] -ceq $limited.nodeSizes[$node] -and
+            $deployment.nodeSizes[$node] -ceq $limited.nodeSizes[$node]) "Incorrect size for $node"
+    }
+    if ($LabZip) {
+        $copy = Join-Path $fixture 'vs-from-archive'
+        $null = & $converter -Source $LabZip -Manifest $json -Destination $copy
+        foreach ($file in Get-ChildItem -LiteralPath $budget -Recurse -Force -File) {
+            $rel = [IO.Path]::GetRelativePath($budget,$file.FullName)
+            Assert-Test ((Get-FileHash $file.FullName).Hash -eq (Get-FileHash (Join-Path $copy $rel)).Hash) "Diverging VS50 file $rel"
+        }
+        Write-Host 'PASS VisualStudio50 archive conversion matches all generated files.'
+    }
+
+    # Use exactly the emitted expressions with Terraform's built-in resource.
+    # An earlier successful planning instant is simulated for the stale apply case.
+    $vsTest = Join-Path $fixture 'vs-projection'
+    $null = [IO.Directory]::CreateDirectory($vsTest)
+    $comparison = [regex]::Match($module,'var\.node_sizes == tomap\(\{[^\r\n]+\}\)').Value
+    $gate = [regex]::Match($module,'(?ms)^  lifecycle \{\r?\n    precondition \{\s*condition\s*=\s*timecmp\(plantimestamp\(\).*?^  \}').Value
+    Assert-Test ($comparison -and $gate -and $gate.Contains('timecmp(timestamp()')) 'Failed to extract time checks'
+    $past = '2000-01-01T00:00:00Z'
+    $budgetBlock = [regex]::Match($module,'(?ms)^locals \{\s*agent_expires_utc.*?^\}').Value
+    $budgetBlock = $budgetBlock -creplace '(?m)^  agent_expires_utc[^\r\n]*','  agent_expires_utc = var.deadline'
+    $budgetBlock = $budgetBlock -creplace '(?m)^  agent_estimated_run_usd[^\r\n]*','  agent_estimated_run_usd = var.estimate'
+    Assert-Test ($budgetBlock.Contains('local.agent_max_run_usd')) 'Missing budget condition'
+    $projectionConfiguration = @"
+variable "node_sizes" { type = map(string) }
+variable "deadline" { default = "$($limited.expiresUtc)" }
+variable "estimate" { default = 3.13 }
+$budgetBlock
+
+resource "terraform_data" "sizing" {
+  input = var.node_sizes
+  lifecycle {
+    precondition {
+      condition = $comparison && local.agent_budget_allowed
+      error_message = "Unapproved sizes."
+    }
+  }
+}
+
+resource "terraform_data" "clock" {
+  input = var.deadline
+$gate
+}
+"@
+    $projectionConfiguration | Set-Content "$vsTest/main.tf"
+    $suite = @'
+variables {
+  node_sizes = { HN01="Standard_D4s_v5", CN01="Standard_D2s_v5", CN02="Standard_D2s_v5", DC01="Standard_D2s_v5" }
+}
+run "accept" { command = apply }
+run "reject_resize" {
+  command = plan
+  variables { node_sizes = { HN01="Standard_D4s_v5", CN01="Standard_D4s_v5", CN02="Standard_D2s_v5", DC01="Standard_D2s_v5" } }
+  expect_failures = [terraform_data.sizing]
+}
+run "reject_excess_cost" {
+  command = plan
+  variables { estimate = 12.01 }
+  expect_failures = [terraform_data.sizing]
+}
+run "reject_past_plan" {
+  command = plan
+  variables { deadline = "2000-01-01T00:00:00Z" }
+  expect_failures = [terraform_data.clock]
+}
+'@
+    $suite | Set-Content "$vsTest/window.tftest.hcl"
+    & terraform "-chdir=$vsTest" test -no-color | Out-Null
+    Assert-Test ($LASTEXITCODE -eq 0) 'VisualStudio50 Terraform checks failed.'
+    $projectionConfiguration.Replace('plantimestamp()','"1999-12-31T23:59:59Z"') | Set-Content "$vsTest/main.tf"
+    $staleRun = $suite.Substring(0,$suite.IndexOf('run "accept"')) + @"
+run "reject_stale_apply" {
+  command = apply
+  variables { deadline = "$past" }
+  expect_failures = [terraform_data.clock]
+}
+"@
+    $staleRun | Set-Content "$vsTest/window.tftest.hcl"
+    & terraform "-chdir=$vsTest" test -no-color | Out-Null
+    Assert-Test ($LASTEXITCODE -eq 0) 'Stale apply was accepted.'
+    Write-Host 'PASS isolated VisualStudio50 Terraform guards, current apply, resize, excess cost, past plan and simulated stale apply.'
+
+    $badDir = Join-Path $fixture 'invalid-vs'
+    $vsOptions = @{Manifest=$json; Destination=$badDir}
+    Expect-Error { & $converter @vsOptions -VmSize Standard_D2s_v5 } '*per-node*'
+    foreach ($bad in @(
+        @('location','northeurope','*location, duration*'),
+        @('lifetimeMinutes',59,'*location, duration*'),
+        @('lifetimeMinutes',361,'*location, duration*'),
+        @('maxRunUsd',13,'*location, duration*'),
+        @('estimatedRunUsd',12.01d,'*location, duration*'),
+        @('estimatedRunUsd','0.00','*numeric VisualStudio50*'),
+        @('expiresUtc',[datetime]::UtcNow.AddHours(2).ToString('yyyy-MM-ddTHH:mm:ssZ'),'*future UTC*'),
+        @('expiresUtc',$past,'*future UTC*'),
+        @('expiresUtc','2099-12-19T13:45:00+00:00','*future UTC*'),
+        @('expiresUtc','2099-02-31T13:45:00Z','*future UTC*'),
+        @('expiresUtc',$null,'*one UTC*'),
+        @('vmSizes',@('Standard_D4s_v5'),'*unapproved*'),
+        @('vmSizes',@('Standard_E64_v5','Standard_D4s_v5','Standard_D2s_v5'),'*SKU set*'),
+        @('vmSizes',@('Standard_D2s_v5','Standard_D4s_v5','Standard_D2s_v5'),'*SKU set*'),
+        @('nodeSizes',@{ DC01='Standard_D2s_v5' },'*node map*'),
+        @('nodeSizes',($limited.nodeSizes + @{CN03='Standard_D2s_v5'}),'*node map*')
+    )) {
+        $negative = $limited.Clone()
+        $negative[$bad[0]] = $bad[1]
+        $negative | ConvertTo-Json | Set-Content $json
+        Expect-Error { & $converter @vsOptions } $bad[2]
+    }
+    Assert-Test (!(Test-Path -LiteralPath $badDir)) 'Invalid VS50 workspace created'
+    $alternate = $limited.Clone()
+    $alternate.vmSizes = @('Standard_D2s_v5')
+    $alternate.estimatedRunUsd = 2.78d
+    $alternate.nodeSizes = $limited.nodeSizes.Clone()
+    $alternate.nodeSizes.HN01 = 'Standard_D2s_v5'
+    $alternate | ConvertTo-Json | Set-Content $json
+    $second = & $converter @vsOptions
+    Assert-Test ($second.nodeSizes.HN01 -ceq 'Standard_D2s_v5') 'Single approved size was not applied'
+    Write-Host 'PASS VisualStudio50 per-node selection, restricted SKU set and UTC deadline.'
+    $manifest | ConvertTo-Json | Set-Content $json
     Expect-Error { & $converter @options } '*new private*'
     $options.Destination = Join-Path $fixture 'second'
     $plain = Join-Path $fixture 'unknown.zip'

@@ -43,6 +43,13 @@ try {
     $base = "/subscriptions/$(([guid]$target.subscriptionId).ToString())/resourceGroups"
     $lab = "$base/$($target.resourceGroup)"
     $null = Read-BoundaryObject "$base/$($target.controlResourceGroup)" '2022-09-01' -ExpectForbidden
+    if ($target['edition'] -eq 'VisualStudio50') {
+        # Only probe resources created for this lab, never enumerate other groups.
+        $control = "$base/$($target.controlResourceGroup)/providers"
+        $suffix = $target.controlResourceGroup.Substring('rg-hpcctl-'.Length)
+        $null = Read-BoundaryObject "$control/Microsoft.Logic/workflows/hpc-expire-$suffix" '2019-05-01' -ExpectForbidden
+        $null = Read-BoundaryObject "$control/Microsoft.ManagedIdentity/userAssignedIdentities/id-agent-$($target.labId)" '2023-01-31' -ExpectForbidden
+    }
     if ($target.profile -eq 'Operate') {
         foreach ($node in 'DC01','HN01','CN01','CN02') {
             $id = "$lab/providers/Microsoft.Compute/virtualMachines/$($target.labId)-$($node.ToLowerInvariant())"
@@ -56,6 +63,14 @@ try {
     } else {
         $group = Read-BoundaryObject $lab '2022-09-01'
         if ($group.location -ne $target.location) { throw 'Group location mismatch.' }
+        if ($target['edition'] -eq 'VisualStudio50') {
+            $deadline = [datetimeoffset]$target.expiresUtc
+            if ($deadline -le [datetimeoffset]::UtcNow -or
+                $group.tags.hpcExpiry -ne [string]$deadline.ToUnixTimeSeconds() -or
+                $group.tags.hpcLab -cne $target.labId -or $group.tags.hpcLease -cnotlike "$suffix-*") {
+                throw 'VS50 group marker or deadline mismatch.'
+            }
+        }
     }
     Write-Host "PASS $($target.profile) lab read and explicit control group denial."
 } finally { $bearer.Dispose() }

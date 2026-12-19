@@ -221,6 +221,13 @@ if ($LASTEXITCODE -or $token -cne 'token-fixture') { throw 'Renewal failed' }
     $inputSpec | ConvertTo-Json | Set-Content -LiteralPath $file
     Expect-Failure { & $entry -Manifest $file -Run { throw 'Injected controller interruption' } } '*Injected*'
     if (Test-Path (Get-Content "$dir/cache")) { throw 'Cache left after controller interruption' }
+    $inputSpec.edition='VisualStudio50'
+    $inputSpec.profile='Infra'
+    $inputSpec.expiresUtc=[datetime]::UtcNow.AddMinutes(-1).ToString('o')
+    $inputSpec | ConvertTo-Json | Set-Content -LiteralPath $file
+    $before=$fixture.requests
+    Expect-Failure { & $entry -Manifest $file } '*deadline*'
+    if ($fixture.requests -ne $before) { throw 'Requested token after expiry.' }
     Write-Host 'PASS simulated GitHub OIDC claims, CLI principal, isolated login, renewal, AzureRM settings and cleanup'
 } finally {
     foreach ($k in $previous.Keys) { [Environment]::SetEnvironmentVariable($k,$previous[$k]) }

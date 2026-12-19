@@ -97,6 +97,12 @@ function Get-AgentAssertion {
 # https://learn.microsoft.com/cli/azure/reference-index#az-login
 function Update-AgentLogin {
     $spec = $hpcAgentLogin.target
+    if ($spec['edition'] -eq 'VisualStudio50') {
+        if ($spec.profile -cne 'Infra' -or !$spec['expiresUtc'] -or
+            [datetimeoffset]$spec.expiresUtc -le [datetimeoffset]::UtcNow) {
+            throw 'VS50 deadline reached or missing. No new login or renewal.'
+        }
+    }
     $assertion = Get-AgentAssertion
     $PSNativeCommandUseErrorActionPreference = $false
     try {

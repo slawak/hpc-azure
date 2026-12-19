@@ -7,8 +7,9 @@
 [CmdletBinding(SupportsShouldProcess,ConfirmImpact='Medium')]
 param(
     [Parameter(Mandatory)][string]$Directory,
-    [Parameter(Mandatory)][ValidateSet('Prepare','Grant','Audit','Revoke','DestroyLab','Cleanup')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Prepare','Grant','Audit','Revoke','DestroyLab','Cleanup','VerifyCleanup')][string]$Action,
     [string]$ConfirmLab,
+    [switch]$AcknowledgeAutoDelete,
     [switch]$AcknowledgeGuestControl,
     [switch]$AcknowledgeInfrastructureControl
 )
@@ -29,9 +30,15 @@ $script:AdminBearer = $null
 $lock = [IO.File]::Open((Join-Path $dir 'access.lock'),'OpenOrCreate','ReadWrite','None')
 try {
     $record = Get-Content -Raw -LiteralPath (Join-Path $dir 'control.json') | ConvertFrom-Json -AsHashtable
-    Assert-AccessPlan $record -ForRevocation:($Action -in 'Revoke','DestroyLab','Cleanup')
+    Assert-AccessPlan $record -ForRevocation:($Action -in 'Revoke','DestroyLab','Cleanup','VerifyCleanup')
+    if (Test-IsVS50 $record) {
+        foreach ($part in 'Model','Budget','Preflight','Watchdog') { . "$PSScriptRoot/VS50.$part.ps1" }
+        if ($Action -eq 'Prepare' -and !$AcknowledgeAutoDelete) {
+            throw 'VS50 Prepare requires -AcknowledgeAutoDelete for permanent automatic lab deletion.'
+        }
+    }
     $paths = Get-AccessPaths $record
-    if ($Action -ne 'Audit' -and $ConfirmLab -cne $record.labId) { throw 'Confirm the exact lab ID from your reviewed plan.' }
+    if ($Action -notin 'Audit','VerifyCleanup' -and $ConfirmLab -cne $record.labId) { throw 'Confirm the exact lab ID from your reviewed plan.' }
     if ($Action -eq 'Grant' -and (!$AcknowledgeGuestControl -or
         ($record.profile -eq 'Infra' -and !$AcknowledgeInfrastructureControl))) {
         throw 'Grant requires explicit acknowledgement of guest control and, for Infra, infrastructure control.'
@@ -40,7 +47,7 @@ try {
         throw 'DestroyLab is restricted to a revoked Infra deployment.'
     }
     $target = "$($record.profile) $($paths.Lab) | $($record.subject)"
-    if ($Action -ne 'Audit' -and !$PSCmdlet.ShouldProcess($target,$Action)) { return }
+    if ($Action -notin 'Audit','VerifyCleanup' -and !$PSCmdlet.ShouldProcess($target,$Action)) { return }
     Connect-BootstrapAccount $record
     switch ($Action) {
         'Prepare' { Initialize-AccessResources $record $paths $dir }
@@ -74,9 +81,16 @@ try {
                 Remove-AdminObject $paths.Lab '2022-09-01'
             }
         }
+        'VerifyCleanup' {
+            if (!(Test-IsVS50 $record)) { throw 'VerifyCleanup requires VisualStudio50.' }
+            Test-VS50Cleanup $record $paths
+            return
+        }
         'Cleanup' { Remove-AgentControl $record $paths $dir }
     }
+    $deadline = if ($record['expiresUnix']) { [datetimeoffset]::FromUnixTimeSeconds($record.expiresUnix).UtcDateTime }
     [pscustomobject]@{
+        edition=$record['edition']; expiresUtc=$deadline; budgetState=$record['budgetState']
         labId=$record.labId; profile=$record.profile; phase=$record.phase; action=$Action
         principalId=$record.principalId; resourceGroup=$paths.Lab; reviewUtc=$record.reviewUtc
     }

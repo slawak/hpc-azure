@@ -1,5 +1,7 @@
 # Admin only. Control records contain IDs, not user-supplied ARM paths.
 # https://learn.microsoft.com/azure/role-based-access-control/best-practices
+function Test-IsVS50($Plan) { return ($Plan['edition'] -ceq 'VisualStudio50') }
+
 function Get-LabSlots($Plan) {
     if ($Plan.profile -ceq 'Infra') { return 'Group' }
     'DC01','HN01','CN01','CN02'
@@ -18,6 +20,9 @@ function Save-ControlFile($Directory,$Plan) {
 function Get-DefinitionHashes($Plan) {
     $files = @('Operate.actions.json')
     if ($Plan.profile -ceq 'Infra') { $files += 'Infra.actions.json','Guard.rules.json' }
+    if (Test-IsVS50 $Plan) {
+        $files += 'VS50.Model.ps1','VS50.Guard.ps1','VS50.Preflight.ps1','VS50.Budget.ps1','VS50.Watchdog.ps1'
+    }
     $hashes = @{}
     foreach ($file in $files) { $hashes[$file] = (Get-FileHash -LiteralPath "$PSScriptRoot/$file" -Algorithm SHA256).Hash }
     return $hashes
@@ -37,6 +42,12 @@ function Assert-AccessPlan($Plan,[switch]$ForRevocation) {
     if ($Plan.grants.Count -ne $slots.Count) { throw 'Unexpected assignment count.' }
     foreach ($slot in $slots) { Assert-AccessGuid $Plan.grants[$slot] }
     if ($Plan.principalId) { Assert-AccessGuid $Plan.principalId; Assert-AccessGuid $Plan.clientId }
+    if ($Plan.Contains('watchdogRoles') -and !(Test-IsVS50 $Plan)) { throw 'Missing VS50 edition.' }
+    if ($Plan['edition'] -and !(Test-IsVS50 $Plan)) { throw 'Unknown edition.' }
+    if (Test-IsVS50 $Plan) {
+        . "$PSScriptRoot/VS50.Model.ps1"
+        Assert-VS50Plan $Plan -ForRevocation:$ForRevocation
+    }
     if ($ForRevocation) { return } # Revocation must still work after an upgrade or policy drift.
     $repo = '[A-Za-z0-9][A-Za-z0-9-]{0,38}'
     $name = '[A-Za-z0-9_.-]{1,100}'
@@ -69,6 +80,8 @@ function Get-AccessPaths($Plan) {
         if ($slot -ne 'Group') { $scope += "/providers/Microsoft.Compute/virtualMachines/$($Plan.labId)-$($slot.ToLowerInvariant())" }
         $assignments[$slot] = @{scope=$scope; id="$scope/$auth/roleAssignments/$($Plan.grants[$slot])"}
     }
+    $marker = @{hpcLease=$Plan.lease; hpcLab=$Plan.labId}
+    if (Test-IsVS50 $Plan) { $marker.hpcExpiry = [string]$Plan.expiresUnix }
     @{
         Subscription=$sub; Lab=$lab; Control=$control; Identity=$identity
         Fic="$identity/federatedIdentityCredentials/agent-environment"
@@ -76,7 +89,7 @@ function Get-AccessPaths($Plan) {
         Policy="$sub/$auth/policyDefinitions/hpc-guard-$($Plan.lease)"
         Guard="$lab/$auth/policyAssignments/hpc-$short"
         Probe="$lab/providers/Microsoft.Network/networkSecurityGroups/deny-probe-$($Plan.labId)"
-        Marker=@{hpcLease=$Plan.lease; hpcLab=$Plan.labId}
+        Marker=$marker
     }
 }
 
@@ -116,6 +129,10 @@ function Get-FicBody($Plan) {
 function Get-PolicyBodies($Plan,$Paths) {
     if ($Plan.profile -ne 'Infra') { throw 'Only the Infra profile creates a guard policy.' }
     $rules = Get-Content -Raw -LiteralPath "$PSScriptRoot/Guard.rules.json" | ConvertFrom-Json -AsHashtable -Depth 80
+    if (Test-IsVS50 $Plan) {
+        . "$PSScriptRoot/VS50.Guard.ps1"
+        $rules = Get-VS50Guard $Plan $Paths $rules
+    }
     $values = @{
         labId=$Plan.labId; location=$Plan.location; vmSizes=@($Plan.vmSizes); sqlSkus=@('S0','S1','S3')
         labScope=$Paths.Lab; sqlAdminObjectId=$Plan.principalId
@@ -142,6 +159,12 @@ function Write-AgentManifest($Plan,$Directory) {
         $record[$key] = $Plan[$key]
     }
     if ($Plan.profile -eq 'Operate') { $record.headId = $Plan.headId }
+    if (Test-IsVS50 $Plan) {
+        foreach ($key in 'edition','nodeSizes','maxRunUsd','estimatedRunUsd','lifetimeMinutes') {
+            $record[$key] = $Plan[$key]
+        }
+        $record.expiresUtc = [datetimeoffset]::FromUnixTimeSeconds($Plan.expiresUnix).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+    }
     $record.controlResourceGroup = "rg-hpcctl-$($Plan.lease.Substring(0,8))"
     $record.prefix = $Plan.labId.Split('-')[0]
     $record.sqlServer = "sql-$($Plan.labId)"

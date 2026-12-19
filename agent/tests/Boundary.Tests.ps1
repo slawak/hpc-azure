@@ -21,10 +21,17 @@ function Invoke-WebRequest {
     if ($id.EndsWith($spec.controlResourceGroup)) {
         return @{StatusCode=$http;Content='{"error":{"code":"AuthorizationFailed"}}'}
     }
+    if ($id.Contains("/$($spec.controlResourceGroup)/providers/")) {
+        $code=if ($id -like $allowedRead) {200} else {403}
+        return @{StatusCode=$code;Content='{"error":{"code":"AuthorizationFailed"}}'}
+    }
     if ($id.EndsWith('/instanceView')) {
         return @{StatusCode=$viewHttp;Content=[Text.Encoding]::UTF8.GetBytes('{"statuses":[{"code":"PowerState/running"}]}')}
     }
     $body=@{id=$id;location=$spec.location}
+    if ($spec['edition']) {
+        $body.tags=@{hpcLease='abcdef12-d4bf-4e45-a28b-249a853ead6b';hpcLab=$spec.labId;hpcExpiry=$expiry}
+    }
     if ($id.Contains('/virtualMachines/')) {
         $node=$id.Split('-')[-1].ToUpperInvariant()
         $body.properties=@{vmId=$spec.vmIds[$node];osProfile=@{computerName=$node}}
@@ -45,6 +52,19 @@ try {
     foreach ($http in 200,404,401,500) { Test-Smoke '*explicit authorization*' }
     $http=403
     Test-Smoke
+    $spec.edition='VisualStudio50'
+    $deadline=[datetimeoffset]::UtcNow.AddHours(1)
+    $spec.expiresUtc=$deadline.UtcDateTime.ToString('o')
+    $expiry=[string]$deadline.ToUnixTimeSeconds()
+    $allowedRead='none'
+    Test-Smoke
+    foreach ($allowedRead in '*/Microsoft.Logic/*','*/Microsoft.ManagedIdentity/*') {
+        Test-Smoke '*explicit authorization*'
+    }
+    $allowedRead='none'
+    $expiry='0'
+    Test-Smoke '*deadline*'
+    $spec.Remove('edition')
     $spec.profile='Operate'
     $principal=$spec.headId
     $viewHttp=403

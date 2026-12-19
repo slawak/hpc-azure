@@ -15,6 +15,10 @@ function Assert-IdentityBinding($Plan,$Paths,[switch]$Create) {
         $identity.properties.tenantId -ne $Plan.tenantId -or $identity.location -ne $Plan.location) {
         throw 'Control identity missing or foreign.'
     }
+    if ((Test-IsVS50 $Plan) -and !$Create -and $Plan.phase -in 'Prepared','Active','Granting' -and
+        ($identity.tags['hpcLab'] -cne $Plan.labId -or $identity.tags['hpcExpiry'] -cne [string]$Plan.expiresUnix)) {
+        throw 'Identity expiry markers changed.'
+    }
     $p = $identity.properties
     if (!$Plan.principalId -and $Create) {
         Assert-AccessGuid $p.principalId
@@ -118,7 +122,9 @@ function Test-GuardDeny($Plan,$Paths) {
 
 function Initialize-AccessResources($Plan,$Paths,$Directory) {
     if ($Plan.phase -notin 'Planned','Preparing','Prepared') { throw 'Cannot prepare this phase.' }
-    Assert-AdminProviders $Plan $Paths
+    $credit = Test-IsVS50 $Plan
+    if ($credit) { Assert-VS50Preflight $Plan $Paths }
+    else { Assert-AdminProviders $Plan $Paths }
     if ($Plan.phase -eq 'Planned') {
         # Reserve new names. We never repurpose another identity, role or existing Infra group.
         $resources = @($Paths.Control)
@@ -126,9 +132,15 @@ function Initialize-AccessResources($Plan,$Paths,$Directory) {
         foreach ($id in $resources) {
             if (Invoke-AdminArm GET $id '2022-09-01' -Optional) { throw 'Use fresh resource group names.' }
         }
+        if ($credit) {
+            $Plan.startedUnix = [datetimeoffset]::UtcNow.ToUnixTimeSeconds()
+            $Plan.expiresUnix = $Plan.startedUnix + 60L * $Plan.lifetimeMinutes
+            $Paths.Marker.hpcExpiry = [string]$Plan.expiresUnix
+        }
         $Plan.phase='Preparing'
         Save-ControlFile $Directory $Plan
     }
+    if ($credit) { Assert-VS50Time $Plan }
     Assert-TargetBoundary $Plan $Paths -Create -Empty
     Assert-MarkedGroup $Plan $Paths $Paths.Control -Create
     Assert-IdentityBinding $Plan $Paths -Create
@@ -137,6 +149,11 @@ function Initialize-AccessResources($Plan,$Paths,$Directory) {
     Assert-ExistingAssignments $Plan $Paths
     Assert-GuardBinding $Plan $Paths -Create
     Assert-RoleBinding $Plan $Paths -Create
+    if ($credit) {
+        Assert-VS50Watchdog $Plan $Paths $Directory -Create
+        Assert-VS50Budget $Plan $Paths -Create
+        Assert-VS50Time $Plan
+    }
     $Plan.phase='Prepared'
     Save-ControlFile $Directory $Plan
     Write-AgentManifest $Plan $Directory
@@ -150,10 +167,19 @@ function Assert-AgentState($Plan,$Paths,[switch]$Enabled) {
     Assert-RoleBinding $Plan $Paths
     Assert-TrustBinding $Plan $Paths -Enabled:$Enabled
     Assert-ExistingAssignments $Plan $Paths -Enabled:$Enabled
+    if (Test-IsVS50 $Plan) {
+        Assert-VS50Time $Plan
+        Assert-VS50Budget $Plan $Paths
+        Assert-VS50Watchdog $Plan $Paths
+    }
 }
 
 function Enable-AgentGrant($Plan,$Paths,$Directory) {
     if ($Plan.phase -ne 'Prepared') { throw 'Require Prepared. Audit or revoke an existing or interrupted grant.' }
+    if (Test-IsVS50 $Plan) {
+        Assert-VS50Time $Plan 900
+        Assert-VS50Preflight $Plan $Paths
+    }
     Assert-AgentState $Plan $Paths
     Test-GuardDeny $Plan $Paths
     $Plan.phase='Granting'
@@ -170,9 +196,13 @@ function Enable-AgentGrant($Plan,$Paths,$Directory) {
         catch { if ($i -eq 11) { throw }; Start-Sleep -Seconds 5 }
     }
     Assert-TrustBinding $Plan $Paths
+    if (Test-IsVS50 $Plan) { Assert-VS50Time $Plan 900 }
     $null = Invoke-AdminArm PUT $Paths.Fic '2023-01-31' (Get-FicBody $Plan)
     Assert-TrustBinding $Plan $Paths -Enabled
     $Plan.reviewUtc = [datetime]::UtcNow.AddHours($Plan.reviewHours).ToString('o')
+    if ((Test-IsVS50 $Plan) -and [datetime]$Plan.reviewUtc -gt [datetimeoffset]::FromUnixTimeSeconds($Plan.expiresUnix).UtcDateTime) {
+        $Plan.reviewUtc = [datetimeoffset]::FromUnixTimeSeconds($Plan.expiresUnix).UtcDateTime.ToString('o')
+    }
     $Plan.phase = 'Active'
     Save-ControlFile $Directory $Plan
 }
@@ -225,6 +255,7 @@ function Remove-AgentControl($Plan,$Paths,$Directory) {
     if ($Plan.profile -eq 'Infra' -and (Invoke-AdminArm GET $Paths.Lab '2022-09-01' -Optional)) {
         throw 'Keep policy in place until the disposable lab group is destroyed.'
     }
+    if (Test-IsVS50 $Plan) { Remove-VS50Watchdog $Plan $Paths }
     $role = Invoke-AdminArm GET $Paths.Role '2022-04-01' -Optional
     if ($role) {
         if ($role.properties.description -ne "Ephemeral isolated HPC lab. Lease $($Plan.lease)" -or
