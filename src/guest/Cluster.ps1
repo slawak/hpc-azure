@@ -1,6 +1,5 @@
-# Windows PowerShell 5.1, local administrator on HN01. See research/nondomain.md.
-# Azure's test-only, domainless topology:
-# https://github.com/Azure/hpcpack-template/blob/dea762e0b8150a2fcf9788a8226a48e74f9cd366/Bicep/new-1hn-wincn-no-ad.bicep
+# Windows PowerShell 5.1 as HPCLAB\hpcsetup on HN01. See research/domain-cluster.md.
+# https://learn.microsoft.com/en-us/powershell/high-performance-computing/step-3-configure-the-cluster?view=hpc19-ps
 function Import-LabHpcCommands {
     $root = [Environment]::GetEnvironmentVariable('CCP_HOME', 'Machine')
     if (-not $root) { throw 'Missing HPC installation path.' }
@@ -40,12 +39,12 @@ function Get-LabInventory {
 
 function Assert-LabJobMember {
     param([switch]$AddIfAbsent)
-    $localName = 'HN01\hpcjob'
-    $members = @(Get-HpcMember -Scheduler HN01 | Where-Object { $_.Name -in $localName,'hpcjob' })
+    $account = 'HPCLAB\hpcjob'
+    $members = @(Get-HpcMember -Scheduler HN01 | Where-Object { $_.Name -in $account,'hpcjob@hpc.test' })
     if ($members.Count -eq 0 -and $AddIfAbsent) {
         # https://learn.microsoft.com/en-us/powershell/module/hpcpack2019/add-hpcmember?view=hpc19-ps
-        $null = Add-HpcMember -Scheduler HN01 -Name $localName -Role User
-        $members = @(Get-HpcMember -Scheduler HN01 | Where-Object { $_.Name -in $localName,'hpcjob' })
+        $null = Add-HpcMember -Scheduler HN01 -Name $account -Role User
+        $members = @(Get-HpcMember -Scheduler HN01 | Where-Object { $_.Name -in $account,'hpcjob@hpc.test' })
     }
     if ($members.Count -ne 1 -or $members[0].Role -ne 'User') {
         throw 'Expected hpcjob in the HPC User role only.'
@@ -83,13 +82,14 @@ function Initialize-LabHead {
     }
     Wait-LabHpc 'head role removal' { (Get-LabInventory $Config).HN01.NodeRole -eq 'None' }
 
-    # The reference template passes the local VM admin as a PSCredential.
+    # All computer accounts already exist. Never give HPC the DC or join credentials.
+    # https://github.com/Azure/hpcpack-template/blob/dea762e0b8150a2fcf9788a8226a48e74f9cd366/SharedResources/Src/InstallPrimaryHeadNode/xHpcPack/DSCResources/MSFT_xHpcClusterInit/MSFT_xHpcClusterInit.psm1#L291-L313
     # https://learn.microsoft.com/en-us/powershell/module/hpcpack2019/set-hpcclusterproperty?view=hpc19-ps
     # Get-HpcClusterProperty yields HpcVariable objects even for an empty value.
     $install = Get-HpcClusterProperty -Scheduler HN01 -InstallCredential
-    if (-not $install -or -not $install.Value) {
-        $password = ConvertTo-SecureString $Secrets.admin_password -AsPlainText -Force
-        $cred = [pscredential]::new($Config.admin_user, $password)
+    if (-not $install -or $install.Value -notin 'HPCLAB\hpcsetup','hpcsetup@hpc.test') {
+        $password = $Secrets.admin_password
+        $cred = [pscredential]::new('HPCLAB\hpcsetup', $password)
         $null = Set-HpcClusterProperty -Scheduler HN01 -InstallCredential $cred
     }
     $naming = Get-HpcClusterProperty -Scheduler HN01 -NodeNamingSeries
@@ -103,24 +103,75 @@ function Initialize-LabHead {
     Assert-LabJobMember -AddIfAbsent
 }
 
-# Non-domain nodes receive their built-in template automatically. No reimage,
-# domain template assignment or synthetic registration of unknown nodes.
-# https://learn.microsoft.com/en-us/powershell/high-performance-computing/step-3-configure-the-cluster?view=hpc19-ps
-function Test-LabMembers {
-    param($Config, [ValidateSet('Registered','Online','Offline')]$State, $Nodes = (Get-LabInventory $Config))
-    if ($nodes.Count -ne 3) { return $false }
-    if ($nodes.HN01.NodeState -ne 'Offline' -or $nodes.HN01.NodeRole -ne 'None') {
+# Check the complete inventory before assigning anything. An unassigned AD node can
+# initially be Unknown. A previously assigned node must never be given a new template.
+function Test-LabComputeInventory {
+    param($Config, $Nodes, [switch]$AllowUnassigned)
+    if ($Nodes.Count -ne 3) { return $false }
+    if ($Nodes.HN01.NodeState -ne 'Offline' -or $Nodes.HN01.NodeRole -ne 'None') {
         throw 'Head must be offline for scheduling and without secondary roles.'
     }
+    $prefix = [regex]::Escape("HPC8364-AD-$($Config.lab_id)-")
     foreach ($name in 'CN01','CN02') {
-        $node = $nodes[$name]
-        if (-not $node.ManagementIpAddress -or -not $node.Template) { return $false }
-        $roles = @([string]$node.NodeRole -split ',\s*')
-        if ($node.Template -ne 'NonDomain ComputeNode Template' -or
-            @($roles | Where-Object { $_ -notin 'ComputeNode','NonDomainComputeNode' }).Count -gt 0) {
+        $node = $Nodes[$name]
+        if ($node.NodeState -in 'Rejected','Removing','NotDeployed') { throw "Invalid state on $name." }
+        if (!$node.ManagementIpAddress) { return $false }
+        $fqdn = [string]$node.FullyQualifiedDnsName
+        $domain = [string]$node.DomainName
+        if (($fqdn -and $fqdn.TrimEnd('.') -ne "$name.hpc.test") -or
+            ($domain -and $domain -notin 'HPCLAB','hpc.test')) {
+            throw "Unexpected AD identity on $name."
+        }
+        if (!$fqdn -and !$domain) { return $false }
+        if (!$node.Template) {
+            if (!$AllowUnassigned) { return $false }
+            if ($node.NodeRole -notin 'None','ComputeNode') { throw "Unexpected role on unassigned $name." }
+            if ($node.NodeState -notin 'Unknown','Offline') { return $false }
+        } elseif ($node.Template -ne 'Default ComputeNode Template' -and
+                  $node.Template -notmatch "^$prefix[0-9a-f]{32}$") {
+            throw "Unexpected compute role or template for $name."
+        } elseif ($node.NodeRole -ne 'ComputeNode') {
+            if ($node.NodeRole -eq 'None' -and $node.NodeState -in 'Unknown','Provisioning') { return $false }
             throw "Unexpected compute role or template for $name."
         }
-        if ($node.NodeState -eq 'Rejected') { throw "$name rejected by HPC." }
+    }
+    return $true
+}
+
+function Register-LabComputeNode {
+    param($Config)
+    Wait-LabHpc 'expected AD nodes' {
+        Test-LabComputeInventory -Config $Config -Nodes (Get-LabInventory $Config) -AllowUnassigned
+    }
+    $inventory = Get-LabInventory $Config
+    if (!(Test-LabComputeInventory $Config $inventory -AllowUnassigned)) { throw 'Registration changed.' }
+    $pending = @('CN01','CN02' | Where-Object { !$inventory[$_].Template })
+    if (!$pending.Count) { return }
+
+    # Use a fresh NoImage template. Never run tasks from a template found by a
+    # predictable name, nor reapply an existing binding (equivalent to rebuild).
+    # https://learn.microsoft.com/en-us/powershell/module/hpcpack2019/new-hpcnodetemplate?view=hpc19-ps
+    $name = "HPC8364-AD-$($Config.lab_id)-" + [guid]::NewGuid().ToString('N')
+    $null = New-HpcNodeTemplate -Scheduler HN01 -Name $name -Type ComputeNode
+    $templates = @(Get-HpcNodeTemplate -Scheduler HN01 -Name $name)
+    if ($templates.Count -ne 1 -or $templates[0].Name -ne $name) { throw 'Cannot identify fresh template.' }
+
+    # https://learn.microsoft.com/en-us/powershell/module/hpcpack2019/assign-hpcnodetemplate?view=hpc19-ps
+    $inventory = Get-LabInventory $Config
+    if (!(Test-LabComputeInventory $Config $inventory -AllowUnassigned)) { throw 'Registration changed.' }
+    $targets = @(foreach ($id in $pending) {
+        if (!$inventory[$id].Template) { $inventory[$id] }
+    })
+    if ($targets.Count) {
+        $null = Assign-HpcNodeTemplate -Scheduler HN01 -Node $targets -Template $templates[0] -Async -Confirm:$false
+    }
+}
+
+function Test-LabMembers {
+    param($Config, [ValidateSet('Registered','Online','Offline')]$State, $Nodes = (Get-LabInventory $Config))
+    if (!(Test-LabComputeInventory $Config $Nodes)) { return $false }
+    foreach ($name in 'CN01','CN02') {
+        $node = $nodes[$name]
         if ($State -eq 'Registered') {
             if ($node.NodeState -notin 'Offline','Online','Draining') { return $false }
         } elseif ($node.NodeState -ne $State) { return $false }
@@ -131,7 +182,7 @@ function Test-LabMembers {
 
 function Set-LabComputeState {
     param($Config, [ValidateSet('Online','Offline')]$State)
-    Wait-LabHpc 'registration of CN01 and CN02' { Test-LabMembers $Config Registered }
+    Wait-LabHpc 'registration of CN01 and CN02' { Test-LabMembers $Config Registered } -Seconds 600
     $nodes = Get-LabInventory $Config
     if (-not (Test-LabMembers $Config Registered $nodes)) { throw 'Registration changed.' }
     if ($State -eq 'Online' -and 'Draining' -in $nodes.CN01.NodeState,$nodes.CN02.NodeState) {
@@ -152,7 +203,10 @@ function Invoke-LabHostnameJob {
     # https://learn.microsoft.com/en-us/powershell/module/hpcpack2019/add-hpctask?view=hpc19-ps
     # https://learn.microsoft.com/en-us/powershell/module/hpcpack2019/submit-hpcjob?view=hpc19-ps
     $job = New-HpcJob -Scheduler HN01 -Name "lab-hostname-$Target" -RequestedNodes $Target -NumNodes '1' -RunTime '0:2:0'
-    $null = Add-HpcTask -Scheduler HN01 -Job $job -RequiredNodes $Target -CommandLine 'hostname.exe'
+    # Verify both placement and the process token. Scheduler RunAsUser alone cannot establish the latter.
+    # https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/whoami
+    $probe = 'cmd.exe /d /c "hostname.exe && whoami.exe"'
+    $null = Add-HpcTask -Scheduler HN01 -Job $job -RequiredNodes $Target -CommandLine $probe
     $null = Submit-HpcJob -Scheduler HN01 -Job $job -Credential $Credential
     $jobId = [int]$job.Id
     if ($jobId -le 0) { throw 'No HPC job ID was returned.' }
@@ -168,20 +222,24 @@ function Invoke-LabHostnameJob {
     }
     $finished = Get-HpcJob -Scheduler HN01 -Id $jobId
     if ($finished.State -ne 'Finished') { throw "Job $jobId ended in $($finished.State)." }
-    if ($finished.RunAsUser -notin 'HN01\hpcjob','hpcjob','.\hpcjob') {
+    if ($finished.RunAsUser -notin 'HPCLAB\hpcjob','hpcjob@hpc.test') {
         throw "Unexpected execution account for job $jobId."
     }
     $tasks = @(Get-HpcTask -Scheduler HN01 -JobId $jobId)
     if ($tasks.Count -ne 1) { throw "Expected one task for job $jobId." }
     $task = $tasks[0]
-    $actual = ([string]$task.Output).Trim()
+    $output = ([string]$task.Output).Trim() -split '\r?\n'
+    if ($output.Count -ne 2 -or $output[1].Trim() -ne 'HPCLAB\hpcjob') {
+        throw "Unexpected Windows task identity for job $jobId."
+    }
+    $actual = $output[0].Trim()
     if ($task.State -ne 'Finished' -or $null -eq $task.ExitCode -or $task.ExitCode -ne 0 -or
         $actual -ne $Target -or ([string]$task.AllocatedNodes).Trim() -ne $Target) {
         throw "Task, exit code or host mismatch for job $jobId on $Target."
     }
     [pscustomobject]@{
         job_id = $jobId; target = $Target; hostname = $actual; state = [string]$finished.State
-        exit_code = $task.ExitCode; allocated_nodes = $Target
+        exit_code = $task.ExitCode; allocated_nodes = $Target; identity = $output[1].Trim()
     }
 }
 
@@ -204,14 +262,17 @@ function Invoke-LabCluster {
     }
     switch ($Action) {
         'Configure' { Initialize-LabHead $Config $Secrets }
-        'Join'      { Set-LabComputeState $Config Online }
+        'Join'      {
+            Register-LabComputeNode $Config
+            Set-LabComputeState $Config Online
+        }
         'Drain'     { Set-LabComputeState $Config Offline }
         'Resume'    { Set-LabComputeState $Config Online }
         'Job' {
             Assert-LabJobMember
             if (-not (Test-LabJobCacheDisabled)) { throw 'Job credential cache enabled.' }
-            $password = ConvertTo-SecureString $Secrets.job_password -AsPlainText -Force
-            $cred = [pscredential]::new('HN01\hpcjob', $password)
+            $password = $Secrets.job_password
+            $cred = [pscredential]::new('HPCLAB\hpcjob', $password)
             $results = foreach ($target in 'CN01','CN02') {
                 if (-not (Test-LabMembers $Config Online)) { throw 'Cluster not ready to run jobs.' }
                 Invoke-LabHostnameJob -Target $target -Credential $cred

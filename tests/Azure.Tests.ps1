@@ -15,8 +15,8 @@ $null = New-Item -ItemType Directory $dir
 $sentinel = [guid]::NewGuid().ToString()
 $ctx = @{
     Directory=$dir; Lab=@{subscription_id=[guid]::NewGuid().ToString();resource_group='rg-lab';location='westeurope'
-        vm_names=@{HN01='lab-hn01'};admin_user='labuser'}
-    Credentials=@{vm_passwords=@{HN01=$sentinel}}
+        vm_names=@{HN01='lab-hn01';DC01='lab-dc01'};admin_user='labuser'}
+    Credentials=@{setup_password=$sentinel}
 }
 $cfg = @{action='Health';node='HN01'}
 $sim = @{calls=0;mode='ok';deleted=0}
@@ -33,7 +33,10 @@ function Invoke-WebRequest {
     if ($Method -eq 'PUT') {
         if ($sim.mode -eq 'lost') { throw $sentinel }
         $prop = ([Text.Encoding]::UTF8.GetString($Body) | ConvertFrom-Json).properties
-        if (!$prop.asyncExecution -or $prop.runAsPassword -ne $sentinel -or $prop.source.script.Contains($sentinel)) {
+        if ($sim.mode -eq 'system') {
+            if ($prop.PSObject.Properties['runAsUser'] -or $prop.PSObject.Properties['runAsPassword']) { throw 'User leaked to DC' }
+        } elseif (!$prop.asyncExecution -or $prop.runAsUser -ne 'HPCLAB\hpcsetup' -or
+            $prop.runAsPassword -ne $sentinel -or $prop.source.script.Contains($sentinel)) {
             throw 'Invalid Run Command request.'
         }
         $sim.poll=0
@@ -48,6 +51,7 @@ function Invoke-WebRequest {
         $sim.poll++
         $props = @{provisioningState='Succeeded'}
         $payload = @{node='HN01';action='Health';data=@{ok=$true}}
+        if ($sim.mode -eq 'system') { $payload.node='DC01'; $payload.action='DirectoryCheck' }
         if ($sim.mode -eq 'wrong') { $payload.node='CN01' }
         $digest = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json)))
         $view = @{executionState='Succeeded';exitCode=0;output="LAB_RESULT:$digest"}
@@ -67,6 +71,10 @@ function Invoke-WebRequest {
 }
 try {
     Expect-Failure { Invoke-LabArm GET https://example.invalid/x a } '*Unexpected ARM*'
+    Expect-Failure { Invoke-GuestCommand $ctx DC01 @{action='Setup';node='DC01'} } '*Wrong VM*'
+    Expect-Failure { Invoke-GuestCommand $ctx HN01 @{action='Promote';node='HN01'} } '*Wrong VM*'
+    $sim.mode='system'
+    $null=Invoke-GuestCommand $ctx DC01 @{action='DirectoryCheck';node='DC01'}
     foreach ($mode in 'ok','missing') {
         $sim.mode=$mode
         $data = Invoke-GuestCommand $ctx HN01 $cfg
@@ -82,7 +90,7 @@ try {
         }
         Expect-Failure { Invoke-GuestCommand $ctx HN01 $cfg } $pattern
     }
-    if ($sim.deleted -ne 6) { throw 'Missing ARM cleanup.' }
+    if ($sim.deleted -ne 7) { throw 'Missing ARM cleanup.' }
     foreach ($mode in 'denied','lost','timeout') {
         $sim.mode=$mode
         $pattern = switch ($mode) {

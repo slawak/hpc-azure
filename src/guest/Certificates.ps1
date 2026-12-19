@@ -1,5 +1,26 @@
-# Windows PowerShell 5.1. This file only defines functions. The first is also used
-# by the operator on PowerShell 7.4+. Verify the profile before changing any store.
+# Windows PowerShell 5.1. The operator on PowerShell 7.4+ reuses the same policy.
+# DC01 never participates in HPC communication or receives the shared HPC key.
+function Get-LabCertificateDnsName {
+    'HN01', 'CN01', 'CN02', 'hn01.hpc.test', 'cn01.hpc.test', 'cn02.hpc.test'
+}
+
+function Get-LabCertificateSanEncoding {
+    # Windows PowerShell 5.1 lacks an X509SubjectAlternativeNameExtension decoder.
+    # Compare the exact DER sequence, including order and absence of extra names.
+    # Only the fixed ASCII names and short-form lengths are valid in this lab.
+    # https://www.rfc-editor.org/rfc/rfc5280.html#section-4.2.1.6
+    $names = [Collections.Generic.List[byte]]::new()
+    foreach ($dnsName in Get-LabCertificateDnsName) {
+        if ($dnsName -cnotmatch '^[A-Za-z0-9.]{1,63}$') { throw 'Invalid lab DNS name.' }
+        $names.Add(0x82) # dNSName, context-specific tag 2
+        $names.Add([byte]$dnsName.Length)
+        $names.AddRange([Text.Encoding]::ASCII.GetBytes($dnsName))
+    }
+    if ($names.Count -ge 128) { throw 'The lab SAN sequence must use short-form length.' }
+    $sequence = [byte[]](0x30, $names.Count) + $names.ToArray()
+    return [Convert]::ToBase64String($sequence)
+}
+
 function Assert-LabCertificateProfile {
     param([Parameter(Mandatory)] [Security.Cryptography.X509Certificates.X509Certificate2] $Certificate,
           [switch] $AllowExpired)
@@ -19,14 +40,12 @@ function Assert-LabCertificateProfile {
 
     $extensions = $Certificate.Extensions
     $eku = @($extensions['2.5.29.37'].EnhancedKeyUsages | ForEach-Object { $_.Value })
-    # The DER sequence is exactly the three dNSName entries HN01, CN01, CN02.
-    # Windows PowerShell 5.1 has no X509SubjectAlternativeNameExtension decoder.
     if ($extensions.Count -ne 4 -or $null -eq $extensions['2.5.29.19'] -or
         $extensions['2.5.29.19'].CertificateAuthority -or
         [int]$extensions['2.5.29.15'].KeyUsages -ne 0xA0 -or
         $eku.Count -ne 2 -or $eku -notcontains '1.3.6.1.5.5.7.3.1' -or
         $eku -notcontains '1.3.6.1.5.5.7.3.2' -or
-        [Convert]::ToBase64String($extensions['2.5.29.17'].RawData) -cne 'MBKCBEhOMDGCBENOMDGCBENOMDI=') {
+        [Convert]::ToBase64String($extensions['2.5.29.17'].RawData) -cne (Get-LabCertificateSanEncoding)) {
         throw 'Certificate does not match the fixed HPC lab profile.'
     }
 }
@@ -76,7 +95,8 @@ function Add-LabMachineKey {
             }
         }
 
-        # Allow SYSTEM and local administrators only. No Service Fabric in this lab.
+        # Empty MSI ServiceInstall.StartName defaults to LocalSystem. No Service Fabric here.
+        # https://learn.microsoft.com/en-us/windows/win32/msi/serviceinstall-table
         $path = Get-LabKeyFile $machineKey
         $acl = Get-Acl -LiteralPath $path
         $acl.SetSecurityDescriptorSddlForm('D:P(A;;FA;;;SY)(A;;FA;;;BA)', 'Access')
@@ -144,18 +164,27 @@ function Assert-LabStoredCertificate {
     } finally { $leaf.Dispose(); $anchor.Dispose() }
 }
 
+function Assert-LabCertificateRole {
+    param($Local, [bool] $IsHead)
+    $role = if ($IsHead) { 'HN' } else { 'CN' }
+    # The 8364 chainer passes NONDOMAINJOIN="#0" for AD members. Both MSI
+    # packages map it to a DWORD. Do not silently coerce a missing value to 0.
+    # https://learn.microsoft.com/en-us/windows/win32/msi/registry-table
+    if ($Local.InstalledRole -notcontains $role -or
+        !$Local.PSObject.Properties['NonDomainRole'] -or $Local.NonDomainRole -isnot [int] -or
+        $Local.NonDomainRole -ne 0 -or (!$IsHead -and $Local.ClusterConnectionString -ne 'HN01')) {
+        throw 'Unexpected node role, domain mode or HPC cluster.'
+    }
+}
+
 # Read both local registry views and, on HN01 only, the cluster property store.
 # https://github.com/Azure/hpcpack-template/blob/dea762e0b8150a2fcf9788a8226a48e74f9cd366/Scripts/Update-HpcNodeCertificate.ps1#L317-L326
 # https://github.com/Azure/hpcpack/blob/25374c26eadcbc6a206c5db89bee4aa3271a596b/CHANGELOG.md#L15-L33
 function Get-LabCertificateState {
     $paths = @('HKLM:\SOFTWARE\Microsoft\HPC', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\HPC')
     $isHead = $env:COMPUTERNAME -eq 'HN01'
-    $role = if ($isHead) { 'HN' } else { 'CN' }
     $local = Get-ItemProperty -LiteralPath $paths[0] -ErrorAction Stop
-    if ($local.InstalledRole -notcontains $role -or [int]$local.NonDomainRole -ne 1 -or
-        (!$isHead -and $local.ClusterConnectionString -ne 'HN01')) {
-        throw 'Unexpected node role or HPC cluster.'
-    }
+    Assert-LabCertificateRole -Local $local -IsHead $isHead
 
     $values = [ordered]@{}
     foreach ($path in $paths) {
@@ -239,6 +268,12 @@ function Invoke-LabCertificate {
     $target = [string]$Config.thumbprint
     $previous = [string]$Config.previous
     if ($env:COMPUTERNAME -notin 'HN01','CN01','CN02') { throw 'Unexpected lab computer name.' }
+    # Require an AD member server even for Stage, before the HPC MSI is installed.
+    # https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-computersystem
+    $system = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+    if (!$system.PartOfDomain -or $system.DomainRole -ne 3 -or $system.Domain -ne 'hpc.test') {
+        throw 'Expected an AD member server of hpc.test.'
+    }
     if ($target -notmatch '\A[0-9a-f]{40}\z' -or
         (($previous -or $Action -in 'Switch','Retire') -and
             ($previous -notmatch '\A[0-9a-f]{40}\z' -or $previous -eq $target))) {

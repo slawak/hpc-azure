@@ -17,24 +17,27 @@ function Assert-Fails {
 }
 $config = [pscustomobject]@{
     private_ips = [pscustomobject]@{HN01 = '10.77.0.10'; CN01 = '10.77.0.11'; CN02 = '10.77.0.12'}
-    admin_user = 'hpclabadmin'
+    lab_id = 'hpcad-1234'
 }
-$secret = [pscustomobject]@{admin_password = 'simulated-admin'; job_password = 'simulated-job'}
+$secret = [pscustomobject]@{admin_password=(ConvertTo-SecureString 'simulated-admin' -AsPlainText -Force)
+    job_password=(ConvertTo-SecureString 'simulated-job' -AsPlainText -Force)}
 $nodes = foreach ($name in 'HN01','CN01','CN02') {
     [pscustomobject]@{
         NetBiosName = $name; ManagementIpAddress = $config.private_ips.$name
-        IsHeadNode = $name -eq 'HN01'; NodeRole = 'NonDomainComputeNode'
-        Template = 'NonDomain ComputeNode Template'; NodeState = 'Offline'; HealthState = 'OK'
+        IsHeadNode = $name -eq 'HN01'; DomainName = 'HPCLAB'
+        FullyQualifiedDnsName = "$name.hpc.test"; NodeRole = 'ComputeNode'
+        Template = 'Default ComputeNode Template'; NodeState = 'Offline'; HealthState = 'OK'
     }
 }
 $nodes[0].NodeRole = 'ComputeNode, BrokerNode'
 $nodes[0].Template = 'HeadNode Template'
 $nodes[0].NodeState = 'Online'
 $mock = @{
+    TemplateNames = @(); Assigned = @(); Race = $false; ProcessUser = 'hpclab\hpcjob'
     StateChanges = @(); RoleChanges = 0; Topology = 'Unknown'; Members = @()
     Install = $null; Naming = $null; NoCache = '0'; JobId = 0; Submitted = @(); Commands = @()
     JobState = 'Finished'; WrongHost = $false; ExitCode = 0; Stopped = @()
-    RunAsUser = 'HN01\hpcjob'; Unexpected = $false; ExtraTask = $false; PendingDrain = 0
+    RunAsUser = 'HPCLAB\hpcjob'; Unexpected = $false; ExtraTask = $false; PendingDrain = 0
 }
 
 function Import-LabHpcCommands {}
@@ -71,9 +74,31 @@ function Set-HpcNode {
     $mock.RoleChanges++
     $script:nodes[0].NodeRole = $Role
 }
+function New-HpcNodeTemplate {
+    param($Scheduler,$Name,$Type)
+    Assert-Check (!$args.Count -and $Type -eq 'ComputeNode' -and $Name -match '^HPC8364-AD-hpcad-1234-[0-9a-f]{32}$') 'fresh no-image template only'
+    $mock.TemplateNames += $Name
+    if ($mock.Race) { $script:nodes[2].Template = 'Default ComputeNode Template' }
+}
+function Get-HpcNodeTemplate {
+    param($Scheduler,$Name)
+    if ($Name -in $mock.TemplateNames) { [pscustomobject]@{Name=$Name} }
+}
+function Assign-HpcNodeTemplate {
+    param($Scheduler,$Node,$Template,[switch]$Async,[switch]$Confirm)
+    Assert-Check (!$args.Count -and $Async -and !$Confirm -and $Template.Name -eq $mock.TemplateNames[-1]) 'only new template, no rebuild'
+    foreach ($item in $Node) {
+        Assert-Check (!$item.Template -and $item.NodeState -in 'Unknown','Offline') 'assignment preconditions'
+        $mock.Assigned += $item.NetBiosName
+        $item.Template = $Template.Name
+        $item.NodeRole = 'ComputeNode'
+        $item.NodeState = 'Offline'
+    }
+}
 function Get-HpcMember { param($Scheduler) $mock.Members }
 function Add-HpcMember {
     param($Scheduler,$Name,$Role)
+    Assert-Check ($Name -eq 'HPCLAB\hpcjob' -and $Role -eq 'User') 'only AD job user'
     $mock.Members += [pscustomobject]@{ Name = $Name; Role = $Role }
 }
 function Get-HpcClusterProperty {
@@ -85,7 +110,7 @@ function Get-HpcClusterProperty {
 function Set-HpcClusterProperty {
     param($Scheduler,[pscredential]$InstallCredential,$NodeNamingSeries,[bool]$DisableCredentialReuse)
     if ($InstallCredential) {
-        Assert-Check ($InstallCredential.UserName -eq 'hpclabadmin') 'admin only for installation'
+        Assert-Check ($InstallCredential.UserName -eq 'HPCLAB\hpcsetup') 'admin only for installation'
         Assert-Check ($null -eq $mock.Install) 'installation credential written once'
         $mock.Install = $InstallCredential.UserName
     }
@@ -105,7 +130,7 @@ function Add-HpcTask {
 }
 function Submit-HpcJob {
     param($Scheduler,$Job,[pscredential]$Credential)
-    Assert-Check ($Credential.UserName -eq 'HN01\hpcjob') 'non-admin job identity'
+    Assert-Check ($Credential.UserName -eq 'HPCLAB\hpcjob') 'non-admin job identity'
     $mock.Submitted += $Job.Target
 }
 function Get-HpcJob {
@@ -120,7 +145,7 @@ function Get-HpcTask {
     param($Scheduler,$JobId)
     $actual = $mock.Submitted[-1]
     if ($mock.WrongHost) { $actual = 'HN01' }
-    $task = [pscustomobject]@{ ExitCode = $mock.ExitCode; State = 'Finished'; AllocatedNodes = $mock.Submitted[-1]; Output = "$actual`r`n" }
+    $task = [pscustomobject]@{ ExitCode = $mock.ExitCode; State = 'Finished'; AllocatedNodes = $mock.Submitted[-1]; Output = "$actual`r`n$($mock.ProcessUser)`r`n" }
     $task
     if ($mock.ExtraTask) { $task }
 }
@@ -143,19 +168,46 @@ try {
     $nodes[1].ManagementIpAddress = '10.77.0.200'
     Assert-Fails { Invoke-FakeLab Join } '*management address*'
     $nodes[1].ManagementIpAddress = $config.private_ips.CN01
+    $nodes[2].DomainName = 'OTHER'
+    Assert-Fails { Invoke-FakeLab Join } '*AD identity*'
+    $nodes[2].DomainName = 'hpc.test'
+    $nodes[2].FullyQualifiedDnsName = 'CN02.other.test'
+    Assert-Fails { Invoke-FakeLab Join } '*AD identity*'
+    $nodes[2].FullyQualifiedDnsName = 'CN02.hpc.test'
     $nodes[1].Template = 'Rebuild'
     Assert-Fails { Invoke-FakeLab Join } '*compute role or template*'
-    $nodes[1].Template = 'NonDomain ComputeNode Template'
+    $nodes[1].Template = 'Default ComputeNode Template'
     $nodes[1].NodeRole = 'BrokerNode'
     Assert-Fails { Invoke-FakeLab Join } '*compute role or template*'
-    $nodes[1].NodeRole = 'ComputeNode, NonDomainComputeNode'
+    $nodes[1].NodeRole = 'ComputeNode'
     $nodes[0].NodeState = 'Online'
     Assert-Fails { Invoke-FakeLab Join } '*head must be offline*'
     $nodes[0].NodeState = 'Offline'
     Assert-Check (-not (Test-LabMembers $config Registered @{ HN01 = $nodes[0]; CN01 = $nodes[1] })) 'missing compute node'
     Assert-Check ($mock.StateChanges.Count -eq 1) 'no changes to untrusted nodes'
+    Assert-Check (!$mock.TemplateNames.Count) 'no template for untrusted nodes'
+    $nodes[1].Template = ''
+    $nodes[1].NodeState = 'Unknown'
+    $nodes[1].NodeRole = 'None'
+    $nodes[2].Template = ''
+    $nodes[2].NodeRole = 'NonDomainComputeNode'
+    Assert-Fails { Invoke-FakeLab Join } '*role on unassigned*'
+    Assert-Check (!$mock.TemplateNames.Count) 'check both before first assignment'
+    $nodes[2].NodeRole = 'ComputeNode'
+    # Both preinstalled nodes can require a first assignment. Simulate a fresh pair
+    # a second time to cover a default template arriving between read and assignment.
+    $null = Register-LabComputeNode $config
+    Assert-Check (($mock.Assigned -join ',') -eq 'CN01,CN02') 'assign only expected unassigned nodes'
+    $nodes[1].Template = ''
+    $nodes[1].NodeState = 'Unknown'
+    $nodes[1].NodeRole = 'None'
+    $nodes[2].Template = ''
+    $mock.Assigned = @()
+    $mock.TemplateNames = @()
+    $mock.Race = $true
     $null = Invoke-FakeLab Join
     $null = Invoke-FakeLab Join
+    Assert-Check (($mock.Assigned -join ',') -eq 'CN01' -and $mock.TemplateNames.Count -eq 1) 'never reassign template'
     Assert-Check ($mock.StateChanges.Count -eq 3) 'no reassignment on second join'
     $null = Invoke-FakeLab Drain
     Assert-Check (Test-LabMembers $config Offline) 'both nodes offline'
@@ -185,7 +237,11 @@ try {
     $result = Invoke-FakeLab Job
     Assert-Check ($result.jobs.Count -eq 2 -and ($result.jobs.hostname -join ',') -eq 'CN01,CN02') 'both outputs'
     Assert-Check (($result.jobs.job_id -join ',') -eq '1,2') 'unique job IDs'
-    Assert-Check (($mock.Commands -join ',') -eq 'hostname.exe,hostname.exe') 'exact commands'
+    Assert-Check (@($mock.Commands | Where-Object { $_ -eq 'cmd.exe /d /c "hostname.exe && whoami.exe"' }).Count -eq 2) 'exact commands'
+    Assert-Check ($result.jobs[1].identity -eq 'HPCLAB\hpcjob') 'job process evidence'
+    $mock.ProcessUser = 'HN01\hpcjob'
+    Assert-Fails { Invoke-FakeLab Job } '*Windows task identity*'
+    $mock.ProcessUser = 'HPCLAB\hpcjob'
     Assert-Check (($result | ConvertTo-Json -Depth 4) -notmatch 'simulated-') 'no secrets in returned object'
     $mock.WrongHost = $true
     Assert-Fails { Invoke-FakeLab Job } '*host mismatch*'
@@ -196,15 +252,18 @@ try {
     $mock.ExtraTask = $true
     Assert-Fails { Invoke-FakeLab Job } '*one task*'
     $mock.ExtraTask = $false
-    $mock.RunAsUser = 'HN01\hpclabadmin'
+    $mock.RunAsUser = 'HPCLAB\hpcsetup'
     Assert-Fails { Invoke-FakeLab Job } '*execution account*'
-    $mock.RunAsUser = 'HN01\hpcjob'
+    $mock.RunAsUser = 'HPCLAB\hpcjob'
     $mock.JobState = 'Failed'
     Assert-Fails { Invoke-FakeLab Job } '*ended in Failed*'
     $mock.JobState = 'Running'
-    $fake = [pscredential]::new('HN01\hpcjob',(ConvertTo-SecureString 'simulated' -AsPlainText -Force))
+    $fake = [pscredential]::new('HPCLAB\hpcjob',(ConvertTo-SecureString 'simulated' -AsPlainText -Force))
     Assert-Fails { Invoke-LabHostnameJob CN01 $fake -TimeoutSeconds 0 } '*timeout*'
     Assert-Check ($mock.Stopped.Count -eq 1 -and $mock.Stopped[0] -eq $mock.JobId) 'cancel timed-out probe only'
+    $mock.Members[0].Name = 'HN01\hpcjob'
+    Assert-Fails { Invoke-FakeLab Job } '*User role only*'
+    $mock.Members[0].Name = 'HPCLAB\hpcjob'
     $mock.Members[0].Role = 'Administrator'
     Assert-Fails { Invoke-FakeLab Job } '*User role only*'
     'PASS Cluster (simulated HPC cmdlets, no Windows or Azure execution)'

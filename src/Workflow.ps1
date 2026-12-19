@@ -44,7 +44,7 @@ function Write-LabEvent {
 function Get-PhaseConfig {
     param($Context,[string]$Node,[string]$Action,[string]$Generation,[string]$Old)
     $config = @{}
-    foreach ($name in 'lab_id','sql_fqdn','sql_admin','sql_private_ip','head_principal_id','admin_user','private_ips') {
+    foreach ($name in 'lab_id','sql_fqdn','sql_admin','sql_private_ip','head_principal_id','admin_user','private_ips','domain_fqdn','domain_netbios') {
         $config[$name] = $Context.Lab.$name
     }
     $config.head_client_id = $Context.HeadClientId
@@ -58,21 +58,25 @@ function Get-PhaseConfig {
 
 function Connect-LabGuest {
     param($Context,[string]$Node,[hashtable]$Config)
-    if (!$Context.Transport[$Node]) {
+    # Provisioning secrets and HPC data are encrypted to separate machine keys.
+    $kind = if ($Config.action -in 'Promote','Directory','DomainJoin') { 'Transport' } else { 'HpcTransport' }
+    $slot = "$Node/$kind"
+    if (!$Context.Transport[$slot]) {
         $request = $Config.Clone()
-        $request.action = 'Transport'
+        $request.action = $kind
         $public = (Invoke-GuestCommand $Context $Node $request).der
         $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($public))
         try {
-            $pinned = $Context.Journal.recipients[$Node]
-            if ($cert.Subject -ne "CN=HpcTransport-$($Context.Lab.lab_id)-$Node" -or
+            $pinned = $Context.Journal.recipients[$slot]
+            if ($cert.Subject -ne "CN=$kind-$($Context.Lab.lab_id)-$Node" -or
                 ($pinned -and $cert.Thumbprint -ne $pinned)) { throw "Changed transport identity on $Node." }
-            $Context.Transport[$Node] = $public
-            $Context.Journal.recipients[$Node] = $cert.Thumbprint
+            $Context.Transport[$slot] = $public
+            $Context.Journal.recipients[$slot] = $cert.Thumbprint
             Save-LabJournal $Context
         } finally { $cert.Dispose() }
     }
-    $Config.recipient = $Context.Journal.recipients[$Node]
+    $Config.recipient = $Context.Journal.recipients[$slot]
+    $Config.transportSlot = $slot
 }
 
 function Invoke-LabStep {
@@ -82,9 +86,16 @@ function Invoke-LabStep {
     Write-Host "[$($Context.Journal.phase)] $id"
     $config = Get-PhaseConfig $Context $Node $Action $Generation $Old
     $values = @{}
-    if ($Action -in 'Stage','User','Job','Configure','Prepare') {
+    if ($Action -in 'Promote','Directory','DomainJoin','Stage','Job','Configure','Prepare') {
         Connect-LabGuest $Context $Node $config
         switch ($Action) {
+            'Promote' { $values.dsrm_password = $Context.Credentials.dsrm_password }
+            'Directory' {
+                foreach ($name in 'join_password','setup_password','job_password') {
+                    $values[$name] = $Context.Credentials.$name
+                }
+            }
+            'DomainJoin' { $values.join_password = $Context.Credentials.join_password }
             'Stage' {
                 $values.pfx_password = $Context.Credentials.pfx_password
                 $file = Join-Path $Context.Directory "$Generation.pfx"
@@ -94,11 +105,22 @@ function Invoke-LabStep {
                 $values.pfx = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file))
             }
             'Prepare' { $values.sql_token = Get-OperatorToken $Context.Lab.subscription_id 'https://database.windows.net/' }
-            'Configure' { $values.admin_password = $Context.Credentials.vm_passwords.HN01 }
-            default { $values.job_password = $Context.Credentials.job_password }
+            'Configure' { $values.admin_password = $Context.Credentials.setup_password }
+            'Job' { $values.job_password = $Context.Credentials.job_password }
         }
     }
     $result = Invoke-GuestCommand $Context $Node $config $values
+    if ($Action -in 'Promote','DomainJoin') {
+        if ($result.reboot -isnot [bool] -or !$result.boot) { throw 'Inconclusive AD deployment result.' }
+        if ($result.reboot) {
+            $Context.Journal.restart[$Node] = $result.boot
+            Save-LabJournal $Context
+        }
+    }
+    if ($Action -in 'Directory','DirectoryCheck','Member','DomainCheck' -and $result.ready -ne $true) {
+        throw "$Action verification failed on $Node."
+    }
+    if ($Action -eq 'Seal' -and $result.sealed -ne $true) { throw 'Temporary join access still open.' }
     if ($Action -eq 'Setup') {
         if ($result.code -notin 0,3010) { throw 'Setup did not complete.' }
         if ($result.code -eq 3010) {
@@ -121,7 +143,7 @@ function Invoke-LabStep {
         foreach ($target in 'CN01','CN02') {
             $match = @($result.jobs | Where-Object { $_.target -eq $target })
             if ($match.Count -ne 1 -or $match[0].hostname -ne $target -or $match[0].allocated_nodes -ne $target -or
-                $match[0].exit_code -ne 0 -or $match[0].state -ne 'Finished' -or $match[0].job_id -le 0) {
+                $match[0].identity -ne 'HPCLAB\hpcjob' -or $match[0].exit_code -ne 0 -or $match[0].state -ne 'Finished' -or $match[0].job_id -le 0) {
                 throw "No successful job evidence for $target."
             }
             Write-Host "  Job $($match[0].job_id) on $target succeeded."
@@ -143,16 +165,51 @@ function Confirm-LabNode {
 
 function Test-LabDeployment {
     param($Context,$Generation)
+    Invoke-LabStep $Context DC01 DirectoryCheck ad
     foreach ($node in 'HN01','CN01','CN02') { Confirm-LabNode $Context $node $Generation }
     Invoke-LabStep $Context HN01 Verify $Generation
     Invoke-LabStep $Context HN01 Job $Generation
+}
+
+# https://github.com/Azure/hpcpack-template/blob/dea762e0b8150a2fcf9788a8226a48e74f9cd366/Bicep/new-1hn-wincn-ad.bicep
+function Complete-DomainRestart {
+    param($Context,[string]$Node)
+    if ($Context.Journal.restart[$Node]) {
+        Restart-LabVM $Context $Node
+        Invoke-LabStep $Context $Node Boot ad
+    }
+}
+
+function Confirm-LabDomain {
+    param($Context)
+    Invoke-LabStep $Context DC01 DirectoryCheck ad
+    foreach ($node in 'HN01','CN01','CN02') {
+        # Probe the same elevated domain token that will later execute setup.
+        Invoke-LabStep $Context $node DomainCheck ad
+    }
+}
+
+function Initialize-LabDomain {
+    param($Context)
+    Invoke-LabStep $Context DC01 Promote ad -Once
+    Complete-DomainRestart $Context DC01
+    Invoke-LabStep $Context DC01 Directory ad -Once
+    foreach ($node in 'HN01','CN01','CN02') {
+        Invoke-LabStep $Context $node Bootstrap ad -Once
+        Invoke-LabStep $Context $node DomainJoin ad -Once
+        Complete-DomainRestart $Context $node
+        Invoke-LabStep $Context $node Member ad -Once
+    }
+    # Disable the temporary account before using the HPC setup identity.
+    Invoke-LabStep $Context DC01 Seal ad -Once
+    Confirm-LabDomain $Context
+    Set-LabPhase $Context 'domain'
 }
 
 function Install-LabNodes {
     param($Context)
     $null = Get-LabGeneration $Context v1 -Create
     foreach ($node in 'HN01','CN01','CN02') {
-        Invoke-LabStep $Context $node Bootstrap v1 -Once
         Invoke-LabStep $Context $node Stage v1 -Once
         if ($node -eq 'HN01') { Invoke-LabStep $Context HN01 Prepare v1 -Once }
         Invoke-LabStep $Context $node Setup v1 -Once
@@ -160,7 +217,6 @@ function Install-LabNodes {
         Confirm-LabNode $Context $node v1
         if ($node -eq 'HN01') {
             Invoke-LabStep $Context HN01 Verify v1
-            Invoke-LabStep $Context HN01 User v1 -Once
             Invoke-LabStep $Context HN01 Configure v1 -Once
         }
     }
@@ -204,8 +260,18 @@ function Switch-LabGeneration {
 }
 
 function Invoke-LabWorkflow {
-    param($Context,[ValidateSet('All','Install','Test','Rotate','Rollback','Retire')][string]$Action)
+    param($Context,[ValidateSet('Domain','All','Install','Test','Rotate','Rollback','Retire')][string]$Action)
     $state = $Context.Journal
+    if ($Action -in 'Domain','Install','All' -and $state.phase -eq 'joining') {
+        Initialize-LabDomain $Context
+        if ($Action -eq 'Domain') { return }
+    } elseif ($Action -eq 'Domain') {
+        Confirm-LabDomain $Context
+        return
+    } elseif ($Action -in 'Install','All' -and $state.phase -in 'domain','installing') {
+        Confirm-LabDomain $Context
+    }
+    if ($Action -in 'Install','All' -and $state.phase -eq 'domain') { Set-LabPhase $Context 'installing' }
     if ($Action -eq 'All') {
         if ($state.phase -eq 'rollback') { throw 'Finish Rollback explicitly before continuing.' }
         if ($state.phase -eq 'installing') { Install-LabNodes $Context }

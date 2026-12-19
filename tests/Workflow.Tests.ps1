@@ -6,6 +6,7 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot/../src/Workflow.ps1"
 . "$PSScriptRoot/../src/guest/Database.ps1"
 . "$PSScriptRoot/../src/guest/Setup.ps1"
+. "$PSScriptRoot/../src/guest/Main.ps1"
 function Assert-True($ok,[string]$message) { if (!$ok) { throw $message } }
 function Expect-Error([scriptblock]$Block,[string]$Pattern) {
     try { & $Block } catch { if ($_.Exception.Message -like $Pattern) { return }; throw }
@@ -15,26 +16,29 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $null = New-Item -ItemType Directory $root
 $lab = [pscustomobject]@{
     lab_id = 'hpc-test'; sql_admin='operator'; sql_private_ip='10.77.1.10'; head_principal_id='head'
-    admin_user='labadmin'; private_ips=@{HN01='10.77.0.10';CN01='10.77.0.11';CN02='10.77.0.12'}
-    resource_group='rg-test'; vm_names=@{HN01='hpc-test-hn01';CN01='hpc-test-cn01';CN02='hpc-test-cn02'}
+    domain_fqdn='hpc.test';domain_netbios='HPCLAB'
+    admin_user='labadmin'; private_ips=@{DC01='10.77.0.4';HN01='10.77.0.10';CN01='10.77.0.11';CN02='10.77.0.12'}
+    resource_group='rg-test'; vm_names=@{DC01='hpc-test-dc01';HN01='hpc-test-hn01';CN01='hpc-test-cn01';CN02='hpc-test-cn02'}
     sql_fqdn = 'sql-lab.database.windows.net'; subscription_id=[guid]::NewGuid().ToString()
 }
 $sentinel = [guid]::NewGuid().ToString()
 $ctx = @{
     Directory=$root; Lab=$lab; Transport=@{}; HeadClientId=''
-    Credentials=@{vm_passwords=@{HN01=$sentinel;CN01=$sentinel;CN02=$sentinel};job_password=$sentinel;pfx_password=$sentinel}
-    Journal=@{ phase='installing'; done=@(); certs=@{}; recipients=@{}; restart=@{}; drained=$false }
+    Credentials=@{setup_password=$sentinel;dsrm_password=$sentinel;join_password=$sentinel;job_password=$sentinel;pfx_password=$sentinel}
+    Journal=@{ phase='joining'; done=@(); certs=@{}; recipients=@{}; restart=@{}; drained=$false }
 }
 $rsa = [Security.Cryptography.RSA]::Create(2048)
 $recipients = @{}
 $events = [Collections.Generic.List[string]]::new()
-$fake = @{ fail='CN02/Setup'; reboot=0; invalid=$false; badJob=$false; nextJob=1 }
+$fake = @{ fail='CN02/DomainJoin'; reboot=0; invalid=$false; badJob=$false; wrongIdentity=$false; nextJob=1 }
 try {
-    foreach ($n in 'HN01','CN01','CN02') {
+    foreach ($slot in 'DC01/Transport','HN01/Transport','CN01/Transport','CN02/Transport',
+            'HN01/HpcTransport','CN01/HpcTransport','CN02/HpcTransport') {
+        $n,$kind = $slot.Split('/')
         $req = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
-            "CN=HpcTransport-hpc-test-$n",$rsa,[Security.Cryptography.HashAlgorithmName]::SHA256,
+            "CN=$kind-hpc-test-$n",$rsa,[Security.Cryptography.HashAlgorithmName]::SHA256,
             [Security.Cryptography.RSASignaturePadding]::Pkcs1)
-        $recipients[$n] = $req.CreateSelfSigned([datetimeoffset]::UtcNow.AddMinutes(-2),[datetimeoffset]::UtcNow.AddDays(1))
+        $recipients[$slot] = $req.CreateSelfSigned([datetimeoffset]::UtcNow.AddMinutes(-2),[datetimeoffset]::UtcNow.AddDays(1))
     }
     function Get-OperatorToken { return $sentinel }
     function Restart-LabVM($Context,$Node) { $events.Add("$Node/restart"); $fake.reboot++ }
@@ -47,15 +51,41 @@ try {
         Assert-True (!$errors) "Parse error in combined $action source: $errors"
         Assert-True (!$source.Contains($sentinel)) 'Plaintext in guest source.'
         if ($fake.fail -eq "$Node/$action") { throw 'injected interruption' }
+        if ($Node -eq 'DC01' -and $action -notin 'Transport','Promote','Directory','Seal','DirectoryCheck','Boot') {
+            throw 'Unexpected HPC operation on the DC'
+        }
         if ($Values.Count) {
-            $envelope = Protect-LabPayload $Context.Transport[$Node] $Values
+            $expected = switch ($action) {
+                'Promote' {'dsrm_password'}
+                'Directory' {'job_password,join_password,setup_password'}
+                'DomainJoin' {'join_password'}
+                'Job' {'job_password'}
+                'Configure' {'admin_password'}
+                'Prepare' {'sql_token'}
+                'Stage' {'pfx,pfx_password'}
+                default { throw 'Unexpected secret transfer.' }
+            }
+            Assert-True (($Values.Keys | Sort-Object) -join ',' -eq $expected) 'Overbroad secret transfer'
+            $kind = if ($action -in 'Promote','Directory','DomainJoin') { 'Transport' } else { 'HpcTransport' }
+            $slot = "$Node/$kind"
+            Assert-True ($slot -ceq $Config.transportSlot) 'Wrong transport identity'
+            $envelope = Protect-LabPayload $Context.Transport[$slot] $Values
             $cms = [Security.Cryptography.Pkcs.EnvelopedCms]::new()
             $cms.Decode([Convert]::FromBase64String($envelope))
             $store = [Security.Cryptography.X509Certificates.X509Certificate2Collection]::new()
-            $null = $store.Add($recipients[$Node])
+            $null = $store.Add($recipients[$slot])
             $cms.Decrypt($store)
             $decoded = [Text.Encoding]::UTF8.GetString($cms.ContentInfo.Content)
             Assert-True ($decoded.Contains($sentinel) -and !$envelope.Contains($sentinel)) 'Secret transport failed.'
+            $buffer = $cms.ContentInfo.Content
+            $guest = ConvertFrom-GuestPayload $buffer
+            Assert-True ($null -eq ($buffer | Where-Object { $_ -ne 0 } | Select-Object -First 1)) 'Payload buffer retained'
+            foreach ($key in $Values.Keys) {
+                if ($key -like '*_password' -and $key -ne 'pfx_password') {
+                    Assert-True ($guest.$key -is [securestring] -and $guest.$key.IsReadOnly()) 'Expected secure guest credential'
+                    $guest.$key.Dispose()
+                }
+            }
             if ($action -eq 'Stage') {
                 $obj = $decoded | ConvertFrom-Json
                 $pfx = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
@@ -66,7 +96,12 @@ try {
             }
         }
         switch ($action) {
-            'Transport' { return @{der=[Convert]::ToBase64String($recipients[$Node].RawData)} }
+            { $_ -in 'Transport','HpcTransport' } {
+                return @{der=[Convert]::ToBase64String($recipients["$Node/$action"].RawData)}
+            }
+            { $_ -in 'Promote','DomainJoin' } { return @{reboot=$true;boot="$($fake.reboot)"} }
+            { $_ -in 'Directory','Member','DomainCheck','DirectoryCheck' } { return @{ready=$true} }
+            'Seal' { return @{sealed=$true} }
             'Setup' {
                 $cmd = (Get-HpcSetupArguments $Config) -join ' '
                 Assert-True ($cmd -notmatch 'password|SkipFirewall|EnableBuiltinHA|KeepData') 'Unsafe arguments'
@@ -81,8 +116,9 @@ try {
             'Job' {
                 $jobs = foreach ($target in 'CN01','CN02') {
                     $fake.nextJob++
-                    @{target=$target; hostname=$target; allocated_nodes=$target; exit_code=0; state='Finished'; job_id=$fake.nextJob}
+                    @{identity='HPCLAB\hpcjob';target=$target; hostname=$target; allocated_nodes=$target; exit_code=0; state='Finished'; job_id=$fake.nextJob}
                 }
+                if ($fake.wrongIdentity) { $jobs[0].identity='HPCLAB\hpcsetup' }
                 if ($fake.badJob) { $jobs[1].hostname='CN01' }
                 return @{jobs=$jobs}
             }
@@ -90,8 +126,24 @@ try {
         @{ok=$true}
     }
     Expect-Error { Invoke-LabWorkflow $ctx Test } '*stable generation*'
+    Expect-Error { Invoke-LabWorkflow $ctx Domain } '*interruption*'
+    Assert-True ($ctx.Journal.phase -eq 'joining' -and $fake.reboot -eq 3) 'Domain interruption'
+    Assert-True ($events -notcontains 'DC01/Seal' -and !(Test-Path "$root/v1.pfx")) 'Early setup or seal'
+    $ctx.Journal = Get-Content -Raw "$root/state.json" | ConvertFrom-Json -AsHashtable
+    $ctx.Transport=@{}
+    $fake.fail='HN01/DomainCheck'
+    Expect-Error { Invoke-LabWorkflow $ctx Domain } '*interruption*'
+    Assert-True ($events -contains 'DC01/Seal' -and $events -notcontains 'HN01/Setup') 'HPC started too early'
+    $fake.fail=''
+    Invoke-LabWorkflow $ctx Domain
+    Invoke-LabWorkflow $ctx Domain
+    foreach ($marker in 'DC01/Promote','DC01/Directory','DC01/Seal','HN01/DomainJoin','CN01/DomainJoin') {
+        Assert-True (@($events | Where-Object { $_ -eq $marker }).Count -eq 1) "Repeated $marker"
+    }
+    Assert-True ($ctx.Journal.phase -eq 'domain' -and $fake.reboot -eq 4) 'Wrong AD milestone'
+    $fake.fail='CN02/Setup'
     Expect-Error { Invoke-LabWorkflow $ctx Install } '*interruption*'
-    Assert-True ($ctx.Journal.phase -eq 'installing' -and $fake.reboot -eq 1) 'Setup/3010 recovery'
+    Assert-True ($ctx.Journal.phase -eq 'installing' -and $fake.reboot -eq 5) 'Setup/3010 recovery'
     $ctx.Journal = Get-Content -Raw "$root/state.json" | ConvertFrom-Json -AsHashtable
     $fake.fail = ''
     $ctx.Transport=@{}
@@ -116,6 +168,9 @@ try {
     Assert-True (@($events | Where-Object { $_ -eq 'HN01/Drain' }).Count -eq 2) 'Missing second Drain'
     $order = ($events | Where-Object { $_ -match '/Switch$' }) -join ','
     Assert-True ($order -eq 'CN01/Switch,CN02/Switch,HN01/Switch') 'Invalid order'
+    $fake.wrongIdentity=$true
+    Expect-Error { Invoke-LabWorkflow $ctx Retire } '*successful job evidence*'
+    $fake.wrongIdentity=$false
     $fake.badJob=$true
     Expect-Error { Invoke-LabWorkflow $ctx Retire } '*successful job evidence*'
     Assert-True ((Test-Path "$root/v1.pfx") -and $events -notcontains 'HN01/Retire') 'Premature key deletion'
@@ -129,7 +184,7 @@ try {
     foreach ($file in 'state.json','evidence.jsonl') {
         Assert-True (!(Get-Content -Raw "$root/$file").Contains($sentinel)) 'Sensitive log entry'
     }
-    Write-Host 'PASS workflow, 3010, resume, rollback, retirement gate, rerun and CMS round trips'
+    Write-Host 'PASS AD, join/seal, identity, workflow, 3010, resume, rollback, retirement gate, rerun and CMS round trips'
 } finally {
     foreach ($item in $recipients.Values) { $item.Dispose() }
     $rsa.Dispose()

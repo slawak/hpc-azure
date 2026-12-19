@@ -26,32 +26,22 @@ function Initialize-Guest {
     Start-Service seclogon
     $null = Get-GuestWorkPath
     $os = Get-CimInstance Win32_OperatingSystem
+    $machine = Get-CimInstance Win32_ComputerSystem
     if ($os.OSLanguage -ne 1033 -or $os.Caption -notmatch 'Windows Server 2025' -or
-        (Get-CimInstance Win32_ComputerSystem).PartOfDomain) { throw 'Wrong Windows image or domain mode.' }
-    # Short names, not Azure resource names, identify HPC nodes. Fail on conflicts.
-    $hostsPath = "$env:windir\System32\drivers\etc\hosts"
-    foreach ($name in 'HN01','CN01','CN02') {
-        $ip = $Config.private_ips.$name
-        if ($ip -notmatch '^10\.77\.0\.1[012]$') { throw 'Unexpected node network.' }
-        $records = @(foreach ($entry in Get-Content -LiteralPath $hostsPath) {
-            $parts = ($entry.Split('#')[0].Trim() -split '\s+')
-            if ($parts -contains $name) { $parts[0] }
-        })
-        if ($records.Count -gt 1 -or ($records.Count -and $records[0] -ne $ip)) { throw 'Conflicting hosts record.' }
-        if (!$records.Count) { Add-Content -LiteralPath $hostsPath -Encoding Ascii -Value ("`r`n$ip $name # HPC8364 lab") }
+        ($machine.PartOfDomain -and $machine.Domain -ne $Config.domain_fqdn)) {
+        throw 'Wrong Windows image or foreign domain.'
     }
-    Clear-DnsClientCache
-    foreach ($name in 'HN01','CN01','CN02') {
-        if (@([Net.Dns]::GetHostAddresses($name) | ForEach-Object IPAddressToString) -notcontains $Config.private_ips.$name) {
-            throw 'Unexpected cluster name resolution.'
-        }
+    # AD DNS must work without hosts-file overrides.
+    foreach ($line in Get-Content -LiteralPath "$env:windir\System32\drivers\etc\hosts") {
+        $names = $line.Split('#')[0].Trim() -split '\s+'
+        if ($names -match '^(DC01|HN01|CN01|CN02)(\.hpc\.test)?\.?$') { throw 'Unexpected hosts override.' }
     }
     [pscustomobject]@{ os=$os.Version; ready=$true }
 }
 
 function Get-GuestTransport {
     param($Config)
-    $subject = "CN=HpcTransport-$($Config.lab_id)-$env:COMPUTERNAME"
+    $subject = "CN=$($Config.action)-$($Config.lab_id)-$env:COMPUTERNAME"
     $certs = @(Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Subject -eq $subject })
     if (!$certs.Count) {
         $certs = @(New-SelfSignedCertificate -Subject $subject -Type DocumentEncryptionCertLegacyCsp `
@@ -59,6 +49,26 @@ function Get-GuestTransport {
     }
     if ($certs.Count -ne 1 -or !$certs[0].HasPrivateKey) { throw 'Ambiguous VM transport certificate.' }
     [pscustomobject]@{ der=[Convert]::ToBase64String($certs[0].RawData) }
+}
+
+# Convert AD passwords once, immediately after decrypting the envelope.
+# JSON decoding creates temporary strings. Do not retain them in the guest request.
+function ConvertFrom-GuestPayload {
+    param([byte[]]$Bytes)
+    try {
+        $fields = [Text.Encoding]::UTF8.GetString($Bytes) | ConvertFrom-Json
+        foreach ($field in $fields.PSObject.Properties) {
+            if ($field.Name -notin 'dsrm_password','join_password','setup_password','job_password','admin_password') {
+                continue
+            }
+            if ($field.Value -isnot [string] -or $field.Value.Length -lt 20) { throw 'Invalid account password.' }
+            $protected = [securestring]::new()
+            for ($i=0; $i -lt $field.Value.Length; $i++) { $protected.AppendChar($field.Value[$i]) }
+            $protected.MakeReadOnly()
+            $field.Value = $protected
+        }
+        return $fields
+    } finally { [Array]::Clear($Bytes,0,$Bytes.Length) }
 }
 
 function Read-GuestEnvelope {
@@ -72,24 +82,44 @@ function Read-GuestEnvelope {
     $cms = [Security.Cryptography.Pkcs.EnvelopedCms]::new()
     $cms.Decode([Convert]::FromBase64String($Envelope))
     $cms.Decrypt($store)
-    [Text.Encoding]::UTF8.GetString($cms.ContentInfo.Content) | ConvertFrom-Json
+    ConvertFrom-GuestPayload -Bytes $cms.ContentInfo.Content
 }
 
-function New-GuestJobUser {
-    param($Secrets)
-    $existing = Get-LocalUser -Name hpcjob -ErrorAction SilentlyContinue
-    if (!$existing) {
-        $pw = ConvertTo-SecureString $Secrets.job_password -AsPlainText -Force
-        $existing = New-LocalUser -Name hpcjob -Password $pw -Description 'HPC8364 lab jobs'
+# AD authentication and DNS must work under the exact identity used by setup.
+# https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/test-computersecurechannel?view=powershell-5.1
+function Get-GuestAddress {
+    param([string]$Name)
+    [Net.Dns]::GetHostAddresses($Name) | ForEach-Object IPAddressToString
+}
+
+function Get-GuestIdentity {
+    [Security.Principal.WindowsIdentity]::GetCurrent().Name
+}
+
+function Confirm-GuestDomain {
+    param($Config)
+    $machine = Get-CimInstance Win32_ComputerSystem
+    $identity = Get-GuestIdentity
+    if (!$machine.PartOfDomain -or $machine.DomainRole -ne 3 -or
+        $machine.Domain -ne 'hpc.test' -or $identity -ne 'HPCLAB\hpcsetup') {
+        throw 'A member server with the HPCLAB setup identity is required.'
     }
-    $admins = Get-LocalGroupMember -SID 'S-1-5-32-544'
-    if ($existing.Description -ne 'HPC8364 lab jobs' -or !$existing.Enabled -or
-        @($admins | ForEach-Object { $_.SID.Value }) -contains $existing.SID.Value) { throw 'Invalid or privileged job account.' }
-    $users = Get-LocalGroup -SID 'S-1-5-32-545'
-    if (@(Get-LocalGroupMember -Group $users | ForEach-Object { $_.SID.Value }) -notcontains $existing.SID.Value) {
-        Add-LocalGroupMember -Group $users -Member $existing
+    if (!(Test-ComputerSecureChannel -Server 'DC01.hpc.test' -ErrorAction Stop)) {
+        throw 'Broken AD member secure channel.'
     }
-    [pscustomobject]@{ job_user=$existing.Name }
+    foreach ($name in 'DC01','HN01','CN01','CN02') {
+        $addresses = @(Resolve-DnsName "$name.hpc.test" -Server $Config.private_ips.DC01 -Type A -DnsOnly -NoHostsFile |
+            Where-Object Type -eq 'A' | ForEach-Object IPAddress)
+        if ($addresses.Count -ne 1 -or $addresses[0] -ne $Config.private_ips.$name) {
+            throw 'Unexpected AD DNS result.'
+        }
+        if (@(Get-GuestAddress $name) -notcontains $Config.private_ips.$name) {
+            throw 'Unexpected short-name resolution.'
+        }
+    }
+    $sql = @(Get-GuestAddress $Config.sql_fqdn)
+    if ($sql.Count -ne 1 -or $sql[0] -ne $Config.sql_private_ip) { throw 'Private SQL DNS forwarding is required.' }
+    [pscustomobject]@{ ready=$true; domain=$machine.Domain; identity=$identity; secure_channel=$true; sql_ip=$sql[0] }
 }
 
 # Select the real registry view, independently of the caller's bitness.
@@ -150,12 +180,13 @@ function Test-GuestSqlIsolation {
 function Get-GuestHealth {
     param($Config)
     $os = Get-CimInstance Win32_OperatingSystem
+    $domain = Confirm-GuestDomain $Config
     $key = 'HKLM:\SOFTWARE\Microsoft\HPC'
     $head = $env:COMPUTERNAME -eq 'HN01'
     $service = if ($head) { 'HpcScheduler' } else { 'HpcNodeManager' }
     $role = if ($head) { 'HN' } else { 'CN' }
     $hpc = Get-ItemProperty $key
-    if ($hpc.InstalledRole -notcontains $role -or [int]$hpc.NonDomainRole -ne 1 -or
+    if ($hpc.InstalledRole -notcontains $role -or $hpc.NonDomainRole -isnot [int] -or $hpc.NonDomainRole -ne 0 -or
         $hpc.SSLThumbprint -ne $Config.thumbprint) { throw 'Unexpected HPC role, domain mode or certificate.' }
     if (!$head -and $hpc.ClusterConnectionString -ne 'HN01') { throw 'Wrong cluster.' }
     $homeDir = [Environment]::GetEnvironmentVariable('CCP_HOME','Machine')
@@ -175,19 +206,24 @@ function Get-GuestHealth {
         if ($name) { (Get-Service $name).WaitForStatus('Running',[timespan]::FromMinutes(4)) }
     }
     $sql = if ($head) { 'see Verify' } else { Test-GuestSqlIsolation $Config.sql_private_ip }
-    [pscustomobject]@{ version=$version; role=$role; sql_tcp=$sql; validation=2; firewall=$true
+    [pscustomobject]@{ version=$version; role=$role; domain=$domain.domain; sql_tcp=$sql; validation=2; firewall=$true
         thumbprint=$hpc.SSLThumbprint; boot=$os.LastBootUpTime.ToUniversalTime().Ticks.ToString() }
 }
 
 function Invoke-GuestPhase {
     param($Config, $Secrets)
     $action = $Config.action
-    if ($action -in 'Prepare','Verify','Configure','Join','Job','Resume','Drain','User' -and
+    $dcOnly = @('Promote','Directory','DirectoryCheck','Seal')
+    if (($env:COMPUTERNAME -eq 'DC01' -and $action -notin ($dcOnly + 'Transport' + 'Boot')) -or
+        ($env:COMPUTERNAME -ne 'DC01' -and $action -in $dcOnly)) { throw 'Incorrect DC action.' }
+    if ($action -in 'Prepare','Verify','Configure','Join','Job','Resume','Drain' -and
         $env:COMPUTERNAME -ne 'HN01') { throw 'Head-only action.' }
     switch ($action) {
         'Bootstrap' { return Initialize-Guest $Config }
-        'Transport' { return Get-GuestTransport $Config }
-        'User' { return New-GuestJobUser $Secrets }
+        { $_ -in 'Transport','HpcTransport' } { return Get-GuestTransport $Config }
+        { $_ -in $dcOnly } { return Invoke-LabForest -Action $action -Config $Config -Secrets $Secrets }
+        { $_ -in 'DomainJoin','Member' } { return Invoke-LabMember -Action $action -Config $Config -Secrets $Secrets }
+        'DomainCheck' { return Confirm-GuestDomain $Config }
         'Health' { return Get-GuestHealth $Config }
         'Boot' { return [pscustomobject]@{ boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks.ToString() } }
         'Setup' {
@@ -211,8 +247,24 @@ function Start-GuestRequest {
             ![Environment]::Is64BitProcess -or $Config.node -ne $env:COMPUTERNAME) {
             throw 'A matching x64 VM and elevated local token are required.'
         }
+        if ($Config.domain_fqdn -ne 'hpc.test' -or $Config.domain_netbios -ne 'HPCLAB') {
+            throw 'Unexpected domain configuration.'
+        }
+        $systemActions = @('Bootstrap','Transport','Boot','Promote','Directory','Seal','DirectoryCheck','DomainJoin','Member')
+        if ($Config.action -in $systemActions) {
+            if (!$principal.Identity.IsSystem) { throw 'SYSTEM required for AD provisioning.' }
+        } elseif ($principal.Identity.Name -ne 'HPCLAB\hpcsetup') {
+            throw 'Elevated HPCLAB setup account required.'
+        }
+        if ($Config.action -eq 'Setup') { $null = Confirm-GuestDomain $Config }
         $secrets = Read-GuestEnvelope $Envelope $Config.recipient
-        $data = Invoke-GuestPhase -Config $Config -Secrets $secrets
+        try { $data = Invoke-GuestPhase -Config $Config -Secrets $secrets }
+        finally {
+            foreach ($field in $secrets.PSObject.Properties) {
+                if ($field.Value -is [securestring]) { $field.Value.Dispose() }
+            }
+            $secrets = $null
+        }
         if ($null -eq $data -or $data -is [array]) { throw 'Unexpected guest result cardinality.' }
         if ($Config.action -eq 'Switch') {
             $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks.ToString()

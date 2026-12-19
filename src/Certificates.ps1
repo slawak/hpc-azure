@@ -74,7 +74,7 @@ function New-LabCertificate {
         $null = $eku.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.2'))
         $extensions.Add([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($eku, $false))
         $san = [Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
-        foreach ($name in 'HN01','CN01','CN02') { $san.AddDnsName($name) }
+        foreach ($name in Get-LabCertificateDnsName) { $san.AddDnsName($name) }
         $extensions.Add($san.Build())
 
         $start = [DateTimeOffset]::UtcNow.AddMinutes(-5)

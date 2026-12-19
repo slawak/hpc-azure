@@ -51,12 +51,27 @@ function Invoke-LabArm {
 }
 
 function Get-LabVmUri {
-    param($Lab, [ValidateSet('HN01','CN01','CN02')][string]$Node)
+    param($Lab, [ValidateSet('HN01','CN01','CN02','DC01')][string]$Node)
     $vm = $Lab.vm_names.$Node
     if ($vm -notmatch '^[a-zA-Z0-9-]{1,64}$' -or $Lab.resource_group -notmatch '^[a-zA-Z0-9._-]{1,90}$') {
         throw 'Unexpected VM or resource group name.'
     }
     "https://management.azure.com/subscriptions/$($Lab.subscription_id)/resourceGroups/$($Lab.resource_group)/providers/Microsoft.Compute/virtualMachines/$vm"
+}
+
+# https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/get?view=rest-compute-2025-04-01
+# A name may refer to a replacement VM after a portal operation. Compare platform IDs.
+function Assert-LabAzureInventory {
+    param($Lab)
+    foreach ($node in 'DC01','HN01','CN01','CN02') {
+        $endpoint = (Get-LabVmUri -Lab $Lab -Node $node) + '?api-version=2025-04-01'
+        $resource = Invoke-LabArm -Method GET -Uri $endpoint -Subscription $Lab.subscription_id
+        if ($resource.properties.vmId -ne $Lab.vm_ids.$node -or
+            $resource.properties.osProfile.computerName -ne $node -or
+            $resource.properties.provisioningState -ne 'Succeeded') {
+            throw "VM $node is not the ready Terraform machine. Reconcile inventory."
+        }
+    }
 }
 
 function Protect-LabPayload {
@@ -71,8 +86,10 @@ function Protect-LabPayload {
         $aes = [Security.Cryptography.Oid]::new('2.16.840.1.101.3.4.1.42')
         $algorithm = [Security.Cryptography.Pkcs.AlgorithmIdentifier]::new($aes)
         $message = [Security.Cryptography.Pkcs.EnvelopedCms]::new($content,$algorithm)
-        $message.Encrypt([Security.Cryptography.Pkcs.CmsRecipient]::new($cert))
-        [Convert]::ToBase64String($message.Encode())
+        try {
+            $message.Encrypt([Security.Cryptography.Pkcs.CmsRecipient]::new($cert))
+            [Convert]::ToBase64String($message.Encode())
+        } finally { [Array]::Clear($bytes,0,$bytes.Length) }
     } finally { $cert.Dispose() }
 }
 
@@ -80,6 +97,8 @@ function New-GuestSource {
     param([hashtable]$Config)
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($Config | ConvertTo-Json -Depth 6 -Compress)))
     $modules = switch ($Config.action) {
+        { $_ -in 'Promote','Directory','Seal','DirectoryCheck' } { 'Forest' }
+        { $_ -in 'DomainJoin','Member' } { 'Member' }
         { $_ -in 'Prepare','Verify','Setup' } { 'Database' }
         { $_ -in 'Stage','Check','Switch','Retire' } { 'Certificates' }
         { $_ -in 'Configure','Join','Job','Drain','Resume' } { 'Cluster' }
@@ -111,12 +130,19 @@ function Invoke-GuestCommand {
         asyncExecution = $true
         timeoutInSeconds = 3900
     }
-    if ($Config.action -ne 'Bootstrap') {
-        $properties.runAsUser = $lab.admin_user
-        $properties.runAsPassword = $Context.Credentials.vm_passwords.$Node
+    # No DC administrator password leaves the Terraform state through this controller.
+    # Forest, member provisioning, and transport identity run as the guest SYSTEM.
+    $systemActions = @('Bootstrap','Transport','Boot','Promote','Directory','Seal','DirectoryCheck','DomainJoin','Member')
+    $dcActions = @('Promote','Directory','Seal','DirectoryCheck')
+    if (($Node -eq 'DC01' -and $Config.action -notin ($dcActions + 'Transport' + 'Boot')) -or
+        ($Node -ne 'DC01' -and $Config.action -in $dcActions)) { throw 'Wrong VM for this action.' }
+    if ($Config.action -notin $systemActions) {
+        # https://learn.microsoft.com/en-us/powershell/high-performance-computing/step-1-prepare-for-your-deployment?view=hpc19-ps
+        $properties.runAsUser = 'HPCLAB\hpcsetup'
+        $properties.runAsPassword = $Context.Credentials.setup_password
     }
     if ($Values.Count) {
-        $public = $Context.Transport[$Node]
+        $public = $Context.Transport[$Config.transportSlot]
         if (!$public) { throw "No transport certificate for $Node." }
         $properties.protectedParameters = @(@{name='Envelope'; value=(Protect-LabPayload $public $Values)})
     }
