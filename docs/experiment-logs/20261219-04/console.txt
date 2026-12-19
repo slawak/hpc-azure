@@ -1,0 +1,78 @@
+2026-12-19 UTC. Selected output and summaries. Identifiers and private data omitted.
+
+18:15  Check exit 0
+PASS Infra lab read and explicit probe group denial.
+Lab resources in the scoped inventory: 0.
+18:15:56  SQL probe create exit 1. RequestDisallowedByPolicy (administrator SID).
+18:16:18  Retry with principal object ID. Server create exit 0.
+Connection policy update exit 1. AuthorizationFailed polling
+Microsoft.Sql/locations/connectionPoliciesAzureAsyncOperation/read.
+18:17  Server GET [swedencentral, Ready, Disabled, 1.2, true]
+18:17:16  Connection policy GET "Proxy"
+18:17:39  Probe delete and Check exit 0. Scoped inventory 0.
+18:17:45  run-hpc-lab -Action Full
+PASS Infra lab read and explicit probe group denial.
+Success! The configuration is valid.
+Apply interrupted by sandbox network denial for dc.services.visualstudio.com.
+18:19  Reconciled ARM inventory and state. No Terraform process active.
+18:20:17  Plan exit 1. Cannot import non-existent remote object (subnet NAT association).
+18:20:39  Plan exit 0. 2 to import, 15 to add, 0 to change, 0 to destroy.
+18:20:45  Apply. Imported HN01 NIC and private DNS VNet link.
+18:22:04  Apply exit 1. UpsertLogicalServerRequestAlreadyInProgress.
+18:22  Effective NSG query denied (Microsoft.Network/networkInterfaces/effectiveNetworkSecurityGroups/action).
+18:22  Local tests/Run.ps1 exit 0. Simulated workflow passed. Full ZIP skipped.
+18:22:45  Plan exit 0. 9 to add, 0 to change, 0 to destroy.
+18:23:00  Apply exit 1. SQL server already exists.
+18:23  Server GET Ready, Disabled, TLS 1.2, Entra-only true. Assigned admin verified.
+18:23:24  Plan exit 0. Only in-place delta was Default -> Proxy. Plan discarded.
+18:23:31  Policy update exit 1 on operation read. Independent GET "Proxy".
+18:23:48  Plan exit 0. 1 to import, 8 to add, 0 to change, 0 to destroy.
+18:25:07  Azure SQL DB list. Online for HPCScheduler, HPCManagement, HPCReporting,
+          HPCMonitoring, HPCDiagnostics, HPCHAStorage and HPCHAWitness.
+          Private Endpoint Succeeded, Approved.
+18:25:59  Apply exit 0. 1 imported, 8 added, 0 changed, 0 destroyed.
+18:26:09  HPC Domain
+18:26:36  Four VM IPs 10.77.0.4, .10, .11, .12 and endpoint 10.77.1.10.
+          No NIC public IPs, one NAT public IP, one subnet per NSG, zero VNet peers.
+18:27  PASS temporary CA deployment identity and cleanup on error and success (mock)
+18:32:51  Promote reboot=true. 18:34:36 Boot changed. 18:35:38 Directory ready, quota 0.
+18:42:05  HN01 Member ready. 18:47:46 CN01 Member ready. 18:53:50 CN02 Member ready.
+18:55:07  Seal ready=true sealed=true quota=0.
+18:56:09  DirectoryCheck ready=true sealed=true quota=0.
+18:57:06 / 18:57:46 / 18:58:33  DomainCheck HN01 / CN01 / CN02
+          HPCLAB\hpcsetup, secure_channel=true, sql_ip=10.77.1.10.
+18:58:33  Domain exit 0.
+18:58:37  CaTest. Repeated DirectoryCheck and all three DomainChecks passed.
+19:06:25  CaTest exit 1. LAB_ERROR:CaInstall line=226 type=UnauthorizedAccessException
+          hresult=-2147024891. Install-AdcsCertificationAuthority with temporary credential.
+19:08:11  Read-only audit. Role installed, receipt incomplete, CertSvc stopped,
+          no active CA, no matching My certificate, no AD publications, temporary users 0.
+19:08:54  CaTest retry with temporary restrictions on CreateChild in four PKI containers.
+19:13:30  Repeated directory and member checks passed.
+19:13:49  DC01 certocm.log selected events
+          Create DS Root Trust [Certification Authorities]
+          Publish CA in DS: Directory object not found. 0x8007208d
+          Set Security: Element not found. 0x80070490
+          Install Server: Element not found. 0x80070490
+19:14:41  CaTest exit 1. LAB_ERROR:CaInstall line=238 type=CertificationAuthoritySetupException
+19:15:48  Audit. Incomplete receipt, active CA name and one matching certificate,
+          CertSvc stopped, 0 publications, no temporary CreateChild denies in any container.
+19:17:09  Confirmed failure sequence in installation log. Probe started, no controller pin.
+19:18–19:20  CN01 SQL 1433 timeout. CN02 SQL 1433 timeout.
+19:20:37  SQL audit exit 1. HpcTransport Base64 decoding failed.
+19:22:04  Reproduced in Invoke-GuestCommand. 19:23:32 Measured 245 matched
+          Base64 characters after 11-character prefix, 1546 output characters in 3 lines.
+19:23:53  Azure.Tests.ps1 exit 0 including wrapped response.
+19:26:02  Read-only SQL audit succeeded after decoder fix.
+          HN01 empty=7 imds=true ip=10.77.1.10
+19:27:35  DC01 Kerberos successes HN01=16 CN01=8 CN02=8.
+          AD publications=0 service=Stopped
+19:27:41  Destroy started.
+19:28  terraform fmt -check -recursive and TestProviders exit 0. 4 passed, 0 failed.
+19:29:48  tests/Run.ps1 exit 0. Simulated workflow passed, full media ZIP skipped.
+19:30:50  Destroy exit 0. Apply complete! Resources: 0 added, 0 changed, 41 destroyed.
+19:30:55  Check exit 0. PASS Infra lab read and explicit probe group denial.
+          Lab resources in the scoped inventory: 0.
+19:31:02  Independent verification exit 0. Fresh certificate sign-in matched assigned
+          principal, tenant, group and lease. ARM inventory 0, managed instances 0,
+          pending commands 0. All 26 checkout file hashes verified.

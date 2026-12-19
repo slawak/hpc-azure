@@ -2,6 +2,10 @@
 
 Dieser Versuch untersucht eine eigene ausstellende Stammzertifizierungsstelle. Die [Microsoft-Übersicht](https://learn.microsoft.com/en-us/windows-server/identity/ad-cs/certification-authority-role) erklärt die Unterschiede der CA-Typen. Auf DC01 entsteht eine **StandaloneRootCA** für das isolierte Labor. Es gibt keine Enterprise-CA, keine Zertifikatvorlagen, keine automatische Registrierung, kein IIS und keine Webregistrierung. Die VM ist online und domänengebunden. Ein kompromittierter DC kann daher auch Zertifikate ausstellen. Für den Dauerbetrieb wären getrennte Rollen, ein geschützter Offline-Stammschlüssel, kontrollierte Registrierungsrechte und eine belastbare Verteilung von Sperrinformationen erforderlich.
 
+## Lokale Variante ab Versuch 05
+
+Im lokalen WSL-Profil übernimmt CA01 die Ausstellung als eigenständiger Arbeitsgruppenserver. Die Beschreibung der früheren DC01-Installation gilt für die Variante mit vier VMs. [Versuch 04](../docs/experiment-logs/20261219-04/README.md) zeigte, dass Windows auf DC01 schon während der Einrichtung Vertrauen im AD veröffentlichen wollte. Die neue Variante belässt die AD-Prüfung auf DC01 und bindet CA01 an eine eigene VM-ID. Anträge, öffentliche Zertifikate und Sperrlisten laufen über den Controller. Der private CA-Schlüssel verbleibt auf CA01. Der Live-Nachweis steht aus.
+
 ## Grenzen der Installation
 
 [Authority.ps1](../src/guest/Authority.ps1) setzt auf den bereits [geprüften Test-Forest](forest.md). Der Controller führt die DC-Schritte als SYSTEM aus. [Install-AdcsCertificationAuthority](https://learn.microsoft.com/en-us/powershell/module/adcsdeployment/install-adcscertificationauthority?view=windowsserver2025-ps) nennt für die Installation auf Domänenrechnern Domänenadministratorrechte. Ob der lokale SYSTEM-Kontext auf diesem DC die konkrete Rolleninstallation erfolgreich durchläuft, ist im Azure-Test zu verifizieren. Es gibt keinen automatischen Kontowechsel oder zusätzliche Adminfreigabe.
