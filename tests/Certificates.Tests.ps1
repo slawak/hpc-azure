@@ -155,7 +155,11 @@ try {
             $leaf.Extensions['2.5.29.17'].RawData, $false)
         $names = @($san.EnumerateDnsNames())
         Assert-CertTest (($names -join ',') -ceq 'HN01,CN01,CN02,hn01.hpc.test,cn01.hpc.test,cn02.hpc.test') 'Three short names and three FQDNs'
-        Test-LabIssuedCertificate $leaf $private $pw
+        # Issue against a fresh ephemeral key, like the real enrollment. Windows
+        # deliberately prevents re-export of the key from our first PFX import.
+        $enrollmentKey = [Security.Cryptography.RSA]::Create(2048)
+        try { Test-LabIssuedCertificate $leaf $enrollmentKey $pw }
+        finally { $enrollmentKey.Dispose() }
         foreach ($variant in 'workgroup','foreign') {
             # Real signed certificates with the wrong SAN set must fail the PS 5.1 policy.
             $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(

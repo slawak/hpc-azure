@@ -113,7 +113,10 @@ $saved = @{}
 try {
     foreach ($k in $settings.Keys) {
         $saved[$k]=[Environment]::GetEnvironmentVariable($k)
-        [Environment]::SetEnvironmentVariable($k,$settings[$k])
+        # An empty variable still counts as a Terraform override. Explicitly
+        # remove it on runtimes that preserve empty environment values.
+        if ($null -eq $settings[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($k,$settings[$k]) }
     }
     # Keep telemetry and secret test strings off the outer process streams.
     $mock = @'
