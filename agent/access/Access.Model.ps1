@@ -1,0 +1,152 @@
+# Admin only. Control records contain IDs, not user-supplied ARM paths.
+# https://learn.microsoft.com/azure/role-based-access-control/best-practices
+function Get-LabSlots($Plan) {
+    if ($Plan.profile -ceq 'Infra') { return 'Group' }
+    'DC01','HN01','CN01','CN02'
+}
+
+function Write-AccessJson($Path,$Value) {
+    $tmp = "$Path.$([guid]::NewGuid().ToString('N')).tmp"
+    [IO.File]::WriteAllText($tmp,($Value | ConvertTo-Json -Depth 80))
+    [IO.File]::Move($tmp,$Path,$true)
+}
+
+function Save-ControlFile($Directory,$Plan) {
+    Write-AccessJson (Join-Path $Directory 'control.json') $Plan
+}
+
+function Get-DefinitionHashes($Plan) {
+    $files = @('Operate.actions.json')
+    if ($Plan.profile -ceq 'Infra') { $files += 'Infra.actions.json','Guard.rules.json' }
+    $hashes = @{}
+    foreach ($file in $files) { $hashes[$file] = (Get-FileHash -LiteralPath "$PSScriptRoot/$file" -Algorithm SHA256).Hash }
+    return $hashes
+}
+
+function Assert-AccessGuid($Id) {
+    if ($Id -cnotmatch '\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z' -or
+        [guid]$Id -eq [guid]::Empty) { throw 'Expected a nonzero lowercase GUID.' }
+}
+
+function Assert-AccessPlan($Plan,[switch]$ForRevocation) {
+    if ($Plan.format -ne 1 -or $Plan.profile -cnotin 'Infra','Operate' -or
+        $Plan.labId -cnotmatch '\A[a-z][a-z0-9]{1,14}-[a-f0-9]{8}\z' -or
+        $Plan.location -cnotmatch '\A[a-z][a-z0-9]{2,28}\z') { throw 'Invalid control record.' }
+    foreach ($id in $Plan.tenantId,$Plan.subscriptionId,$Plan.role,$Plan.lease) { Assert-AccessGuid $id }
+    $slots = @(Get-LabSlots $Plan)
+    if ($Plan.grants.Count -ne $slots.Count) { throw 'Unexpected assignment count.' }
+    foreach ($slot in $slots) { Assert-AccessGuid $Plan.grants[$slot] }
+    if ($Plan.principalId) { Assert-AccessGuid $Plan.principalId; Assert-AccessGuid $Plan.clientId }
+    if ($ForRevocation) { return } # Revocation must still work after an upgrade or policy drift.
+    $repo = '[A-Za-z0-9][A-Za-z0-9-]{0,38}'
+    $name = '[A-Za-z0-9_.-]{1,100}'
+    $subject = "\Arepo:(?:$repo/$name|$repo@[1-9][0-9]*/$name@[1-9][0-9]*):environment:[A-Za-z0-9._-]{1,64}\z"
+    if ($Plan.subject -isnot [string] -or $Plan.subject -cnotmatch $subject) {
+        throw 'Use an exact GitHub repository and environment subject, including both immutable IDs when applicable.'
+    }
+    if ($Plan.profile -ceq 'Infra') {
+        if ($Plan.vmSizes.Count -lt 1 -or $Plan.vmSizes.Count -gt 4 -or
+            @($Plan.vmSizes | Where-Object { $_ -cnotmatch '\AStandard_[A-Za-z0-9_]{2,48}\z' }).Count) {
+            throw 'Select one to four explicit Standard VM SKUs.'
+        }
+    }
+    $current = Get-DefinitionHashes $Plan
+    foreach ($file in $current.Keys) {
+        if ($current[$file] -cne $Plan.hashes[$file]) { throw "Definition changed since planning: $file" }
+    }
+}
+
+function Get-AccessPaths($Plan) {
+    $short = $Plan.lease.Substring(0,8)
+    $sub = "/subscriptions/$($Plan.subscriptionId)"
+    $auth = 'providers/Microsoft.Authorization'
+    $lab = "$sub/resourceGroups/rg-$($Plan.labId)"
+    $control = "$sub/resourceGroups/rg-hpcctl-$short"
+    $identity = "$control/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-agent-$($Plan.labId)"
+    $assignments = @{}
+    foreach ($slot in Get-LabSlots $Plan) {
+        $scope = $lab
+        if ($slot -ne 'Group') { $scope += "/providers/Microsoft.Compute/virtualMachines/$($Plan.labId)-$($slot.ToLowerInvariant())" }
+        $assignments[$slot] = @{scope=$scope; id="$scope/$auth/roleAssignments/$($Plan.grants[$slot])"}
+    }
+    @{
+        Subscription=$sub; Lab=$lab; Control=$control; Identity=$identity
+        Fic="$identity/federatedIdentityCredentials/agent-environment"
+        Role="$sub/$auth/roleDefinitions/$($Plan.role)"; Assignments=$assignments
+        Policy="$sub/$auth/policyDefinitions/hpc-guard-$($Plan.lease)"
+        Guard="$lab/$auth/policyAssignments/hpc-$short"
+        Probe="$lab/providers/Microsoft.Network/networkSecurityGroups/deny-probe-$($Plan.labId)"
+        Marker=@{hpcLease=$Plan.lease; hpcLab=$Plan.labId}
+    }
+}
+
+function Get-AgentActions($Plan) {
+    $list = @(Get-Content -Raw -LiteralPath "$PSScriptRoot/Operate.actions.json" | ConvertFrom-Json)
+    if ($Plan.profile -eq 'Infra') {
+        $list += @(Get-Content -Raw -LiteralPath "$PSScriptRoot/Infra.actions.json" | ConvertFrom-Json)
+    }
+    foreach ($action in $list) {
+        if ($action -notmatch '\AMicrosoft\.(Compute|Sql|Network|Resources)/[A-Za-z0-9/]+/(read|write|action|delete)\z' -or
+            $action -match '(/extensions/|listkeys|listsecrets|/virtualNetworkPeerings/|/beginGetAccess/|/runCommand/)' -or
+            ($action -like 'Microsoft.Resources/*' -and !$action.EndsWith('/read'))) {
+            throw "Unsafe ARM action $action."
+        }
+    }
+    $list | Sort-Object -Unique
+}
+
+function Get-RoleBody($Plan,$Paths) {
+    # https://learn.microsoft.com/azure/role-based-access-control/custom-roles-rest
+    @{properties=@{
+        roleName="HPC $($Plan.profile) $($Plan.labId) $($Plan.lease.Substring(0,8))"
+        description="Ephemeral isolated HPC lab. Lease $($Plan.lease)"
+        type='CustomRole'; assignableScopes=@($Paths.Lab)
+        permissions=@(@{actions=@(Get-AgentActions $Plan);notActions=@();dataActions=@();notDataActions=@()})
+    }}
+}
+
+function Get-FicBody($Plan) {
+    # https://learn.microsoft.com/entra/workload-id/workload-identity-federation-create-trust-user-assigned-managed-identity
+    @{properties=@{
+        issuer='https://token.actions.githubusercontent.com'; subject=$Plan.subject
+        audiences=@('api://AzureADTokenExchange')
+    }}
+}
+
+function Get-PolicyBodies($Plan,$Paths) {
+    if ($Plan.profile -ne 'Infra') { throw 'Only the Infra profile creates a guard policy.' }
+    $rules = Get-Content -Raw -LiteralPath "$PSScriptRoot/Guard.rules.json" | ConvertFrom-Json -AsHashtable -Depth 80
+    $values = @{
+        labId=$Plan.labId; location=$Plan.location; vmSizes=@($Plan.vmSizes); sqlSkus=@('S0','S1','S3')
+        labScope=$Paths.Lab; sqlAdminObjectId=$Plan.principalId
+    }
+    $parameters = @{}
+    $bindings = @{}
+    foreach ($k in $values.Keys) {
+        $type = if ($values[$k] -is [array]) { 'Array' } else { 'String' }
+        $parameters[$k] = @{type=$type}
+        $bindings[$k] = @{value=$values[$k]}
+    }
+    $label = "HPC guard $($Plan.lease)"
+    @{
+        definition=@{properties=@{displayName=$label; mode='All'; policyType='Custom'; parameters=$parameters; policyRule=$rules}}
+        assignment=@{properties=@{
+            displayName=$label; policyDefinitionId=$Paths.Policy; enforcementMode='Default'; parameters=$bindings
+        }}
+    }
+}
+
+function Write-AgentManifest($Plan,$Directory) {
+    $record = @{}
+    foreach ($key in 'profile','subscriptionId','tenantId','principalId','clientId','subject','location','vmSizes','vmIds','labId') {
+        $record[$key] = $Plan[$key]
+    }
+    if ($Plan.profile -eq 'Operate') { $record.headId = $Plan.headId }
+    $record.controlResourceGroup = "rg-hpcctl-$($Plan.lease.Substring(0,8))"
+    $record.prefix = $Plan.labId.Split('-')[0]
+    $record.sqlServer = "sql-$($Plan.labId)"
+    $record.identityName = "id-agent-$($Plan.labId)"
+    $record.resourceGroup = "rg-$($Plan.labId)"
+    $record.issuer = (Get-FicBody $Plan).properties.issuer
+    Write-AccessJson (Join-Path $Directory 'agent.json') $record
+}

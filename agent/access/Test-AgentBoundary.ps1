@@ -1,0 +1,54 @@
+#requires -Version 7.4
+# Non-destructive smoke test. Run INSIDE Connect-Agent.ps1.
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Manifest)
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$target = Get-Content -Raw -LiteralPath $Manifest | ConvertFrom-Json -AsHashtable
+if ($target.subscriptionId -ne $env:ARM_SUBSCRIPTION_ID -or $target.tenantId -ne $env:ARM_TENANT_ID -or
+    $target.clientId -ne $env:ARM_CLIENT_ID -or $target.profile -cnotin 'Operate','Infra' -or
+    $target.labId -cnotmatch '\A[a-z][a-z0-9]{1,14}-[a-f0-9]{8}\z' -or
+    $target.resourceGroup -cne "rg-$($target.labId)" -or
+    $target.controlResourceGroup -cnotmatch '\Arg-hpcctl-[0-9a-f]{8}\z') { throw 'Unexpected probe target.' }
+
+function Read-BoundaryObject([string]$Id,[string]$Version,[switch]$ExpectForbidden) {
+    $request = @{
+        Uri="https://management.azure.com$($Id)?api-version=$Version"; Authentication='Bearer'; Token=$bearer
+        Method='GET'; MaximumRedirection=0; SkipHttpErrorCheck=$true; TimeoutSec=60; Verbose=$false; Debug=$false
+    }
+    try { $response = Invoke-WebRequest @request }
+    catch { throw 'Azure boundary probe interrupted.' }
+    $body = $response.Content | ConvertFrom-Json -AsHashtable
+    if ($ExpectForbidden) {
+        if ($response.StatusCode -ne 403 -or $body.error.code -ne 'AuthorizationFailed') {
+            throw 'Expected an explicit authorization denial on the control group.'
+        }
+    } elseif ($response.StatusCode -ne 200 -or $body.id -ne $Id) {
+        throw 'Expected permitted read on the target.'
+    }
+    return $body
+}
+
+$raw = az account get-access-token --resource https://management.azure.com/ --subscription $target.subscriptionId --query accessToken -o tsv --only-show-errors
+if ($LASTEXITCODE -or !$raw) { throw 'ARM token unavailable.' }
+$bearer = ConvertTo-SecureString $raw -AsPlainText -Force
+$raw = $null
+try {
+    $base = "/subscriptions/$(([guid]$target.subscriptionId).ToString())/resourceGroups"
+    $lab = "$base/$($target.resourceGroup)"
+    $null = Read-BoundaryObject "$base/$($target.controlResourceGroup)" '2022-09-01' -ExpectForbidden
+    if ($target.profile -eq 'Operate') {
+        foreach ($node in 'DC01','HN01','CN01','CN02') {
+            $id = "$lab/providers/Microsoft.Compute/virtualMachines/$($target.labId)-$($node.ToLowerInvariant())"
+            $vm = Read-BoundaryObject $id '2025-04-01'
+            if ($vm.properties.vmId -ne $target.vmIds[$node] -or $vm.properties.osProfile.computerName -ne $node -or
+                ($node -eq 'HN01' -and $vm.identity.principalId -ne $target.headId)) {
+                throw "VM or head identity changed: $node"
+            }
+        }
+    } else {
+        $group = Read-BoundaryObject $lab '2022-09-01'
+        if ($group.location -ne $target.location) { throw 'Group location mismatch.' }
+    }
+    Write-Host "PASS $($target.profile) lab read and explicit control group denial."
+} finally { $bearer.Dispose() }
