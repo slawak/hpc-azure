@@ -1,0 +1,87 @@
+name: Validate HPC lab
+
+"on":
+  pull_request:
+  push:
+  workflow_dispatch:
+
+# Hosted runners only. No Azure login, OIDC token, secrets or persisted Git credentials.
+# https://docs.github.com/en/actions/reference/security/secure-use
+permissions:
+  contents: read
+
+jobs:
+  terraform:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      CHECKPOINT_DISABLE: "1"
+      ARM_USE_CLI: "false"
+      ARM_USE_MSI: "false"
+      ARM_USE_OIDC: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Terraform 1.11.4 from the verified Linux release
+        shell: bash
+        # https://releases.hashicorp.com/terraform/1.11.4/terraform_1.11.4_SHA256SUMS
+        run: |
+          cd "$RUNNER_TEMP"
+          archive=terraform_1.11.4_linux_amd64.zip
+          curl --fail --silent --show-error --retry 3 --output "$archive" \
+            "https://releases.hashicorp.com/terraform/1.11.4/$archive"
+          echo "1ce994251c00281d6845f0f268637ba50c0005657eb3cf096b92f753b42ef4dc  $archive" | sha256sum --check
+          unzip -q "$archive" terraform -d tf-bin
+          echo "$RUNNER_TEMP/tf-bin" >> "$GITHUB_PATH"
+      - name: Check formatting
+        run: terraform -chdir=infra fmt -check -diff -recursive
+      - name: Initialize locked providers without a backend
+        run: terraform -chdir=infra init -backend=false -lockfile=readonly -input=false -no-color
+      - name: Validate provider configuration
+        run: terraform -chdir=infra validate -no-color
+      - name: Run only the mock-provider suite
+        shell: bash
+        # https://developer.hashicorp.com/terraform/language/tests/mocking
+        run: |
+          suite=tests/lab.tftest.hcl
+          grep -Eq '^mock_provider "azurerm" *\{' "infra/$suite"
+          grep -Eq '^mock_provider "random" *\{' "infra/$suite"
+          grep -Eq '^run "lab_contract" *\{' "infra/$suite"
+          terraform -chdir=infra test -filter="$suite" -no-color
+
+  powershell:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      POWERSHELL_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Parse guest scripts with Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $version = $PSVersionTable.PSVersion
+          if ($version.Major -ne 5 -or $version.Minor -ne 1) { throw 'Expected Windows PowerShell 5.1' }
+          $files = @(Get-ChildItem -LiteralPath ./src/guest -Filter '*.ps1' -File -Recurse)
+          if (!$files.Count) { throw 'No guest scripts found' }
+          foreach ($file in $files) {
+            $tokens = $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile(
+              $file.FullName, [ref]$tokens, [ref]$errors
+            )
+            if ($errors.Count) { throw "$($file.Name) - $($errors -join [Environment]::NewLine)" }
+          }
+      - name: Run local PowerShell 7 tests
+        shell: pwsh
+        run: |
+          if ($PSVersionTable.PSVersion.Major -ne 7) { throw 'Expected PowerShell 7' }
+          ./tests/Run.ps1
