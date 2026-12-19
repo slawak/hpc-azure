@@ -2,6 +2,8 @@
 
 [Invoke-VS50Terraform.ps1](../access/Invoke-VS50Terraform.ps1) erstellt und prüft einen gespeicherten **Erstplan** für genau ein neues Labor. Der Dienstprinzipal hat das Profil `Infra`. Die Ressourcengruppe muss bereits vom Administrator eingerichtet und für diesen Lauf reserviert sein. Plan und Apply laufen ausschließlich mit der Agentenidentität. Auf dem Administratorrechner weder Terraform im Agentenverzeichnis starten noch dort erzeugte Pläne, Skripte oder Provider ausführen.
 
+Der Planprüfer kontrolliert beim [privaten DNS-Link](../../infra/sql.tf) die für AzureRM 5.16.0 benötigte `private_dns_zone_id` und die VNet-ID. Bekannte IDs müssen zum Labor gehören. Bei erst während Apply bekannten IDs muss der Erstplan die Werte als unbekannt kennzeichnen und die passenden Terraform-Referenzen in der Konfiguration enthalten. `registration_enabled` muss ausdrücklich falsch sein. Die unabhängige [Policy](v5-policy.md) kontrolliert den ARM-Aufruf. Die lokale Prüfung von Ausdrücken ist kein Nachweis ihres späteren Werts.
+
 ## Vorbereitung
 
 - Der Administrator prüft das [Guthaben und Budget](vs50-budget.md), die [Kapazität und Kalkulation](vs50-preflight.md), den [Ablauf und Abbau](vs50-expiry.md) und die Rollenzuweisung. Der Agent braucht das unveränderte Manifest. Keine private Administratorkonfiguration übergeben.
