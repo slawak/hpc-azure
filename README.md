@@ -18,13 +18,16 @@ Der Test zeigt, ob der Cluster nach einem Zertifikatswechsel weiter Jobs ausfüh
 | Vorhaben | Anleitung | Wer löscht das Labor? |
 |---|---|---|
 | Du baust das Labor selbst auf. | [Manueller Aufbau](#manueller-aufbau) | Du führst `terraform destroy` aus. |
-| Ein Agent baut das Labor mit deinem Visual-Studio-Guthaben auf. | [VisualStudio50](agent/VisualStudio50.md) | Eine Azure Logic App beantragt die Löschung bei Fristablauf. Der Administrator prüft den Abbau und entfernt die Kontrollgruppe. |
-| Ein Agent baut das Labor in einer freigegebenen Ressourcengruppe auf. | [Infra](agent/README.md) | Der Administrator löscht die Laborgruppe nach dem Entzug der Rechte. |
+| Codex baut und prüft das Labor in einer lokalen WSL-Sandbox. | [Lokaler Codex-Lauf](agent/LocalCodex.md) | Codex entfernt die Laborressourcen und prüft das Inventar. Gruppe und Dienstprinzipal bleiben für weitere Läufe bestehen. |
+| Ein GitHub-Agent baut das Labor mit deinem Visual-Studio-Guthaben auf. | [VisualStudio50](agent/VisualStudio50.md) | Eine Azure Logic App beantragt die Löschung bei Fristablauf. Der Administrator prüft den Abbau und entfernt die Kontrollgruppe. |
+| Ein GitHub-Agent baut das Labor in einer freigegebenen Ressourcengruppe auf. | [Infra](agent/README.md) | Der Administrator löscht die Laborgruppe nach dem Entzug der Rechte. |
 | Ein Agent testet ein bereits installiertes Labor. | [Operate](agent/README.md) | Der Eigentümer löscht das Labor nach dem Entzug der Rechte. |
 
-**Nur VisualStudio50 löst die Löschung automatisch aus.** Teste zuerst, ob Azure die leere Laborgruppe nach 60 Minuten ohne Agentenzugriff löscht. Alle Ressourcengruppen teilen sich Guthaben und Quoten. Plane Kosten für eine verzögerte Löschung ein.
+**VisualStudio50 löst die Löschung der ganzen Gruppe bei Fristablauf aus.** Teste für dieses Profil zuerst, ob Azure die leere Laborgruppe nach 60 Minuten ohne Agentenzugriff löscht. Der lokale Codex-Lauf entfernt die bereitgestellten Ressourcen beim Testabschluss. Alle Ressourcengruppen teilen sich Guthaben und Quoten. Plane Kosten für eine verzögerte Löschung ein.
 
-Jedes Agentenprofil erlaubt Befehle auf dem Domänencontroller. Damit kann der Agent die gesamte Labordomäne und ihre Zertifizierungsstelle kontrollieren. Verwende für den Agenten ein privates Repository mit geschütztem GitHub-Environment. Folge durchgehend der gewählten Profilanleitung.
+Die Agentenprofile für den Aufbau und den Betrieb erlauben Befehle auf dem Domänencontroller. Damit kann der Agent die gesamte Labordomäne und ihre Zertifizierungsstelle kontrollieren. Folge durchgehend der gewählten Profilanleitung. Verwende für GitHub-Läufe ein privates Repository mit geschütztem Environment.
+
+Für lokale Codearbeit in WSL richte die [Codex-Sandbox](agent/README.md#lokale-codex-sandbox-in-wsl) ein. Dort findest du auch den optionalen Azure-Lesetest mit eigener Identität in einer leeren Ressourcengruppe.
 
 ## Aufbau des Labors
 

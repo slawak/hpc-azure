@@ -1,0 +1,19 @@
+[permissions.hpc-lab]
+description = "Local HPC provisioning with separate credentials and private Terraform sockets"
+extends = "hpc-azure"
+
+[permissions.hpc-lab.filesystem]
+":slash_tmp" = "deny"
+":tmpdir" = "deny"
+"__HPC_AZURE_DIRECTORY__" = "deny"
+# __HPC_LAB_FILESYSTEM_RULES__
+
+[permissions.hpc-lab.network]
+enabled = true
+allow_upstream_proxy = false
+# The managed network namespace stays active. Filesystem rules hide host sockets.
+dangerously_allow_all_unix_sockets = true
+
+[permissions.hpc-lab.network.domains]
+"management.azure.com" = "allow"
+"login.microsoftonline.com" = "allow"

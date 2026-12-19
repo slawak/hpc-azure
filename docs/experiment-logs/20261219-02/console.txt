@@ -1,0 +1,163 @@
+Run 02. Local Codex HPC provisioning access verification, 2026-12-19.
+Selected, sanitized excerpts from the operator transcript and captured tool output.
+The final read-only verification includes captured UTC timestamps. The earlier
+excerpts are in execution order. Home and Azure identifiers are pseudonymized.
+
+== WSL workspace and signed provider mirror ==
+Operator checkout: ~/CodeWSL/platforms/hpc-azure
+Agent checkout: ~/CodeWSL/hpc-azure-agent
+Profile: hpc-lab
+Initial agent checkout: c2cab35
+
+PS> git worktree add --detach $agentRepo HEAD
+Preparing worktree (detached HEAD c2cab35)
+HEAD is now at c2cab35 Use installed Terraform for the local Codex lab
+
+PS> $sandbox = ./agent/examples/Initialize-LocalCodexSandbox.ps1 -Workspace $agentRepo -EnableLocalLab
+PS> & $sandbox.TerraformExecutable "-chdir=$PWD/infra" providers mirror -platform=linux_amd64 $sandbox.ProviderMirror
+- Mirroring hashicorp/random...
+  - Selected v3.9.1 to match dependency lock file
+  - Downloading package for linux_amd64...
+  - Package authenticated: signed by HashiCorp
+- Mirroring hashicorp/azurerm...
+  - Selected v5.16.0 to match dependency lock file
+  - Downloading package for linux_amd64...
+  - Package authenticated: signed by HashiCorp
+
+== Sandbox guard and offline verification ==
+PS> codex sandbox -C $agentRepo -P hpc-lab -- $launcher -Action Probe
+Start the generated launcher inside hpc-lab. Operator files must be inaccessible.
+[exit 1]
+
+PS> codex sandbox -C $agentRepo -P hpc-lab -- $launcher -Action TestProviders
+Start the generated launcher inside hpc-lab. Operator files must be inaccessible.
+[exit 1]
+
+Read-only inspection from inside hpc-lab:
+Operator path exists: True
+Operator path accessible: False
+Operator directory mode: 0o0
+Host Azure profile readable: False
+[exit 0]
+
+After the launcher switched to an access check (06cf716):
+PS> codex sandbox -C $agentRepo -P hpc-lab -- $launcher -Action Probe
+2.85.0
+PowerShell 7.7.1, Terraform 1.17.3, private Unix socket available.
+[exit 0]
+
+PS> codex sandbox -C $agentRepo -P hpc-lab -- $launcher -Action TestProviders
+Initializing provider plugins...
+- Reusing version 3.9.1 of hashicorp/random from the dependency lock file
+- Reusing version 5.16.0 of hashicorp/azurerm from the dependency lock file
+tests/lab.tftest.hcl... in progress
+  run "lab_contract"... pass
+  run "reject_placeholder"... pass
+  run "reject_unsafe_prefix"... pass
+  run "reject_unpinnable_image"... pass
+tests/lab.tftest.hcl... tearing down
+tests/lab.tftest.hcl... pass
+Success! 4 passed, 0 failed.
+[exit 0]
+
+Regular terminal invocation of the launcher:
+Start the generated launcher inside hpc-lab. The operator directory must be inaccessible.
+[exit 1, expected]
+
+== Operator Azure preflight ==
+PS> az vm list-usage --subscription $account.id --location westeurope -o table
+Name                       CurrentValue    Limit
+Total Regional vCPUs       0               20
+Standard DSv5 Family vCPUs 0               20
+[selected rows]
+
+PS> ./agent/tests/Infra.Tests.ps1 -CheckOperationsInSubscription $account.id -IncludeLocalLab
+PASS Infra allowlist, 67 actions, 71 with Operate. Azure authorization untested.
+PASS catalog lists 72 lab operations. This is not a deployment or authorization check.
+
+PS> ./agent/tests/Guard.Tests.ps1 -CheckAliasesInSubscription $account.id
+PASS 84 Azure Policy fixtures (local alias model only)
+PASS API and alias lookup including three rejected metadata variants (offline)
+PASS 39 provider aliases and AzureRM target API availability in selected subscription
+
+== Prepare retry after the CLI cache fix ==
+PS> ./agent/examples/Initialize-LocalAzureLab.ps1 @azure @settings -Action Prepare -WhatIf
+Use fresh local lab directories and an empty agent CLI cache.
+[terminating exception]
+
+PS> $lab = ./agent/examples/Initialize-LocalAzureLab.ps1 @azure @settings -Action Prepare
+Use fresh local lab directories and an empty agent CLI cache.
+[terminating exception]
+
+Local readback found CLI metadata only. The profile had zero cached subscriptions,
+and the operator record, runtime, and agent manifest were absent.
+The unsigned cache was archived under the private operator directory. The patched
+Probe used a temporary CLI cache (284f4e4).
+
+2.85.0
+PowerShell 7.7.1, Terraform 1.17.3, private Unix socket available.
+PASS Probe left the provisioning cache empty.
+[exit 0]
+
+The corrected Prepare -WhatIf reached the preview with fixture IDs and exited 0.
+The four mocked Terraform cases also passed again.
+
+== Prepare retry after Entra certificate readback fix ==
+PS> $lab = ./agent/examples/Initialize-LocalAzureLab.ps1 @azure @settings -Action Prepare
+Entra certificate readback differed from the local certificate. Review propagation and retry.
+[terminating exception]
+
+The saved operator record contained phase Granting. The certificate window began
+at 2026-12-19T15:18:19Z. The local operator certificate existed. The agent
+certificate and manifest were still absent.
+
+Read-only Microsoft Graph comparison of the saved application's certificate:
+IdMatches                 : True
+AppIdMatches              : True
+Keys                      : 1
+Passwords                 : 0
+Type                      : AsymmetricX509Cert
+Usage                     : Verify
+PublicCertificateMatches  : True
+IdentifierMatchesBase64   : False
+IdentifierMatchesHex      : True
+GraphExpiryUtc            : 2026-12-19T21:18:19.0000000+00:00
+LocalExpiryUtc            : 2026-12-19T21:18:19.0000000+00:00
+ExpiryMatches             : True
+[exit 0]
+
+The initializer switched to exact public-certificate verification (1757d20).
+Prepare resumed the existing record with the same parameters.
+
+LabId      : <lab-id>
+Group      : rg-<lab-id>
+Phase      : Active
+ExpiresUtc : 2026-12-19T21:18:19Z
+
+The agent manifest and Active operator record were written at
+2026-12-19T15:22:01Z. Operator Audit and sandbox Check both exited 0.
+
+== Final verification at 1757d20 ==
+$ codex --version
+codex-cli 0.179.0
+
+PS> ./agent/examples/Initialize-LocalAzureLab.ps1 @azure -ConfirmLab '<lab-id>' -Action Audit
+[2026-12-19T15:26:12.1105686+00:00] Operator account matches the recorded AzureCloud tenant and subscription; principal type: user.
+
+VerifiedUtc : 2026-12-19T15:26:24.2032075+00:00
+LabId       : <lab-id>
+Group       : rg-<lab-id>
+Phase       : Active
+Location    : westeurope
+VmSize      : Standard_D4s_v5
+ExpiresUtc  : 2026-12-19T21:18:19.0000000+00:00
+
+[2026-12-19T15:26:24Z] Sandbox Check
+PS> codex sandbox -C $agentRepo -P hpc-lab -- $launcher -Action Check
+PASS Infra lab read and explicit probe group denial.
+Lab resources in the scoped inventory: 0.
+[2026-12-19T15:26:29Z] Verification complete
+[exit 0]
+
+The working lab retained its resource group, deny policy, scoped role assignment,
+and certificate-backed service principal. Deployment, acceptance, and teardown remain pending.

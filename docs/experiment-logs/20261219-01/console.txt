@@ -1,0 +1,386 @@
+Console transcript. Bracketed timestamps are UTC. Command output retains its original offsets. Each command includes its exit code.
+Azure identifiers and the user home path are pseudonymized. stdout and stderr were captured separately.
+
+HPC Azure Reader experiment
+Started 2026-12-19T13:14:39+00:00
+Working directory ~/CodeWSL/platforms/hpc-azure
+Initializer SHA-256 fa1a216f8ebc6d25b885bf3d3dd2b6ab3d9dbc8bc5a58471a2c5f2be85ddd3d5
+The WSL operator used the installed PowerShell executable directly since pwsh is a Snap launcher.
+
+[2026-12-19T13:14:39+00:00] Resolve active subscription
+$ az account show --query id -o tsv --only-show-errors
+[stdout]
+<subscription-id>
+[exit 0] 0.61 seconds
+
+[2026-12-19T13:14:40+00:00] Operator account before setup
+$ az account show --query '{name:name,subscriptionId:id,tenantId:tenantId,cloud:environmentName,principalType:user.type,state:state}' -o json --only-show-errors
+[stdout]
+{
+  "cloud": "AzureCloud",
+  "name": "Visual Studio Professional-Abonnement",
+  "principalType": "user",
+  "state": "Enabled",
+  "subscriptionId": "<subscription-id>",
+  "tenantId": "<tenant-id>"
+}
+[exit 0] 0.69 seconds
+
+[2026-12-19T13:14:41+00:00] Repository revision
+$ git rev-parse --short HEAD
+[stdout]
+6558ba4
+[exit 0] 0.00 seconds
+
+[2026-12-19T13:14:41+00:00] PowerShell version
+$ /snap/powershell/current/opt/powershell/pwsh --version
+[stdout]
+PowerShell 7.7.1
+[exit 0] 0.15 seconds
+
+[2026-12-19T13:14:41+00:00] Azure CLI version
+$ az version --query '{"azure-cli":"azure-cli"}' -o json --only-show-errors
+[stdout]
+{
+  "azure-cli": "2.85.0"
+}
+[exit 0] 0.90 seconds
+
+[2026-12-19T13:14:42+00:00] Codex version
+$ codex --version
+[stdout]
+codex-cli 0.179.0
+[exit 0] 0.07 seconds
+
+[2026-12-19T13:14:42+00:00] Resource group before setup
+$ az group exists --subscription <subscription-id> --name rg-hpc-test -o json --only-show-errors
+[stdout]
+false
+[exit 0] 2.44 seconds
+
+[2026-12-19T13:14:44+00:00] Initializer preview
+$ /snap/powershell/current/opt/powershell/pwsh -NoProfile -File ./agent/examples/Initialize-LocalAzureReader.ps1 -SubscriptionId <subscription-id> -ResourceGroupName rg-hpc-test -WhatIf
+[stdout]
+What if: Performing the operation "Create or resume the local Codex Reader setup" on target "/subscriptions/<subscription-id>/resourceGroups/rg-hpc-test".
+[exit 0] 7.33 seconds
+
+[2026-12-19T13:14:52+00:00] Initialize Azure Reader
+$ /snap/powershell/current/opt/powershell/pwsh -NoProfile -File ./agent/examples/Initialize-LocalAzureReader.ps1 -SubscriptionId <subscription-id> -ResourceGroupName rg-hpc-test
+[stdout]
+WARNING: Setup did not finish. Inspect ~/.local/state/hpc-azure-reader-operator/<subscription-id>-rg-hpc-test.json and rerun with the same arguments after resolving the error. A new Azure role assignment can take several minutes to propagate.
+[stderr]
+ERROR: unrecognized arguments: --subscription <subscription-id>
+
+Examples from AI knowledge base:
+https://aka.ms/cli_ref
+Read more about the command in reference docs
+NativeCommandExitException: ~/CodeWSL/platforms/hpc-azure/agent/examples/Initialize-LocalAzureReader.ps1:78
+Line |
+  78 |          & $azureCli @cliArguments
+     |          ~~~~~~~~~~~~~~~~~~~~~~~~~
+     | Program "az" ended with non-zero exit code: 2 (0x02).
+[exit 1] 15.15 seconds
+
+[2026-12-19T13:16:15+00:00] Operator account after setup
+$ az account show --query '{name:name,subscriptionId:id,tenantId:tenantId,cloud:environmentName,principalType:user.type,state:state}' -o json --only-show-errors
+[stdout]
+{
+  "cloud": "AzureCloud",
+  "name": "Visual Studio Professional-Abonnement",
+  "principalType": "user",
+  "state": "Enabled",
+  "subscriptionId": "<subscription-id>",
+  "tenantId": "<tenant-id>"
+}
+[exit 0] 0.53 seconds
+Operator subscription, tenant and principal type unchanged: True
+
+[2026-12-19T13:16:15+00:00] Resource group after setup
+$ az group exists --subscription <subscription-id> --name rg-hpc-test --only-show-errors -o json
+[stdout]
+true
+[exit 0] 1.30 seconds
+
+[2026-12-19T13:16:17+00:00] Resource group metadata
+$ az group show --subscription <subscription-id> --name rg-hpc-test --only-show-errors -o json --query '{name:name,location:location,scope:id,setupMarker:tags.hpcCodexReader,provisioningState:properties.provisioningState}'
+[stdout]
+{
+  "location": "westeurope",
+  "name": "rg-hpc-test",
+  "provisioningState": "Succeeded",
+  "scope": "/subscriptions/<subscription-id>/resourceGroups/rg-hpc-test",
+  "setupMarker": "<setup-id>"
+}
+[exit 0] 1.35 seconds
+
+[2026-12-19T13:16:18+00:00] Resource inventory count
+$ az resource list --subscription <subscription-id> --resource-group rg-hpc-test --query 'length(@)' -o json --only-show-errors
+[stdout]
+0
+[exit 0] 1.74 seconds
+
+[2026-12-19T13:16:20+00:00] Operator setup record
+$ Read only the non-secret identifiers from ~/.local/state/hpc-azure-reader-operator/<subscription-id>-rg-hpc-test.json
+{
+  "scope": "/subscriptions/<subscription-id>/resourceGroups/rg-hpc-test",
+  "location": "westeurope",
+  "tenantId": "<tenant-id>",
+  "setupId": "<setup-id>",
+  "appId": "",
+  "expiresUtc": "2026-12-26T13:15:01.6136492+00:00"
+}
+Local PEM exists: True; mode: 0o600. File contents were not read.
+
+[2026-12-19T13:16:20+00:00] Look for partially created application
+$ az ad app list --display-name hpc-codex-reader-<setup-id> --query '[].{appId:appId,displayName:displayName}' -o json --only-show-errors
+[stdout]
+[]
+[exit 0] 1.64 seconds
+
+[2026-12-19T13:16:21+00:00] Isolated sandbox account
+$ codex sandbox -P hpc-azure -- /usr/bin/az account show --query '{subscriptionId:id,tenantId:tenantId,principal:user.name,principalType:user.type}' -o json --only-show-errors
+[stderr]
+ERROR: Please run 'az login' to setup account.
+[exit 1] 0.73 seconds
+
+[2026-12-19T13:16:22+00:00] Post-checks finished.
+
+[2026-12-19T13:16:51+00:00] Recovery change: removed the unsupported --subscription argument from az ad sp create-for-rbac. The validated operator tenant and the subscription-qualified Reader scope are still used.
+Initializer SHA-256 after correction b3ebeea602a7b243e5f1fff3331267641f72e01731eab8fb994c8a034ab18968
+
+[2026-12-19T13:16:51+00:00] Recheck active subscription before resume
+$ az account show --query id -o tsv --only-show-errors
+[stdout]
+<subscription-id>
+[exit 0] 0.74 seconds
+
+[2026-12-19T13:16:52+00:00] Resume Azure Reader initialization
+$ /snap/powershell/current/opt/powershell/pwsh -NoProfile -File ./agent/examples/Initialize-LocalAzureReader.ps1 -SubscriptionId <subscription-id> -ResourceGroupName rg-hpc-test
+[stdout]
+WARNING: Setup did not finish. Inspect ~/.local/state/hpc-azure-reader-operator/<subscription-id>-rg-hpc-test.json and rerun with the same arguments after resolving the error. A new Azure role assignment can take several minutes to propagate.
+[stderr]
+ERROR: No subscriptions found for <application-id>.
+NativeCommandExitException: ~/CodeWSL/platforms/hpc-azure/agent/examples/Initialize-LocalAzureReader.ps1:76
+Line |
+  76 |          & $codexCli sandbox -C $repo -P hpc-azure -- $azureCli @cliAr …
+     |          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     | Program "codex" ended with non-zero exit code: 1 (0x01).
+[exit 1] 24.82 seconds
+
+[2026-12-19T13:17:39+00:00] Operator account after setup
+$ az account show --query '{name:name,subscriptionId:id,tenantId:tenantId,cloud:environmentName,principalType:user.type,state:state}' -o json --only-show-errors
+[stdout]
+{
+  "cloud": "AzureCloud",
+  "name": "Visual Studio Professional-Abonnement",
+  "principalType": "user",
+  "state": "Enabled",
+  "subscriptionId": "<subscription-id>",
+  "tenantId": "<tenant-id>"
+}
+[exit 0] 0.61 seconds
+Operator subscription, tenant and principal type unchanged: True
+
+[2026-12-19T13:17:39+00:00] Resource group after setup
+$ az group exists --subscription <subscription-id> --name rg-hpc-test --only-show-errors -o json
+[stdout]
+true
+[exit 0] 1.58 seconds
+
+[2026-12-19T13:17:41+00:00] Resource group metadata
+$ az group show --subscription <subscription-id> --name rg-hpc-test --only-show-errors -o json --query '{name:name,location:location,scope:id,setupMarker:tags.hpcCodexReader,provisioningState:properties.provisioningState}'
+[stdout]
+{
+  "location": "westeurope",
+  "name": "rg-hpc-test",
+  "provisioningState": "Succeeded",
+  "scope": "/subscriptions/<subscription-id>/resourceGroups/rg-hpc-test",
+  "setupMarker": "<setup-id>"
+}
+[exit 0] 3.37 seconds
+
+[2026-12-19T13:17:44+00:00] Resource inventory count
+$ az resource list --subscription <subscription-id> --resource-group rg-hpc-test --query 'length(@)' -o json --only-show-errors
+[stdout]
+0
+[exit 0] 3.88 seconds
+
+[2026-12-19T13:17:48+00:00] Operator setup record
+$ Read only the non-secret identifiers from ~/.local/state/hpc-azure-reader-operator/<subscription-id>-rg-hpc-test.json
+{
+  "scope": "/subscriptions/<subscription-id>/resourceGroups/rg-hpc-test",
+  "location": "westeurope",
+  "tenantId": "<tenant-id>",
+  "setupId": "<setup-id>",
+  "appId": "<application-id>",
+  "expiresUtc": "2026-12-26T14:15:01.6136492+01:00"
+}
+Local PEM exists: True; mode: 0o600. File contents were not read.
+
+[2026-12-19T13:17:48+00:00] Service principal metadata
+$ az ad sp show --id <application-id> --query '{appId:appId,principalObjectId:id,displayName:displayName,principalType:servicePrincipalType}' -o json --only-show-errors
+[stdout]
+{
+  "appId": "<application-id>",
+  "displayName": "hpc-codex-reader-<setup-id>",
+  "principalObjectId": "<principal-object-id>",
+  "principalType": "Application"
+}
+[exit 0] 3.30 seconds
+
+[2026-12-19T13:17:51+00:00] Reader role assignment at the lab group
+$ az role assignment list --subscription <subscription-id> --scope /subscriptions/<subscription-id>/resourceGroups/rg-hpc-test --assignee-object-id <principal-object-id> --fill-principal-name false --query '[].{role:roleDefinitionName,scope:scope,principalType:principalType}' -o json --only-show-errors
+[stdout]
+[
+  {
+    "principalType": "ServicePrincipal",
+    "role": "Reader",
+    "scope": "/subscriptions/<subscription-id>/resourceGroups/rg-hpc-test"
+  }
+]
+[exit 0] 3.40 seconds
+
+[2026-12-19T13:17:55+00:00] Entra certificate credential expiry
+$ az ad app credential list --id <application-id> --cert --query '[].{start:startDateTime,expiry:endDateTime,usage:usage}' -o json --only-show-errors
+[stdout]
+[
+  {
+    "expiry": "2026-12-26T13:15:00Z",
+    "start": "2026-12-19T13:17:08Z",
+    "usage": "Verify"
+  }
+]
+[exit 0] 1.79 seconds
+
+[2026-12-19T13:17:56+00:00] Isolated sandbox account
+$ codex sandbox -P hpc-azure -- /usr/bin/az account show --query '{subscriptionId:id,tenantId:tenantId,principal:user.name,principalType:user.type}' -o json --only-show-errors
+[stderr]
+ERROR: Please run 'az login' to setup account.
+[exit 1] 1.21 seconds
+
+[2026-12-19T13:17:58+00:00] Post-checks finished.
+
+[2026-12-19T13:18:39+00:00] Reader was verified at the group. Retrying the initializer only for a subscription-discovery delay.
+
+[2026-12-19T13:18:39+00:00] RBAC propagation retry 1
+$ /snap/powershell/current/opt/powershell/pwsh -NoProfile -File ./agent/examples/Initialize-LocalAzureReader.ps1 -SubscriptionId <subscription-id> -ResourceGroupName rg-hpc-test
+[stdout]
+
+SubscriptionId        : <subscription-id>
+ResourceGroup         : rg-hpc-test
+Location              : westeurope
+ApplicationId         : <application-id>
+Role                  : Reader
+CertificateExpiresUtc : 12/26/2026 13:15:01
+OperatorRecord        : ~/.local/state/hpc-azure-reader-operator/<subscription-id>-rg-hpc-test.json
+[exit 0] 17.40 seconds
+
+[2026-12-19T13:19:10+00:00] Final independent verification after successful initialization.
+
+[2026-12-19T13:19:10+00:00] Operator account after setup
+$ az account show --query '{name:name,subscriptionId:id,tenantId:tenantId,cloud:environmentName,principalType:user.type,state:state}' -o json --only-show-errors
+[stdout]
+{
+  "cloud": "AzureCloud",
+  "name": "Visual Studio Professional-Abonnement",
+  "principalType": "user",
+  "state": "Enabled",
+  "subscriptionId": "<subscription-id>",
+  "tenantId": "<tenant-id>"
+}
+[exit 0] 0.56 seconds
+Operator subscription, tenant and principal type unchanged: True
+
+[2026-12-19T13:19:11+00:00] Resource group after setup
+$ az group exists --subscription <subscription-id> --name rg-hpc-test --only-show-errors -o json
+[stdout]
+true
+[exit 0] 1.18 seconds
+
+[2026-12-19T13:19:12+00:00] Resource group metadata
+$ az group show --subscription <subscription-id> --name rg-hpc-test --only-show-errors -o json --query '{name:name,location:location,scope:id,setupMarker:tags.hpcCodexReader,provisioningState:properties.provisioningState}'
+[stdout]
+{
+  "location": "westeurope",
+  "name": "rg-hpc-test",
+  "provisioningState": "Succeeded",
+  "scope": "/subscriptions/<subscription-id>/resourceGroups/rg-hpc-test",
+  "setupMarker": "<setup-id>"
+}
+[exit 0] 1.14 seconds
+
+[2026-12-19T13:19:13+00:00] Resource inventory count
+$ az resource list --subscription <subscription-id> --resource-group rg-hpc-test --query 'length(@)' -o json --only-show-errors
+[stdout]
+0
+[exit 0] 1.72 seconds
+
+[2026-12-19T13:19:15+00:00] Operator setup record
+$ Read only the non-secret identifiers from ~/.local/state/hpc-azure-reader-operator/<subscription-id>-rg-hpc-test.json
+{
+  "scope": "/subscriptions/<subscription-id>/resourceGroups/rg-hpc-test",
+  "location": "westeurope",
+  "tenantId": "<tenant-id>",
+  "setupId": "<setup-id>",
+  "appId": "<application-id>",
+  "expiresUtc": "2026-12-26T14:15:01.6136492+01:00"
+}
+Local PEM exists: True; mode: 0o600. File contents were not read.
+
+[2026-12-19T13:19:15+00:00] Service principal metadata
+$ az ad sp show --id <application-id> --query '{appId:appId,principalObjectId:id,displayName:displayName,principalType:servicePrincipalType}' -o json --only-show-errors
+[stdout]
+{
+  "appId": "<application-id>",
+  "displayName": "hpc-codex-reader-<setup-id>",
+  "principalObjectId": "<principal-object-id>",
+  "principalType": "Application"
+}
+[exit 0] 1.09 seconds
+
+[2026-12-19T13:19:16+00:00] Reader role assignment at the lab group
+$ az role assignment list --subscription <subscription-id> --scope /subscriptions/<subscription-id>/resourceGroups/rg-hpc-test --assignee-object-id <principal-object-id> --fill-principal-name false --query '[].{role:roleDefinitionName,scope:scope,principalType:principalType}' -o json --only-show-errors
+[stdout]
+[
+  {
+    "principalType": "ServicePrincipal",
+    "role": "Reader",
+    "scope": "/subscriptions/<subscription-id>/resourceGroups/rg-hpc-test"
+  }
+]
+[exit 0] 2.07 seconds
+
+[2026-12-19T13:19:18+00:00] Entra certificate credential expiry
+$ az ad app credential list --id <application-id> --cert --query '[].{start:startDateTime,expiry:endDateTime,usage:usage}' -o json --only-show-errors
+[stdout]
+[
+  {
+    "expiry": "2026-12-26T13:15:00Z",
+    "start": "2026-12-19T13:17:08Z",
+    "usage": "Verify"
+  }
+]
+[exit 0] 1.11 seconds
+
+[2026-12-19T13:19:19+00:00] Isolated sandbox account
+$ codex sandbox -P hpc-azure -- /usr/bin/az account show --query '{subscriptionId:id,tenantId:tenantId,principal:user.name,principalType:user.type}' -o json --only-show-errors
+[stdout]
+{
+  "principal": "<application-id>",
+  "principalType": "servicePrincipal",
+  "subscriptionId": "<subscription-id>",
+  "tenantId": "<tenant-id>"
+}
+[exit 0] 0.59 seconds
+
+[2026-12-19T13:19:20+00:00] Read the lab group from the sandbox
+$ codex sandbox -P hpc-azure -- /usr/bin/az group show --subscription <subscription-id> --name rg-hpc-test --only-show-errors -o json --query '{name:name,location:location,scope:id}'
+[stdout]
+{
+  "location": "westeurope",
+  "name": "rg-hpc-test",
+  "scope": "/subscriptions/<subscription-id>/resourceGroups/rg-hpc-test"
+}
+[exit 0] 1.75 seconds
+
+[2026-12-19T13:19:21+00:00] Post-checks finished.

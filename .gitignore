@@ -24,6 +24,9 @@ crash.*
 .idea/
 __pycache__/
 
+# Generated from .codex/config.toml.template for the local WSL installation.
+/.codex/config.toml
+
 # Local CA material and signed requests
 *.crl
 *.csr

@@ -1,15 +1,20 @@
 #requires -Version 7.4
-# Non-destructive smoke test. Run INSIDE Connect-Agent.ps1.
+# Non-destructive smoke test. Run inside the selected GitHub or local lab session.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Manifest)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $target = Get-Content -Raw -LiteralPath $Manifest | ConvertFrom-Json -AsHashtable
+$local = $target['authentication'] -ceq 'LocalCertificate'
+$probeGroup = if ($local) { $target['boundaryResourceGroup'] } else { $target['controlResourceGroup'] }
+$probeLabel = if ($local) { 'probe group' } else { 'control group' }
+$probePattern = if ($local) { '\A[a-z0-9][a-z0-9-]{0,89}\z' } else { '\Arg-hpcctl-[0-9a-f]{8}\z' }
 if ($target.subscriptionId -ne $env:ARM_SUBSCRIPTION_ID -or $target.tenantId -ne $env:ARM_TENANT_ID -or
     $target.clientId -ne $env:ARM_CLIENT_ID -or $target.profile -cnotin 'Operate','Infra' -or
     $target.labId -cnotmatch '\A[a-z][a-z0-9]{1,14}-[a-f0-9]{8}\z' -or
     $target.resourceGroup -cne "rg-$($target.labId)" -or
-    $target.controlResourceGroup -cnotmatch '\Arg-hpcctl-[0-9a-f]{8}\z') { throw 'Unexpected probe target.' }
+    $probeGroup -cnotmatch $probePattern -or $probeGroup -eq $target.resourceGroup -or
+    ($local -and ($target.profile -cne 'Infra' -or $target['edition']))) { throw 'Unexpected probe target.' }
 
 function Read-BoundaryObject([string]$Id,[string]$Version,[switch]$ExpectForbidden,[switch]$InstanceView) {
     $request = @{
@@ -23,7 +28,7 @@ function Read-BoundaryObject([string]$Id,[string]$Version,[switch]$ExpectForbidd
     $body = $content | ConvertFrom-Json -AsHashtable
     if ($ExpectForbidden) {
         if ($response.StatusCode -ne 403 -or $body.error.code -ne 'AuthorizationFailed') {
-            throw 'Expected an explicit authorization denial on the control group.'
+            throw "Expected an explicit authorization denial on the $probeLabel."
         }
     } elseif ($InstanceView) {
         if ($response.StatusCode -ne 200 -or !$body['statuses']) {
@@ -42,7 +47,7 @@ $raw = $null
 try {
     $base = "/subscriptions/$(([guid]$target.subscriptionId).ToString())/resourceGroups"
     $lab = "$base/$($target.resourceGroup)"
-    $null = Read-BoundaryObject "$base/$($target.controlResourceGroup)" '2022-09-01' -ExpectForbidden
+    $null = Read-BoundaryObject "$base/$probeGroup" '2022-09-01' -ExpectForbidden
     if ($target['edition'] -eq 'VisualStudio50') {
         # Only probe resources created for this lab, never enumerate other groups.
         $control = "$base/$($target.controlResourceGroup)/providers"
@@ -63,6 +68,10 @@ try {
     } else {
         $group = Read-BoundaryObject $lab '2022-09-01'
         if ($group.location -ne $target.location) { throw 'Group location mismatch.' }
+        if ($local -and (
+            $target['localLease'] -cnotmatch '\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z' -or
+            $group['tags']?['hpcLab'] -cne $target.labId -or
+            $group['tags']?['hpcLease'] -cne $target.localLease)) { throw 'Local lab group marker mismatch.' }
         if ($target['edition'] -eq 'VisualStudio50') {
             $deadline = [datetimeoffset]$target.expiresUtc
             if ($deadline -le [datetimeoffset]::UtcNow -or
@@ -72,5 +81,5 @@ try {
             }
         }
     }
-    Write-Host "PASS $($target.profile) lab read and explicit control group denial."
+    Write-Host "PASS $($target.profile) lab read and explicit $probeLabel denial."
 } finally { $bearer.Dispose() }

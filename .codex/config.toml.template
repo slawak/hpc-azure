@@ -1,0 +1,47 @@
+# Source for Initialize-LocalCodexSandbox.ps1. Commit this template.
+default_permissions = "hpc-local"
+approval_policy = "never"
+allow_login_shell = false
+
+[features]
+network_proxy = true
+
+[shell_environment_policy]
+inherit = "core"
+
+[shell_environment_policy.filters]
+"ARM_*" = "exclude"
+"AZURE_*" = "exclude"
+
+[shell_environment_policy.set]
+AZURE_CONFIG_DIR = "__HPC_AZURE_DIRECTORY__"
+AZURE_CORE_COLLECT_TELEMETRY = "no"
+
+[permissions.hpc-local]
+extends = ":workspace"
+
+[permissions.hpc-local.filesystem]
+":root" = "deny"
+":minimal" = "read"
+# Older Bubblewrap needs the launcher alias and the native executable it resolves to.
+# __HPC_CODEX_RUNTIME_RULES__
+"/opt/az" = "read"
+"~/.azure" = "deny"
+"__HPC_AZURE_DIRECTORY__" = "write"
+
+[permissions.hpc-local.network]
+enabled = false
+
+[permissions.hpc-azure]
+description = "Azure Resource Manager and Microsoft Entra with separate Azure CLI state"
+extends = "hpc-local"
+
+[permissions.hpc-azure.network]
+enabled = true
+allow_upstream_proxy = false
+
+[permissions.hpc-azure.network.domains]
+"management.azure.com" = "allow"
+"login.microsoftonline.com" = "allow"
+
+# __HPC_LAB_PROFILE__

@@ -1,7 +1,7 @@
 #requires -Version 7.4
 # Local by default. Optional read-only catalog check as administrator.
 [CmdletBinding()]
-param([guid]$CheckOperationsInSubscription)
+param([guid]$CheckOperationsInSubscription,[switch]$IncludeLocalLab)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -64,7 +64,18 @@ if ($actions.Count -ne 67 -or $operate.Count -ne 6 -or $wanted.Count -ne 71 -or
 $link = 'Microsoft.Sql/servers/databases/replicationLinks/read'
 $inventory = 'Microsoft.Resources/subscriptions/resourceGroups/resources/read'
 if ($link -cnotin $actions -or $link -in $operate -or $inventory -in $wanted) {
-    throw 'Only Infra reads SQL replication metadata. Inventory enumeration belongs to the administrator.'
+    throw 'Only Infra reads SQL replication metadata. The GitHub agent role excludes group inventory.'
+}
+. "$PSScriptRoot/../access/Access.Model.ps1"
+$localPlan = @{profile='Infra'; authentication='LocalCertificate'; labId='hpcwsl-1234abcd'
+    subscriptionId='11111111-2222-3333-4444-555555555555'; lease='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    role='eeeeeeee-dddd-cccc-bbbb-aaaaaaaaaaaa'; grants=@{Group='bbbbbbbb-cccc-dddd-eeee-aaaaaaaaaaaa'}}
+$localPaths = Get-AccessPaths $localPlan
+$localRole = (Get-RoleBody $localPlan $localPaths).properties
+Assert-InfraAction -Actual $localRole.permissions[0].actions -Expected ($wanted + $inventory)
+if ($localRole.assignableScopes.Count -ne 1 -or $localRole.assignableScopes[0] -cne $localPaths.Lab -or
+    $localRole.permissions.Count -ne 1 -or $localRole.permissions[0].dataActions.Count) {
+    throw 'Local teardown must retain the single-group management role.'
 }
 $linkIndex = [array]::IndexOf($actions,$link)
 foreach ($forbidden in @(
@@ -123,7 +134,8 @@ if ($PSBoundParameters.ContainsKey('CheckOperationsInSubscription')) {
         $catalog = ($raw -join [Environment]::NewLine) | ConvertFrom-Json -AsHashtable
         Get-ManagementOperations $catalog
     }
-    $unknown = @($wanted | Where-Object { $_ -notin $known })
+    $catalogActions = if ($IncludeLocalLab) { $wanted + $inventory } else { $wanted }
+    $unknown = @($catalogActions | Where-Object { $_ -notin $known })
     if ($unknown.Count) { throw "Unconfirmed management operations: $($unknown -join ', ')" }
-    Write-Host "PASS catalog lists $($wanted.Count) lab operations. This is not a deployment or authorization check."
+    Write-Host "PASS catalog lists $($catalogActions.Count) lab operations. This is not a deployment or authorization check."
 }
