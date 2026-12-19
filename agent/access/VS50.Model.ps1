@@ -24,8 +24,8 @@ function Assert-VS50Plan($Plan,[switch]$ForRevocation) {
     $estimate = Get-VS50Estimate $Plan
     Assert-VS50Money $Plan.maxRunUsd 1 12 'maxRunUsd'
     Assert-VS50Money $Plan.remainingUsd 0.01 50 'remainingUsd'
-    if ($estimate.runUsd -gt [decimal]$Plan.maxRunUsd -or $estimate.runUsd -gt [decimal]$Plan.remainingUsd -or
-        $estimate.runUsd -ne [decimal]$Plan.estimatedRunUsd -or $estimate.hourlyUsd -ne [decimal]$Plan.estimatedHourlyUsd) {
+    if ($estimate.runUsd -gt (ConvertTo-VS50Decimal $Plan.maxRunUsd) -or $estimate.runUsd -gt (ConvertTo-VS50Decimal $Plan.remainingUsd) -or
+        $estimate.runUsd -ne (ConvertTo-VS50Decimal $Plan.estimatedRunUsd) -or $estimate.hourlyUsd -ne (ConvertTo-VS50Decimal $Plan.estimatedHourlyUsd)) {
         throw 'VS50 estimate changed or exceeds the approved allowance or remaining credit.'
     }
     if (($Plan.vmSizes -join ',') -cne (($Plan.nodeSizes.Values | Sort-Object -Unique) -join ',')) {
