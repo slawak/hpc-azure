@@ -2,6 +2,8 @@
 
 **Aktuell am 19.12.2026.** AzureRM 5.16.0 ist in [GitHub Actions](https://github.com/slawak/hpc-azure/actions/runs/50458236393) auf allen drei Modulvarianten validiert. Der [Migrationsbericht](../agent/docs/HPC8364-AzureRM-5.16.0.md) trennt diese Ergebnisse von der ausstehenden Azure-Abnahme. Die folgenden Werkzeugprotokolle dokumentieren den ursprünglichen Stand vom 18.12.2026. Die Protokolle enthalten keine echten Azure-Ressourcen. Die erwarteten Cloud-Nachweise sind in [Abnahme.md](../docs/Abnahme.md) separat aufgeführt. Die Testskripte erzeugen nur temporäre Testdaten. Die vollständigen Befehle für Terraform und PowerShell stehen in der [README](../README.md).
 
+**Zusatzprüfung über TCP.** Bei gesperrten Unix-Sockets lässt sich die [Loopback-Variante](loopback.md) in einem isolierten Linux-Testsystem zuschalten. Terraform 1.11.4 und OpenTofu 1.13.12 validierten damit alle drei Module mit AzureRM 5.16.0 und Random 3.9.1. Die folgende Tabelle bleibt das Protokoll des ursprünglichen Tests.
+
 ## Umfang und Grenzen
 
 | Werkzeug | Durchgeführt | Einordnung |

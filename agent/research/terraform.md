@@ -94,3 +94,11 @@ Mit `-SchemaPath` führt das Skript die Syntaxprüfung der Test-HCL und den [sta
 [PR 1](https://github.com/slawak/hpc-azure/pull/1) aktualisiert Random in `main` auf **3.9.1**. Die [Änderung für UTF-8-Sonderzeichen](https://github.com/hashicorp/terraform-provider-random/blob/v3.9.1/CHANGELOG.md) betrifft die im [Modul](../../infra/main.tf) verwendete ASCII-Auswahl `_!-+` nicht. Alle 13 publizierten [SHA-256-Werte](https://releases.hashicorp.com/terraform-provider-random/3.9.1/terraform-provider-random_3.9.1_SHA256SUMS) sowie der entpackte Linux-AMD64-Paketinhalt stimmten mit der Lockdatei überein. Terraform 1.11.4 bestätigte die HashiCorp-Signatur bei der Initialisierung mit schreibgeschützter Lockdatei. Lediglich die beiden Laufzeithashes der Providerdateien änderten sich. Die Rollen und Azure Policy bleiben unverändert.
 
 Der lokale Sandbox-Prozess durfte keinen Unix-Socket für den Provider öffnen. Im [GitHub-Test vom 19. Dezember 2026](https://github.com/slawak/hpc-azure/actions/runs/50458236393) liefen die Provider auf dem Ubuntu-Runner. Die Validierung aller drei Module sowie vier, ein und zwei Tests der jeweiligen Varianten mit simulierten Providern bestanden. Eine Azure-Anmeldung fand dabei nicht statt. Vor weiteren Versionswechseln die [Prüfschritte für Dependabot](dependabot.md) durchführen.
+
+### Optional mit lokalen TCP-Verbindungen
+
+Für isolierte Linux-Sandboxes mit blockierten Unix-Sockets aus `agent/` aufrufen. Der [Ablauf und die Sicherheitsgrenzen](../../research/loopback.md) beschreiben den Download, das Offline-Archiv und die optionale OpenTofu-Prüfung. Das zusätzliche Mock-Inventar für VisualStudio50 ersetzt keine Prüfung des gespeicherten Azure-Plans.
+
+```powershell
+./tests/Test-ProviderModule.ps1 -LoopbackProviders
+```

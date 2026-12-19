@@ -1,6 +1,15 @@
 #requires -Version 7.4
 [CmdletBinding()]
-param([string]$LabZip)
+param(
+    [string]$LabZip,
+    [switch]$LoopbackProviders,
+    [string]$LoopbackArchive,
+    [switch]$WithOpenTofu
+)
+if ($LoopbackProviders -or $LoopbackArchive -or $WithOpenTofu) {
+    . "$PSScriptRoot/../../tests/Loopback.ps1"
+    Assert-LoopbackOptions $LoopbackProviders
+}
 $ErrorActionPreference='Stop'
 $files = @(Get-ChildItem "$PSScriptRoot/.." -Recurse -File -Filter '*.ps1' | Where-Object FullName -NotMatch '[\\/]\.(git|lab|terraform)[\\/]')
 foreach ($file in $files) {
@@ -20,3 +29,8 @@ foreach ($suite in $suites) {
     if ($LASTEXITCODE) { throw "Failed $($suite.Name)." }
 }
 Write-Host "PASS $($suites.Count) test processes. Inspect explicit SKIP lines."
+
+if ($LoopbackProviders) {
+    & "$PSScriptRoot/Test-ProviderModule.ps1" -LoopbackProviders `
+        -LoopbackArchive $LoopbackArchive -WithOpenTofu:$WithOpenTofu
+}
