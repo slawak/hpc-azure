@@ -6,7 +6,7 @@
 |---|---|
 | Ursprüngliches Upload-Archiv | `HPC8364-ADCS-Labor.zip`, SHA-256 `476e7f1025f492549e188b48bf85abee354b0888068b0a763569cdc952cb8913` |
 | Vorheriges AD-Labor | `6e97e41a91ba69a3dbea629bb5661278d3eff52c`, Vorfahr von `main` |
-| Unveränderter Zweig ohne AD | `workgroup` bei `1b8a8c3205cba0ae8171a34dc7423b7ab18e6aa9` |
+| Vergleichszweig ohne AD | `workgroup` bei `bb36d8e` mit AzureRM 5.16.0. Der frühere Stand `1b8a8c3` bleibt in seiner Historie. |
 | Ursprüngliche Zugriffs-Erweiterung | `0f2af685a58489f1611275781e0b4334c1c4c044`, ebenfalls Vorfahr von `main` |
 | Erste Zusammenführung | `e29d0a5` übernahm alle 38 Dateien aus dem damaligen Erweiterungscommit unter `agent/`. |
 | Integration | `852359a` ergänzt die Betriebsrechte, korrigiert die Richtlinie und ersetzt die einmalige Zusammenführung durch eine direkt verwendbare Arbeitskopie. `9f6ace4` bindet auch die zwei Ursprungscommits der Erweiterung ein. |
@@ -17,7 +17,7 @@ Die ursprüngliche Archivprüfung kontrollierte SHA-256, Git-Konfiguration, Obje
 
 Die ursprünglichen Commit-IDs in dieser Tabelle gelten für das Git-ZIP. Die GitHub-Schnittstelle erstellt die Commits mit neuen Metadaten über einem Initialisierungscommit. Im [öffentlichen Repository](https://github.com/slawak/hpc-azure) verweisen die Fußzeilen `Original-Commit` auf den lokalen Stand. Die Dateiobjekte und Baum-IDs der korrespondierenden Stände werden abgeglichen. Für Pull Requests frisch von GitHub klonen. Das lokale Archiv enthält kein vorkonfiguriertes Remote. Den ursprünglichen Zweig `workgroup` nur zum Vergleich verwenden.
 
-Das Profil ergänzt die Laufzeitanpassung [Windows-PFX-Import](../../research/certificates.md). Der erste Windows-Server-2025-Test zeigte einen Fehler bei der Übernahme flüchtiger Schlüssel in Windows PowerShell 5.1. Diese Laufzeitdatei und ihre Prüfsumme sind aktualisiert. Auch bei Übergabe des alten Originalarchivs lädt das Werkzeug nach dessen vollständiger SHA-256-Prüfung genau **diese eine** Datei aus der aktuellen, geprüften Arbeitskopie und bestätigt deren Hash. Alle anderen 25 Dateien stammen beim Archivimport aus dem geprüften Original. Änderungen außerhalb der Laufzeit betreffen unter anderem die Testfälle und Dokumentation.
+Das Profil ergänzt die Laufzeitanpassung [Windows-PFX-Import](../../research/certificates.md). Der erste Windows-Server-2025-Test zeigte einen Fehler bei der Übernahme flüchtiger Schlüssel in Windows PowerShell 5.1. Diese Laufzeitdatei und ihre Prüfsumme sind aktualisiert. Auch bei Übergabe des alten Originalarchivs lädt das Werkzeug nach dessen vollständiger SHA-256-Prüfung **fünf geprüfte Dateien** aus der aktuellen Arbeitskopie und bestätigt ihre Hashes. Das sind `src/guest/Certificates.ps1` sowie im Verzeichnis `infra/` die Dateien `versions.tf`, `compute.tf`, `sql.tf` und `.terraform.lock.hcl` für die Providerumstellung. Die anderen 21 Dateien stammen beim Archivimport aus dem geprüften Original. Änderungen außerhalb der Laufzeit betreffen unter anderem die Testfälle und Dokumentation.
 
 ## Lokale Nachprüfung
 
@@ -31,8 +31,10 @@ git merge-base --is-ancestor 6e97e41 main
 if ($LASTEXITCODE) { throw 'Laborhistorie fehlt.' }
 git merge-base --is-ancestor 0f2af68 main
 if ($LASTEXITCODE) { throw 'Historie der Erweiterung fehlt.' }
-git diff --exit-code 6e97e41 HEAD -- Invoke-Lab.ps1 src infra ':(exclude)src/guest/Certificates.ps1' ':(exclude)infra/tests/**'
-if ($LASTEXITCODE) { throw 'Weitere Änderungen an der Laufzeit.' }
+git merge-base --is-ancestor 1b8a8c3 workgroup
+if ($LASTEXITCODE) { throw 'Workgroup-Historie fehlt.' }
+git diff --exit-code 99073f9 HEAD -- Invoke-Lab.ps1 src
+if ($LASTEXITCODE) { throw 'Weitere Änderungen am Controller oder den Gastskripten seit VisualStudio50.' }
 ./agent/tests/Run.ps1
 ```
 

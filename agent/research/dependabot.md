@@ -42,8 +42,29 @@ Der Job **HPC CI** bündelt Terraform und beide PowerShell-Plattformen. Er wird 
 
 Der eingecheckte [Regelsatz](../../.github/rulesets/hpc-ci-main.json) ist eine Vorlage. Nur ein **aktiver serverseitiger Regelsatz** macht die Prüfung beim Merge verbindlich. Vor einer Aktivierung mindestens einen erfolgreichen Lauf des neuen Checks und die bislang geltenden Regeln kontrollieren. Keine doppelte Regel importieren.
 
+### Installation per GitHub CLI
+
+Der [Installer](../access/Set-HpcCiRule.ps1) ist ausschließlich für den Administrator von [slawak/hpc-azure](https://github.com/slawak/hpc-azure) auf github.com vorgesehen. Ein separates Administratorkonto mit interaktiv angemeldeter [GitHub CLI](https://cli.github.com/manual/gh_auth_login) und PowerShell 7.4 oder neuer in einer vertrauenswürdigen Kopie verwenden. Keine Token in Umgebungsvariablen oder Argumenten. Niemals aus CI, aus dem Agentenarbeitsverzeichnis oder aus einem fremden Pull Request ausführen.
+
+```powershell
+# Im Repository-Stamm. Standardmäßig nur lesende GitHub-API-Aufrufe.
+./agent/access/Set-HpcCiRule.ps1
+# Erst nach Prüfung des Ergebnisses und der gewünschten Wirkung auf main.
+./agent/access/Set-HpcCiRule.ps1 -Apply
+```
+
+Der erste Aufruf meldet `Dry run` oder einen bereits installierten Regelsatz. Vor der Erstellung prüft das Skript die Repository- und Inhaber-ID, Adminrechte, die SHA-256-Prüfsumme der Vorlage, einen eindeutigen [erfolgreichen Check](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) der erwarteten GitHub-App für den aktuellen Hauptzweig sowie den zugehörigen erfolgreichen [Workflowlauf](https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run) aus `.github/workflows/validate.yml`. Nur ein Push- oder manuell gestarteter Lauf auf `main` zählt. Unmittelbar vor dem POST liest der Installer den Branch erneut. `-Apply` legt höchstens einen Regelsatz an und liest ihn zurück. Gleichzeitige administrative Änderungen sind dabei auszuschließen.
+
+Bei einem Konflikt mit bereits bestehendem Schutz, abweichenden Regeln oder unklarer Rückmeldung den Zustand in GitHub kontrollieren. Der Installer ändert oder entfernt keine bestehende Regel. Er löscht bei einem Rücklesefehler auch keine neu angelegte Regel. Der [isolierte CLI-Test](../tests/Ruleset.Tests.ps1) nutzt ausschließlich synthetische Antworten.
+
+### Alternative im Web und Abnahme
+
 1. Unter **Settings → Rules → Rulesets** den vorhandenen Schutz für `main` prüfen. Wenn die Regel fehlt, als Administrator die [JSON-Datei importieren](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository#importing-prebuilt-rulesets) und die Zielvorschau kontrollieren. Für die REST-API ist die Datei als [Regelsatz für ein Repository](https://docs.github.com/en/rest/repos/rules#create-a-repository-ruleset) ausgelegt.
 2. Geltungsbereich ist nur `refs/heads/main`. Er verlangt einen PR, einen aktuellen Stand gegenüber `main` und **HPC CI** von der GitHub-Actions-App auf github.com (Integrations-ID 15368). Die Liste der Ausnahmen ist leer. Die Vorlage verlangt für ein persönliches Repository keine zusätzliche Genehmigung durch ein zweites Konto. Direkte Pushes nach `main` sind nach Aktivierung auch für den Eigentümer eingeschränkt. `workgroup` und `artifacts` bleiben unberührt.
 3. Aktivierung und [wirksame Regeln](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch) am Server kontrollieren. In einem Test-PR eine abweichende Action-SHA im inaktiven Beispiel erzeugen. Das Merge-Feld muss den fehlgeschlagenen Check als Sperre ausweisen. Nach Rücknahme der Änderung und vollständigem CI-Lauf erneut prüfen. Eine Änderung des Check-Namens muss mit der Repository-Regel abgestimmt werden.
 
 Die App-Bindung kontrolliert den Ursprung des Ergebnisses. Personen mit Änderungsrechten können in einem PR auch den Workflow und Tests selbst verändern. Deshalb Änderungen an `.github/` und den Freigabeprüfungen besonders kontrollieren. Die eigentliche Azure-Anmeldung bleibt an ein eigenständiges, privates Repository mit geschütztem Environment gebunden.
+
+## Ergebnis des ersten echten Updatevorschlags
+
+Am 19. Dezember 2026 öffnete Dependabot [PR 1](https://github.com/slawak/hpc-azure/pull/1) für `hashicorp/random` 3.9.1. Die [CI für den PR](https://github.com/slawak/hpc-azure/actions/runs/50458318221) erkannte die geänderte `infra/versions.tf` vor dem Installieren des Providers. Der Sammelcheck schlug fehl. In einer temporären Kopie mit beiden Originaldateien aus dem PR meldete die Prüfung nach isolierter Anpassung des ersten Hashes zusätzlich die abweichende Lockdatei. Erst nach Anpassung beider Hashes liefen die Prüfungen für Pins, Quellen, Format und Arbeitskopie erfolgreich. Das war eine Gegenprobe ohne Ausführung des vorgeschlagenen Providers. Die Freigaben auf `main` blieben bei Random 3.7.2.

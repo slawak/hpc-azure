@@ -1,6 +1,6 @@
 # Reproduzierbare lokale Prüfungen
 
-Stand 18.12.2026. Die Protokolle enthalten keine echten Azure-Ressourcen. Die erwarteten Cloud-Nachweise sind in [Abnahme.md](../docs/Abnahme.md) separat aufgeführt. Die Testskripte erzeugen nur temporäre Testdaten. Die vollständigen Befehle für Terraform und PowerShell stehen in der [README](../README.md).
+**Aktuell am 19.12.2026.** AzureRM 5.16.0 ist in [GitHub Actions](https://github.com/slawak/hpc-azure/actions/runs/50458236393) auf allen drei Modulvarianten validiert. Der [Migrationsbericht](../agent/docs/HPC8364-AzureRM-5.16.0.md) trennt diese Ergebnisse von der ausstehenden Azure-Abnahme. Die folgenden Werkzeugprotokolle dokumentieren den ursprünglichen Stand vom 18.12.2026. Die Protokolle enthalten keine echten Azure-Ressourcen. Die erwarteten Cloud-Nachweise sind in [Abnahme.md](../docs/Abnahme.md) separat aufgeführt. Die Testskripte erzeugen nur temporäre Testdaten. Die vollständigen Befehle für Terraform und PowerShell stehen in der [README](../README.md).
 
 ## Umfang und Grenzen
 
@@ -16,16 +16,16 @@ Stand 18.12.2026. Die Protokolle enthalten keine echten Azure-Ressourcen. Die er
 
 ## Statische Ergänzung für Terraform
 
-Die im Repository enthaltene [statische Prüfung](../tests/azurerm_schema.py) wertet keine Ressourcen aus. Sie vergleicht HCL-Feldnamen, verschachtelte Blöcke sowie Pflichtfelder und berechnete Felder mit dem [veröffentlichten Schema](https://github.com/hashicorp/terraform-provider-azurerm/blob/v4.50.0/.release/provider-schema.json). Das Skript kontrolliert dessen Bytes vor dem Parsen per SHA-256. Es erfordert ein lokales Python mit `python-hcl2==8.3.0`. Die [isolierte Prüfung](../tests/terraform_projection.py) benötigt nur Python 3 und Terraform. Beide sind optional.
+Die im Repository enthaltene [statische Prüfung](../tests/azurerm_schema.py) wertet keine Ressourcen aus. Sie vergleicht HCL-Feldnamen, verschachtelte Blöcke sowie Pflichtfelder und berechnete Felder mit dem [veröffentlichten Schema](https://github.com/hashicorp/terraform-provider-azurerm/blob/v5.16.0/.release/provider-schema.json). Das Skript kontrolliert dessen Bytes vor dem Parsen per SHA-256. Es erfordert ein lokales Python mit `python-hcl2==8.3.0`. Die [isolierte Prüfung](../tests/terraform_projection.py) benötigt nur Python 3 und Terraform. Beide sind optional.
 
 ```sh
 curl -fsSL -o /tmp/hpc-lab-azurerm.json \
-  https://raw.githubusercontent.com/hashicorp/terraform-provider-azurerm/v4.50.0/.release/provider-schema.json
+  https://raw.githubusercontent.com/hashicorp/terraform-provider-azurerm/v5.16.0/.release/provider-schema.json
 python3 tests/azurerm_schema.py /tmp/hpc-lab-azurerm.json
 python3 tests/terraform_projection.py
 ```
 
-Erwartet werden bei diesem Git-Stand acht TF-Dateien, 21 AzureRM-Ressourcendeklarationen, eine Datenquelle und 242 geprüfte Felder. `for_each` kann aus einer Deklaration mehrere Ressourcen erzeugen. Die beiden Random-Deklarationen wurden zusätzlich separat gegen die Dokumentation zu [random_id](https://github.com/hashicorp/terraform-provider-random/blob/v3.7.2/docs/resources/id.md) und [random_password](https://github.com/hashicorp/terraform-provider-random/blob/v3.7.2/docs/resources/password.md) abgeglichen. Der isolierte Test prüft die Ausgaben sowie die Ablehnung einer leeren Beispiel-GUID, eines ungültigen Präfixes und einer unzulässigen Imageversion.
+Erwartet werden bei diesem Git-Stand acht TF-Dateien, 21 AzureRM-Ressourcendeklarationen, eine Datenquelle und 245 geprüfte Felder. `for_each` kann aus einer Deklaration mehrere Ressourcen erzeugen. Die beiden Random-Deklarationen wurden zusätzlich separat gegen die Dokumentation zu [random_id](https://github.com/hashicorp/terraform-provider-random/blob/v3.9.1/docs/resources/id.md) und [random_password](https://github.com/hashicorp/terraform-provider-random/blob/v3.9.1/docs/resources/password.md) abgeglichen. Der isolierte Test prüft die Ausgaben sowie die Ablehnung einer leeren Beispiel-GUID, eines ungültigen Präfixes und einer unzulässigen Imageversion.
 
 ## AD-Prüfungen
 

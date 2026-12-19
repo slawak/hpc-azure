@@ -276,14 +276,6 @@ $aliases = @([regex]::Matches($json,'"field":"(Microsoft\.[^"]+)"') |
     ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
 if ($aliases.Count -lt 32) { throw 'Expected additional VS50 provider aliases.' }
 Write-Host "PASS $($checks.Count) VisualStudio50 policy cases, $($aliases.Count) unique provider aliases (local model)"
-if ($requestedSubscription -ne [guid]::Empty -and $null -ne $requestedSubscription) {
-    # Optional live check. No registration and no assignment.
-    foreach ($namespace in 'Microsoft.Compute','Microsoft.Network','Microsoft.Sql') {
-        $advertised = & az provider show --subscription $requestedSubscription --namespace $namespace --expand 'resourceTypes/aliases' --query 'resourceTypes[].aliases[].name' --only-show-errors --output tsv
-        if ($LASTEXITCODE -ne 0 -or !$advertised) { throw "Provider metadata unavailable for $namespace" }
-        foreach ($alias in $aliases) {
-            if ($alias.StartsWith("$namespace/") -and $alias -notin $advertised) { throw "Missing $alias" }
-        }
-    }
-    Write-Host "PASS $($aliases.Count) policy aliases in selected subscription"
+if ($null -ne $requestedSubscription) {
+    Assert-SubscriptionAliases $requestedSubscription $aliases
 }

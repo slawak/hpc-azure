@@ -2,6 +2,8 @@
 
 Stand 19. Dezember 2026 · HPC Pack 2019, Build 6.3.8364.0 · Windows Server 2025 · Azure Public Cloud
 
+**AzureRM 5.16.0.** [Migration und Nachweise](docs/HPC8364-AzureRM-5.16.0.md) · [Azure Policy und API-Versionen](research/v5-policy.md) · [Dependabot und CI](research/dependabot.md). Nur eine neue Agentenfreigabe in einer neuen Laborgruppe verwenden. Einen alten Versuch mit dem freigegebenen alten Controller und dessen Journal beenden. Keine Vermischung der Rollen, Richtlinien, Arbeitskopien oder States.
+
 **Persönlicher Visual-Studio-Test mit 50 USD.** Die [Anleitung für VisualStudio50](VisualStudio50.md) beschreibt die eingeschränkte Variante von `Infra` mit verbindlicher Frist, eigenem Azure-Workflow, engeren Ressourcenregeln und geprüftem Terraform-Erstplan. Bei diesem Profil gilt der [eigene Ablauf zum Entzug](research/vs50-expiry.md). Die beiden allgemeinen Profile weiter unten haben keinen unabhängigen Azure-Timer. [Bericht als Markdown](docs/HPC8364-VisualStudio50.md) · [PDF](docs/HPC8364-VisualStudio50.pdf).
 
 **Empfehlung für die erste Agentensitzung.** Wenn ein Administrator das Labor vorher installieren kann, `Operate` verwenden. Für eigenständige Entwicklung an Terraform, AD-Aufbau, CA-Installation oder SQL-Setup das Profil `Infra` in einer separaten, entbehrlichen Testsubscription wählen. Der einmalige Bootstrap nutzt eine **verwaltete Identität mit eigenem Entra-Dienstprinzipal**. Die Vertrauensstellung verbindet ihn per GitHub-OIDC mit einem geschützten Environment. Das erfordert kein langlebiges Client-Secret.

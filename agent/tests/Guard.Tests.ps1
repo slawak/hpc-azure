@@ -305,22 +305,74 @@ $db.name='Extra'
 Assert-Guard 'eighth user DB' $db $true
 Write-Host "PASS $($checks.Count) Azure Policy fixtures (local alias model only)"
 
-# Optional, explicitly requested read-only check by the operator. Run this
-# before assignment. No provider registration or role assignment is performed.
+# AzureRM 5.16.0 uses distinct API versions in the same namespace. An alias
+# name alone does not establish that the resource type advertises our API.
 # https://learn.microsoft.com/azure/governance/policy/concepts/definition-structure-alias
+# https://github.com/hashicorp/terraform-provider-azurerm/tree/v5.16.0/internal/services
+function Assert-GuardMetadata($Namespace, $Aliases, $Types) {
+    $expectedApi = @{
+        'Microsoft.Compute/disks' = '2023-04-02'
+        'Microsoft.Compute/virtualMachines' = '2024-03-01'
+        'Microsoft.Network/privateDnsZones/virtualNetworkLinks' = '2024-06-01'
+        'Microsoft.Sql/servers' = '2025-01-01'
+        'Microsoft.Sql/servers/databases' = '2025-01-01'
+        # No direct writes by this Terraform module. Still verify the aliases.
+        'Microsoft.Sql/servers/administrators' = $null
+        'Microsoft.Sql/servers/azureADOnlyAuthentications' = $null
+    }
+    foreach ($networkType in 'natGateways','networkInterfaces','privateEndpoints','privateEndpoints/privateDnsZoneGroups',
+            'publicIPAddresses','virtualNetworks','virtualNetworks/subnets') {
+        $expectedApi["Microsoft.Network/$networkType"] = '2025-07-01'
+    }
+    $byType = @{}
+    foreach ($type in $Types) { $byType["$Namespace/$($type.resourceType)"] = $type }
+    foreach ($alias in $Aliases) {
+        if ($alias.Split('/')[0] -ne $Namespace) { continue }
+        $resource = $alias.Substring(0,$alias.LastIndexOf('/'))
+        if (!$expectedApi.ContainsKey($resource)) { throw "Review provider API for $resource." }
+        $item = $byType[$resource]
+        if (!$item -or $alias -notin $item.aliases) { throw "Alias missing: $alias" }
+        $version = $expectedApi[$resource]
+        if ($version -and $version -notin $item.apiVersions) {
+            throw "AzureRM 5.16.0 API $version not advertised for $resource."
+        }
+    }
+}
+
+function Assert-SubscriptionAliases([guid]$Subscription, $Aliases) {
+    if ($Subscription -eq [guid]::Empty -or !$Aliases) { throw 'Require subscription ID and policy aliases.' }
+    # Administrative GETs only. Do not query or register providers as the agent.
+    foreach ($namespace in 'Microsoft.Compute','Microsoft.Network','Microsoft.Sql') {
+        $query = 'resourceTypes[].{resourceType:resourceType,apiVersions:apiVersions,aliases:aliases[].name}'
+        $raw = & az provider show --subscription $Subscription --namespace $namespace --expand 'resourceTypes/aliases' `
+            --query $query --only-show-errors --output json
+        if ($LASTEXITCODE -ne 0 -or !$raw) { throw "Provider metadata unavailable for $namespace" }
+        $types = ($raw -join "`n") | ConvertFrom-Json
+        Assert-GuardMetadata $namespace $Aliases $types
+    }
+    Write-Host "PASS $($Aliases.Count) provider aliases and AzureRM target API availability in selected subscription"
+}
+
+# Offline checks of the metadata gate, including a namespace with two API families.
+$dnsLink = 'privateDnsZones/virtualNetworkLinks'
+$dnsAlias = "Microsoft.Network/$dnsLink/virtualNetwork.id"
+$metadata = @{resourceType=$dnsLink; apiVersions=@('2024-06-01'); aliases=@($dnsAlias)}
+Assert-GuardMetadata 'Microsoft.Network' @($dnsAlias) @($metadata)
+foreach ($change in 'apiVersions','aliases','resourceType') {
+    $badMetadata = $metadata.Clone()
+    $badMetadata[$change] = if ($change -eq 'apiVersions') { '2025-07-01' } else { 'other' }
+    try { Assert-GuardMetadata 'Microsoft.Network' @($dnsAlias) @($badMetadata) }
+    catch {
+        if ($_.Exception.Message -match 'Alias missing:|not advertised for') { continue }
+        throw
+    }
+    throw "Provider catalog accepted mismatched $change."
+}
+Write-Host 'PASS API and alias lookup including three rejected metadata variants (offline)'
+
 if ($PSBoundParameters.ContainsKey('CheckAliasesInSubscription')) {
-    if ($CheckAliasesInSubscription -eq [guid]::Empty) { throw 'Use an explicit subscription ID.' }
     $json = $policy | ConvertTo-Json -Depth 80 -Compress
     $used = @([regex]::Matches($json,'"field":"(Microsoft\.[^"]+)"') |
         ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
-    if (!$used.Count) { throw 'No policy aliases discovered.' }
-    $namespaces = @($used | ForEach-Object { $_.Split('/')[0] } | Sort-Object -Unique)
-    foreach ($namespace in $namespaces) {
-        $names = & az provider show --subscription $CheckAliasesInSubscription --namespace $namespace --expand 'resourceTypes/aliases' --query 'resourceTypes[].aliases[].name' --only-show-errors --output tsv
-        if ($LASTEXITCODE -ne 0 -or !$names) { throw "Alias query failed for $namespace" }
-        foreach ($alias in $used) {
-            if ($alias.StartsWith("$namespace/") -and $alias -notin $names) { throw "Alias missing: $alias" }
-        }
-    }
-    Write-Host "PASS $($used.Count) Azure Policy aliases in selected subscription"
+    Assert-SubscriptionAliases $CheckAliasesInSubscription $used
 }
