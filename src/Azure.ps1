@@ -1,0 +1,199 @@
+# Operator only: PowerShell 7.4+, Azure CLI (public Azure), Terraform.
+# https://learn.microsoft.com/azure/virtual-machines/windows/run-command-managed
+# https://learn.microsoft.com/rest/api/compute/virtual-machine-run-commands/create-or-update?view=rest-compute-2025-04-01
+# Never send clear-text secrets in script arguments, even in protectedParameters.
+function Get-OperatorToken {
+    param([string]$Subscription, [string]$Audience = 'https://management.azure.com/')
+    $token = az account get-access-token --subscription $Subscription --resource $Audience --query accessToken -o tsv --only-show-errors
+    if ($LASTEXITCODE -ne 0 -or !$token) { throw "Cannot obtain $Audience token. Check az login and the subscription." }
+    return $token.Trim()
+}
+
+function Invoke-LabArm {
+    param([string]$Method, [string]$Uri, [string]$Subscription, [object]$Body, [switch]$AllowMissing)
+    $target = [uri]$Uri
+    if ($target.Scheme -ne 'https' -or $target.Authority -ne 'management.azure.com' -or
+        !$target.AbsolutePath.StartsWith("/subscriptions/$Subscription/", [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Unexpected ARM target.'
+    }
+    $request = @{
+        Method = $Method; Uri = $Uri; MaximumRedirection = 0; TimeoutSec = 120
+        ErrorAction = 'Stop'; SkipHttpErrorCheck = $true; Verbose = $false; Debug = $false
+        Headers = @{Authorization = 'Bearer ' + (Get-OperatorToken $Subscription)}
+    }
+    if ($null -ne $Body) {
+        $request.ContentType = 'application/json; charset=utf-8'
+        $request.Body = [Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Compress -Depth 12))
+    }
+    # Repeating updates or a restart without knowing their state is unsafe.
+    for ($i = 0; $i -lt 5; $i++) {
+        try { $response = Invoke-WebRequest @request }
+        catch { throw "ARM $Method transport failure. Inspect resource state before resuming." }
+        $status = [int]$response.StatusCode
+        if ($status -eq 404 -and $AllowMissing) { return $null }
+        if ($status -eq 429 -or ($Method -eq 'GET' -and $status -in 500,502,503,504)) {
+            Start-Sleep -Seconds ([math]::Pow(2,$i+1))
+            continue
+        }
+        if ($status -lt 200 -or $status -ge 300) {
+            $correlation = $response.Headers['x-ms-correlation-request-id']
+            throw "ARM $Method returned HTTP $status. Correlation $correlation. Response body suppressed."
+        }
+        if ($response.Content) {
+            $content = $response.Content
+            if ($content -is [byte[]]) { $content = [Text.Encoding]::UTF8.GetString($content) }
+            try { return $content | ConvertFrom-Json -Depth 50 -ErrorAction Stop }
+            catch { throw 'Malformed ARM response. Body suppressed.' }
+        }
+        return $null
+    }
+    throw "ARM retry limit reached ($Method)."
+}
+
+function Get-LabVmUri {
+    param($Lab, [ValidateSet('HN01','CN01','CN02')][string]$Node)
+    $vm = $Lab.vm_names.$Node
+    if ($vm -notmatch '^[a-zA-Z0-9-]{1,64}$' -or $Lab.resource_group -notmatch '^[a-zA-Z0-9._-]{1,90}$') {
+        throw 'Unexpected VM or resource group name.'
+    }
+    "https://management.azure.com/subscriptions/$($Lab.subscription_id)/resourceGroups/$($Lab.resource_group)/providers/Microsoft.Compute/virtualMachines/$vm"
+}
+
+function Protect-LabPayload {
+    param([string]$PublicDer,[hashtable]$Values)
+    $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($PublicDer))
+    try {
+        if ($cert.HasPrivateKey -or $cert.NotAfter -lt (Get-Date) -or $cert.NotBefore -gt (Get-Date)) {
+            throw 'Invalid transport certificate.'
+        }
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($Values | ConvertTo-Json -Compress -Depth 5))
+        $content = [Security.Cryptography.Pkcs.ContentInfo]::new($bytes)
+        $aes = [Security.Cryptography.Oid]::new('2.16.840.1.101.3.4.1.42')
+        $algorithm = [Security.Cryptography.Pkcs.AlgorithmIdentifier]::new($aes)
+        $message = [Security.Cryptography.Pkcs.EnvelopedCms]::new($content,$algorithm)
+        $message.Encrypt([Security.Cryptography.Pkcs.CmsRecipient]::new($cert))
+        [Convert]::ToBase64String($message.Encode())
+    } finally { $cert.Dispose() }
+}
+
+function New-GuestSource {
+    param([hashtable]$Config)
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($Config | ConvertTo-Json -Depth 6 -Compress)))
+    $modules = switch ($Config.action) {
+        { $_ -in 'Prepare','Verify','Setup' } { 'Database' }
+        { $_ -in 'Stage','Check','Switch','Retire' } { 'Certificates' }
+        { $_ -in 'Configure','Join','Job','Drain','Resume' } { 'Cluster' }
+        'Setup' { 'Setup' }
+    }
+    $parts = @(
+        'param([string]$Envelope = "")'
+        'Set-StrictMode -Version Latest'
+        '$ErrorActionPreference = "Stop"'
+        '$ProgressPreference = "SilentlyContinue"'
+        '$WarningPreference = "SilentlyContinue"'
+        '$config = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + $encoded + '")) | ConvertFrom-Json'
+        foreach ($module in @($modules) + 'Main') {
+            if ($module) { Get-Content -Raw -Encoding utf8 -LiteralPath "$PSScriptRoot/guest/$module.ps1" }
+        }
+        'Start-GuestRequest -Config $config -Envelope $Envelope'
+    )
+    $parts -join [Environment]::NewLine
+}
+
+function Invoke-GuestCommand {
+    param($Context, [string]$Node, [hashtable]$Config, [hashtable]$Values = @{})
+    $lab = $Context.Lab
+    $vmUri = Get-LabVmUri $lab $Node
+    $command = 'hpc-' + $Config.action.ToLowerInvariant() + '-' + [guid]::NewGuid().ToString('N').Substring(0,12)
+    $endpoint = "$vmUri/runCommands/$command" + '?api-version=2025-04-01'
+    $properties = @{
+        source = @{script = New-GuestSource $Config}
+        asyncExecution = $true
+        timeoutInSeconds = 3900
+    }
+    if ($Config.action -ne 'Bootstrap') {
+        $properties.runAsUser = $lab.admin_user
+        $properties.runAsPassword = $Context.Credentials.vm_passwords.$Node
+    }
+    if ($Values.Count) {
+        $public = $Context.Transport[$Node]
+        if (!$public) { throw "No transport certificate for $Node." }
+        $properties.protectedParameters = @(@{name='Envelope'; value=(Protect-LabPayload $public $Values)})
+    }
+    $payload = @{location=$lab.location; properties=$properties}
+    $arm = @{ Subscription=$lab.subscription_id }
+    # A lost PUT response does not imply the VM stopped. Never start overlapping work.
+    $pending = Join-Path $Context.Directory 'pending.json'
+    if (Test-Path -LiteralPath $pending) {
+        throw 'Unresolved previous Run Command. Reconcile pending.json as described in README.md.'
+    }
+    $entry = @{ node=$Node; action=$Config.action; command=$command; endpoint=$endpoint }
+    [IO.File]::WriteAllText($pending,($entry | ConvertTo-Json))
+    $null = Invoke-LabArm @arm -Method PUT -Uri $endpoint -Body $payload
+    $deadline = [DateTime]::UtcNow.AddMinutes(70)
+    $terminal = $false
+    try {
+        do {
+            Start-Sleep -Seconds 8
+            $status = Invoke-LabArm @arm -Method GET -Uri ($endpoint + '&$expand=instanceView') -AllowMissing
+            if (!$status) { continue }
+            $props = $status.properties
+            $instance = $props.PSObject.Properties['instanceView']
+            if ($props.provisioningState -in 'Failed','Canceled') {
+                # A provisioning failure alone cannot attest to the guest process state.
+                throw "Run Command $command provisioning failed. Check VM agent, Secondary Logon and account."
+            }
+            if (!$instance -or !$instance.Value) { continue }
+            $view = $instance.Value
+            if ($view.executionState -in 'Unknown','Running','Pending','Creating') { continue }
+            $terminal = $view.executionState -in 'Succeeded','Failed','Canceled','TimedOut'
+            if (!$terminal) { throw "Unexpected execution state for $command." }
+            $output = [string]$view.PSObject.Properties['output']?.Value
+            if ($view.executionState -ne 'Succeeded' -or $view.exitCode -ne 0) {
+                $reason = [regex]::Match($output,'(?m)^LAB_ERROR:[A-Za-z]+ line=\d+ type=\w+ hresult=-?\d+( setup=-?\d+| sql=HPC\w+\.\w+\.(-?\d+|no-result))?\s*$').Value
+                throw "Run Command $command failed on $Node. $reason See protected guest logs."
+            }
+            $match = [regex]::Match($output,'(?m)^LAB_RESULT:([A-Za-z0-9+/=]+)\s*$')
+            if (!$match.Success) { throw "Missing or truncated guest result for $command." }
+            $result = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($match.Groups[1].Value)) | ConvertFrom-Json
+            if ($result.node -ne $Node -or $result.action -ne $Config.action) { throw 'Guest response mismatch.' }
+            return $result.data
+        } while ([DateTime]::UtcNow -lt $deadline)
+        throw "Timeout for $command. Check its actual state before any retry."
+    } finally {
+        if ($terminal -and $view.executionState -in 'Succeeded','Failed') {
+            Remove-Item -LiteralPath $pending -Force
+            # Never cancel a potentially active installer just because polling failed.
+            try {
+                $null = Invoke-LabArm @arm -Method DELETE -Uri $endpoint -AllowMissing
+                for ($i=0; $i -lt 45; $i++) {
+                    if ($null -eq (Invoke-LabArm @arm -Method GET -Uri $endpoint -AllowMissing)) { break }
+                    Start-Sleep -Seconds 4
+                }
+                if ($i -eq 45) { throw 'Cleanup is pending.' }
+            } catch { Write-Warning "Review remaining Run Command resource $command before teardown." }
+        }
+    }
+}
+
+function Restart-LabVM {
+    param($Context,[string]$Node)
+    $lab = $Context.Lab
+    $vmUri = Get-LabVmUri $lab $Node
+    $subscription = $lab.subscription_id
+    $before = [datetimeoffset]::UtcNow
+    $null = Invoke-LabArm -Method POST -Uri "$vmUri/restart?api-version=2025-04-01" -Subscription $subscription
+    $deadline = $before.AddMinutes(15)
+    do {
+        Start-Sleep -Seconds 20
+        $view = Invoke-LabArm -Method GET -Uri "$vmUri/instanceView?api-version=2025-04-01" -Subscription $subscription
+        if (!$view.PSObject.Properties['vmAgent'] -or !$view.vmAgent) { continue }
+        $ready = @($view.vmAgent.statuses | Where-Object { $_.code -eq 'ProvisioningState/succeeded' })
+        if ($ready.Count -and $view.statuses.code -contains 'PowerState/running' -and
+            ($view.statuses.code -contains 'ProvisioningState/succeeded') -and [datetimeoffset]::UtcNow -gt $before.AddSeconds(55)) {
+            return
+        }
+    } while ([datetimeoffset]::UtcNow -lt $deadline)
+    throw "VM agent did not recover on $Node."
+}
+

@@ -1,0 +1,256 @@
+# Local state holds only public inventory bindings and successful phase IDs.
+# The separate PFX files are encrypted. Protect the entire directory and TF state.
+function Save-LabJournal {
+    param($Context)
+    $tmp = Join-Path $Context.Directory 'state.new'
+    $file = Join-Path $Context.Directory 'state.json'
+    [IO.File]::WriteAllText($tmp,($Context.Journal | ConvertTo-Json -Depth 8))
+    [IO.File]::Move($tmp,$file,$true)
+}
+
+function Set-LabPhase {
+    param($Context,[string]$Phase)
+    $Context.Journal.phase = $Phase
+    $Context.Journal.done = @()
+    Save-LabJournal $Context
+}
+
+function Get-LabGeneration {
+    param($Context,[ValidateSet('v1','v2')]$Generation,[switch]$Create)
+    $file = Join-Path $Context.Directory "$Generation.pfx"
+    $known = $Context.Journal.certs[$Generation]
+    $password = $Context.Credentials.pfx_password
+    if ($known -and !$Create) { return $known }
+    if (!$known -and !$Create) { throw "No recorded $Generation certificate." }
+    if (!(Test-Path -LiteralPath $file)) {
+        if ($known) { throw "Missing $Generation PFX. Restore local state before resuming." }
+        $null = New-LabCertificate -Path $file -Password $password
+    }
+    $thumb = Get-LabCertificateThumbprint -Path $file -Password $password
+    if ($known -and $known -ne $thumb) { throw 'Certificate file and checkpoint do not match.' }
+    if ($Generation -eq 'v2' -and $thumb -eq $Context.Journal.certs.v1) { throw 'Reused generation.' }
+    $Context.Journal.certs[$Generation] = $thumb
+    Save-LabJournal $Context
+    return $thumb
+}
+
+function Write-LabEvent {
+    param($Context,[string]$Node,[string]$Action,$Result)
+    $line = @{ utc=[datetime]::UtcNow.ToString('o'); node=$Node; action=$Action
+        phase=$Context.Journal.phase; result=$Result } | ConvertTo-Json -Depth 9 -Compress
+    Add-Content -Path (Join-Path $Context.Directory 'evidence.jsonl') -Encoding utf8 -Value $line
+}
+
+function Get-PhaseConfig {
+    param($Context,[string]$Node,[string]$Action,[string]$Generation,[string]$Old)
+    $config = @{}
+    foreach ($name in 'lab_id','sql_fqdn','sql_admin','sql_private_ip','head_principal_id','admin_user','private_ips') {
+        $config[$name] = $Context.Lab.$name
+    }
+    $config.head_client_id = $Context.HeadClientId
+    $config.node = $Node
+    $config.action = $Action
+    $config.thumbprint = $Context.Journal.certs[$Generation]
+    $config.previous = if ($Old) { $Context.Journal.certs[$Old] } else { '' }
+    $config.recipient = ''
+    return $config
+}
+
+function Connect-LabGuest {
+    param($Context,[string]$Node,[hashtable]$Config)
+    if (!$Context.Transport[$Node]) {
+        $request = $Config.Clone()
+        $request.action = 'Transport'
+        $public = (Invoke-GuestCommand $Context $Node $request).der
+        $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($public))
+        try {
+            $pinned = $Context.Journal.recipients[$Node]
+            if ($cert.Subject -ne "CN=HpcTransport-$($Context.Lab.lab_id)-$Node" -or
+                ($pinned -and $cert.Thumbprint -ne $pinned)) { throw "Changed transport identity on $Node." }
+            $Context.Transport[$Node] = $public
+            $Context.Journal.recipients[$Node] = $cert.Thumbprint
+            Save-LabJournal $Context
+        } finally { $cert.Dispose() }
+    }
+    $Config.recipient = $Context.Journal.recipients[$Node]
+}
+
+function Invoke-LabStep {
+    param($Context,[string]$Node,[string]$Action,[string]$Generation,[string]$Old='',[switch]$Once)
+    $id = "$Node/$Action/$Generation"
+    if ($Once -and $id -in $Context.Journal.done) { return }
+    Write-Host "[$($Context.Journal.phase)] $id"
+    $config = Get-PhaseConfig $Context $Node $Action $Generation $Old
+    $values = @{}
+    if ($Action -in 'Stage','User','Job','Configure','Prepare') {
+        Connect-LabGuest $Context $Node $config
+        switch ($Action) {
+            'Stage' {
+                $values.pfx_password = $Context.Credentials.pfx_password
+                $file = Join-Path $Context.Directory "$Generation.pfx"
+                if ((Get-LabCertificateThumbprint -Path $file -Password $values.pfx_password) -ne $config.thumbprint) {
+                    throw 'Mismatched lab key.'
+                }
+                $values.pfx = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file))
+            }
+            'Prepare' { $values.sql_token = Get-OperatorToken $Context.Lab.subscription_id 'https://database.windows.net/' }
+            'Configure' { $values.admin_password = $Context.Credentials.vm_passwords.HN01 }
+            default { $values.job_password = $Context.Credentials.job_password }
+        }
+    }
+    $result = Invoke-GuestCommand $Context $Node $config $values
+    if ($Action -eq 'Setup') {
+        if ($result.code -notin 0,3010) { throw 'Setup did not complete.' }
+        if ($result.code -eq 3010) {
+            $Context.Journal.restart[$Node] = $result.boot
+            Save-LabJournal $Context
+        }
+    }
+    if ($Action -eq 'Switch') {
+        if (!$result.boot) { throw 'No boot timestamp before rotation restart.' }
+        $Context.Journal.restart[$Node] = $result.boot
+        Save-LabJournal $Context
+    }
+    if ($Action -in 'Boot','Health' -and $Context.Journal.restart[$Node]) {
+        if (!$result.boot -or $result.boot -eq $Context.Journal.restart[$Node]) { throw "No reboot observed on $Node." }
+        $Context.Journal.restart.Remove($Node)
+        Save-LabJournal $Context
+    }
+    if ($Action -eq 'Job') {
+        if (@($result.jobs).Count -ne 2) { throw 'Two hostname jobs required.' }
+        foreach ($target in 'CN01','CN02') {
+            $match = @($result.jobs | Where-Object { $_.target -eq $target })
+            if ($match.Count -ne 1 -or $match[0].hostname -ne $target -or $match[0].allocated_nodes -ne $target -or
+                $match[0].exit_code -ne 0 -or $match[0].state -ne 'Finished' -or $match[0].job_id -le 0) {
+                throw "No successful job evidence for $target."
+            }
+            Write-Host "  Job $($match[0].job_id) on $target succeeded."
+        }
+        if ($result.jobs[0].job_id -eq $result.jobs[1].job_id) { throw 'Duplicate job ID.' }
+    }
+    Write-LabEvent $Context $Node $Action $result
+    if ($Once) {
+        $Context.Journal.done += $id
+        Save-LabJournal $Context
+    }
+}
+
+function Confirm-LabNode {
+    param($Context,$Node,$Generation)
+    Invoke-LabStep $Context $Node Health $Generation
+    Invoke-LabStep $Context $Node Check $Generation
+}
+
+function Test-LabDeployment {
+    param($Context,$Generation)
+    foreach ($node in 'HN01','CN01','CN02') { Confirm-LabNode $Context $node $Generation }
+    Invoke-LabStep $Context HN01 Verify $Generation
+    Invoke-LabStep $Context HN01 Job $Generation
+}
+
+function Install-LabNodes {
+    param($Context)
+    $null = Get-LabGeneration $Context v1 -Create
+    foreach ($node in 'HN01','CN01','CN02') {
+        Invoke-LabStep $Context $node Bootstrap v1 -Once
+        Invoke-LabStep $Context $node Stage v1 -Once
+        if ($node -eq 'HN01') { Invoke-LabStep $Context HN01 Prepare v1 -Once }
+        Invoke-LabStep $Context $node Setup v1 -Once
+        if ($Context.Journal.restart[$node]) { Restart-LabVM $Context $node }
+        Confirm-LabNode $Context $node v1
+        if ($node -eq 'HN01') {
+            Invoke-LabStep $Context HN01 Verify v1
+            Invoke-LabStep $Context HN01 User v1 -Once
+            Invoke-LabStep $Context HN01 Configure v1 -Once
+        }
+    }
+    Invoke-LabStep $Context HN01 Join v1
+    Invoke-LabStep $Context HN01 Job v1
+    Set-LabPhase $Context 'v1'
+}
+
+function Switch-LabGeneration {
+    param($Context,[string]$Target,[string]$Previous)
+    $null = Get-LabGeneration $Context $Target -Create
+    foreach ($node in 'HN01','CN01','CN02') {
+        Invoke-LabStep $Context $node Stage $Target $Previous -Once
+    }
+    # Drain before changing anything. A partially rotated cluster may be offline.
+    if (!$Context.Journal.drained) {
+        Invoke-LabStep $Context HN01 Drain $Previous
+        $Context.Journal.drained = $true
+        Save-LabJournal $Context
+    }
+    # https://learn.microsoft.com/powershell/high-performance-computing/manage-hpc-pack-certificates?view=hpc19-ps
+    # Change compute bindings first. The admin path is independent of HPC trust.
+    foreach ($node in 'CN01','CN02','HN01') {
+        $id = "$node/reboot/$Target"
+        if ($id -notin $Context.Journal.done) {
+            Invoke-LabStep $Context $node Switch $Target $Previous -Once
+            Restart-LabVM $Context $node
+            Invoke-LabStep $Context $node Boot $Target
+            $Context.Journal.done += $id
+            Save-LabJournal $Context
+        }
+    }
+    foreach ($node in 'HN01','CN01','CN02') { Confirm-LabNode $Context $node $Target }
+    Invoke-LabStep $Context HN01 Verify $Target
+    # A lost Resume reply may have already put one or both nodes online.
+    $Context.Journal.drained = $false
+    Save-LabJournal $Context
+    Invoke-LabStep $Context HN01 Resume $Target
+    Invoke-LabStep $Context HN01 Job $Target
+    Set-LabPhase $Context $Target
+}
+
+function Invoke-LabWorkflow {
+    param($Context,[ValidateSet('All','Install','Test','Rotate','Rollback','Retire')][string]$Action)
+    $state = $Context.Journal
+    if ($Action -eq 'All') {
+        if ($state.phase -eq 'rollback') { throw 'Finish Rollback explicitly before continuing.' }
+        if ($state.phase -eq 'installing') { Install-LabNodes $Context }
+        if ($state.phase -in 'v1','rotating') { Invoke-LabWorkflow $Context Rotate }
+        if ($state.phase -in 'v2','retiring') { Invoke-LabWorkflow $Context Retire }
+        elseif ($state.phase -eq 'done') { Test-LabDeployment $Context v2 }
+        else { throw 'Unexpected journal phase.' }
+        return
+    }
+    switch ($Action) {
+        'Install' {
+            if ($state.phase -eq 'installing') { Install-LabNodes $Context }
+            elseif ($state.phase -in 'v1','v2','done') { Invoke-LabWorkflow $Context Test }
+            else { throw 'Finish the pending operation first.' }
+        }
+        'Test' {
+            if ($state.phase -notin 'v1','v2','done') { throw 'No stable generation to test.' }
+            $gen = if ($state.phase -eq 'v1') { 'v1' } else { 'v2' }
+            Test-LabDeployment $Context $gen
+        }
+        'Rotate' {
+            if ($state.phase -eq 'v1') { Set-LabPhase $Context 'rotating' }
+            if ($state.phase -ne 'rotating') { throw 'Rotate requires a healthy v1 installation.' }
+            Switch-LabGeneration $Context v2 v1
+        }
+        'Rollback' {
+            if ($state.phase -in 'v2','rotating' -and $state.certs['v2']) { Set-LabPhase $Context 'rollback' }
+            if ($state.phase -ne 'rollback') { throw 'Rollback requires a staged v2 and retained v1.' }
+            Switch-LabGeneration $Context v1 v2
+        }
+        'Retire' {
+            if ($state.phase -eq 'v2') {
+                Test-LabDeployment $Context v2
+                Set-LabPhase $Context 'retiring'
+            }
+            if ($state.phase -ne 'retiring') { throw 'Retire requires successful v2 testing.' }
+            foreach ($node in 'CN01','CN02','HN01') { Invoke-LabStep $Context $node Retire v2 v1 -Once }
+            Test-LabDeployment $Context v2
+            $file = Join-Path $Context.Directory 'v1.pfx'
+            if (Test-Path -LiteralPath $file) {
+                $null = Get-LabGeneration $Context v1 -Create
+                Remove-Item -LiteralPath $file -Force
+            }
+            Set-LabPhase $Context 'done'
+        }
+    }
+}
+

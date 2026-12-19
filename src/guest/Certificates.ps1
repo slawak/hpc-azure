@@ -1,0 +1,263 @@
+# Windows PowerShell 5.1. This file only defines functions. The first is also used
+# by the operator on PowerShell 7.4+. Verify the profile before changing any store.
+function Assert-LabCertificateProfile {
+    param([Parameter(Mandatory)] [Security.Cryptography.X509Certificates.X509Certificate2] $Certificate,
+          [switch] $AllowExpired)
+
+    $now = [DateTime]::UtcNow
+    if ($Certificate.Subject -cne 'CN=HN01' -or $Certificate.Issuer -cne 'CN=HN01' -or
+        $Certificate.SignatureAlgorithm.Value -ne '1.2.840.113549.1.1.11' -or
+        $Certificate.PublicKey.Oid.Value -ne '1.2.840.113549.1.1.1' -or
+        $Certificate.NotBefore.ToUniversalTime() -gt $now -or
+        (!$AllowExpired -and $Certificate.NotAfter.ToUniversalTime() -le $now) -or
+        ($Certificate.NotAfter.ToUniversalTime() - $Certificate.NotBefore.ToUniversalTime()).TotalDays -gt 90) {
+        throw 'Unexpected certificate identity, algorithm or validity period.'
+    }
+    $public = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($Certificate)
+    try { if ($public.ExportParameters($false).Modulus.Length -ne 256) { throw 'Expected a 2048-bit RSA key.' } }
+    finally { $public.Dispose() }
+
+    $extensions = $Certificate.Extensions
+    $eku = @($extensions['2.5.29.37'].EnhancedKeyUsages | ForEach-Object { $_.Value })
+    # The DER sequence is exactly the three dNSName entries HN01, CN01, CN02.
+    # Windows PowerShell 5.1 has no X509SubjectAlternativeNameExtension decoder.
+    if ($extensions.Count -ne 4 -or $null -eq $extensions['2.5.29.19'] -or
+        $extensions['2.5.29.19'].CertificateAuthority -or
+        [int]$extensions['2.5.29.15'].KeyUsages -ne 0xA0 -or
+        $eku.Count -ne 2 -or $eku -notcontains '1.3.6.1.5.5.7.3.1' -or
+        $eku -notcontains '1.3.6.1.5.5.7.3.2' -or
+        [Convert]::ToBase64String($extensions['2.5.29.17'].RawData) -cne 'MBKCBEhOMDGCBENOMDGCBENOMDI=') {
+        throw 'Certificate does not match the fixed HPC lab profile.'
+    }
+}
+
+function Add-LabStoreCertificate {
+    param([string] $Name, $Certificate)
+    $store = [Security.Cryptography.X509Certificates.X509Store]::new($Name, 'LocalMachine')
+    try {
+        $store.Open('ReadWrite')
+        $Certificate.FriendlyName = 'HPC8364-lab-' + $Certificate.Thumbprint
+        $store.Add($Certificate)
+    } finally { $store.Dispose() }
+}
+
+# The key is imported into a fresh machine container, never into an existing one.
+# https://learn.microsoft.com/dotnet/api/system.security.cryptography.cspproviderflags
+function Get-LabKeyFile {
+    param($Key)
+    if ($Key -isnot [Security.Cryptography.RSACryptoServiceProvider]) {
+        throw 'Expected a legacy CSP RSA key.'
+    }
+    $info = $Key.CspKeyContainerInfo
+    if (!$info.MachineKeyStore -or $info.Exportable -or [int]$info.KeyNumber -ne 1 -or
+        $info.ProviderType -ne 24 -or $info.KeyContainerName -notlike 'HPC8364-lab-*') {
+        throw 'Expected non-exportable AT_KEYEXCHANGE in the lab machine CSP.'
+    }
+    Join-Path "$env:ProgramData\Microsoft\Crypto\RSA\MachineKeys" $info.UniqueKeyContainerName
+}
+
+function Add-LabMachineKey {
+    param($Source)
+    $parameters = [Security.Cryptography.CspParameters]::new(
+        24, 'Microsoft Enhanced RSA and AES Cryptographic Provider', "HPC8364-lab-$([guid]::NewGuid())"
+    )
+    $parameters.KeyNumber = 1
+    $parameters.Flags = 'UseMachineKeyStore,UseNonExportableKey,NoPrompt'
+    $sourceKey = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Source)
+    $machineKey = [Security.Cryptography.RSACryptoServiceProvider]::new($parameters)
+    $leaf = [Security.Cryptography.X509Certificates.X509Certificate2]::new($Source.RawData)
+    try {
+        $machineKey.PersistKeyInCsp = $false
+        $private = $sourceKey.ExportParameters($true)
+        try { $machineKey.ImportParameters($private) }
+        finally {
+            foreach ($part in 'D','P','Q','DP','DQ','InverseQ') {
+                [Array]::Clear($private.$part, 0, $private.$part.Length)
+            }
+        }
+
+        # Allow SYSTEM and local administrators only. No Service Fabric in this lab.
+        $path = Get-LabKeyFile $machineKey
+        $acl = Get-Acl -LiteralPath $path
+        $acl.SetSecurityDescriptorSddlForm('D:P(A;;FA;;;SY)(A;;FA;;;BA)', 'Access')
+        Set-Acl -LiteralPath $path -AclObject $acl -ErrorAction Stop
+        # The PrivateKey setter is available on .NET Framework (Windows PowerShell 5.1).
+        $leaf.PrivateKey = $machineKey
+        Add-LabStoreCertificate -Name My -Certificate $leaf
+        $machineKey.PersistKeyInCsp = $true
+    } finally {
+        $leaf.Dispose()
+        $machineKey.Dispose()
+        $sourceKey.Dispose()
+    }
+}
+
+function Install-LabCertificate {
+    param([string] $Thumbprint, $Secrets)
+    $pfx = [Convert]::FromBase64String($Secrets.pfx)
+    $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]'EphemeralKeySet,Exportable'
+    $source = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
+        $pfx, [string]$Secrets.pfx_password, $flags
+    )
+    try {
+        Assert-LabCertificateProfile -Certificate $source
+        if (!$source.HasPrivateKey -or $source.Thumbprint -ne $Thumbprint) {
+            throw 'The PFX does not match the expected key and thumbprint.'
+        }
+        if (!(Test-Path -LiteralPath "Cert:\LocalMachine\My\$Thumbprint")) {
+            Add-LabMachineKey -Source $source
+        }
+        if (!(Test-Path -LiteralPath "Cert:\LocalMachine\Root\$Thumbprint")) {
+            $public = [Security.Cryptography.X509Certificates.X509Certificate2]::new($source.RawData)
+            try { Add-LabStoreCertificate -Name Root -Certificate $public }
+            finally { $public.Dispose() }
+        }
+    } finally { $source.Dispose() }
+}
+
+function Assert-LabStoredCertificate {
+    param([string] $Thumbprint)
+    $leaf = Get-Item -LiteralPath "Cert:\LocalMachine\My\$Thumbprint" -ErrorAction Stop
+    $anchor = Get-Item -LiteralPath "Cert:\LocalMachine\Root\$Thumbprint" -ErrorAction Stop
+    try {
+        Assert-LabCertificateProfile -Certificate $leaf
+        if (!$leaf.HasPrivateKey -or $anchor.HasPrivateKey -or
+            $leaf.FriendlyName -ne "HPC8364-lab-$Thumbprint" -or
+            $anchor.FriendlyName -ne "HPC8364-lab-$Thumbprint" -or
+            [Convert]::ToBase64String($leaf.RawData) -cne [Convert]::ToBase64String($anchor.RawData)) {
+            throw 'Certificate store mismatch or foreign certificate.'
+        }
+        $path = Get-LabKeyFile $leaf.PrivateKey
+        $acl = Get-Acl -LiteralPath $path -ErrorAction Stop
+        $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        $sids = @($rules | ForEach-Object { $_.IdentityReference.Value })
+        if (!$acl.AreAccessRulesProtected -or $sids.Count -ne 2 -or
+            $sids -notcontains 'S-1-5-18' -or $sids -notcontains 'S-1-5-32-544') {
+            throw 'Unexpected ACL on the private key.'
+        }
+        foreach ($rule in $rules) {
+            if ($rule.AccessControlType -ne 'Allow' -or
+                $rule.FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl) {
+                throw 'Expected SYSTEM and Administrators full access on the private key.'
+            }
+        }
+    } finally { $leaf.Dispose(); $anchor.Dispose() }
+}
+
+# Read both local registry views and, on HN01 only, the cluster property store.
+# https://github.com/Azure/hpcpack-template/blob/dea762e0b8150a2fcf9788a8226a48e74f9cd366/Scripts/Update-HpcNodeCertificate.ps1#L317-L326
+# https://github.com/Azure/hpcpack/blob/25374c26eadcbc6a206c5db89bee4aa3271a596b/CHANGELOG.md#L15-L33
+function Get-LabCertificateState {
+    $paths = @('HKLM:\SOFTWARE\Microsoft\HPC', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\HPC')
+    $isHead = $env:COMPUTERNAME -eq 'HN01'
+    $role = if ($isHead) { 'HN' } else { 'CN' }
+    $local = Get-ItemProperty -LiteralPath $paths[0] -ErrorAction Stop
+    if ($local.InstalledRole -notcontains $role -or [int]$local.NonDomainRole -ne 1 -or
+        (!$isHead -and $local.ClusterConnectionString -ne 'HN01')) {
+        throw 'Unexpected node role or HPC cluster.'
+    }
+
+    $values = [ordered]@{}
+    foreach ($path in $paths) {
+        if (!(Test-Path -LiteralPath $path)) { continue }
+        $key = Get-Item -LiteralPath $path -ErrorAction Stop
+        if ($key.GetValue('TrustedClusterCertThumbprints')) { throw 'Unexpected local multi-cert configuration.' }
+        $value = $key.GetValue('SSLThumbprint')
+        if ($path -eq $paths[0] -or $value) { $values[$path] = $value }
+    }
+
+    if ($isHead) {
+        if (!(Get-Command Get-HpcClusterRegistry -ErrorAction SilentlyContinue)) {
+            $homePath = [Environment]::GetEnvironmentVariable('CCP_HOME', 'Machine')
+            Import-Module (Join-Path $homePath 'Bin\ccppsh.dll') -Global -ErrorAction Stop
+        }
+        $properties = @(Get-HpcClusterRegistry -Scheduler HN01 -ErrorAction Stop)
+        $active = @($properties | Where-Object { $_.Name -eq 'SSLThumbprint' })
+        if ($active.Count -ne 1) { throw 'No unique cluster SSLThumbprint.' }
+        if ($properties | Where-Object { $_.Name -eq 'TrustedClusterCertThumbprints' -and $_.Value }) {
+            throw 'Unexpected cluster multi-cert configuration.'
+        }
+        $values['cluster'] = $active[0].Value
+    }
+    return $values
+}
+
+function Set-LabCertificateBinding {
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact='Low')]
+    param([string] $Thumbprint, $State)
+    if (!$PSCmdlet.ShouldProcess($env:COMPUTERNAME, 'Switch HPC certificate binding')) {
+        throw 'Certificate switch cancelled.'
+    }
+    # Update the cluster first, while the old client binding can still be used.
+    if ($State.Contains('cluster') -and $State['cluster'] -ne $Thumbprint) {
+        $null = Set-HpcClusterRegistry -Scheduler HN01 -PropertyName SSLThumbprint -PropertyValue $Thumbprint -ErrorAction Stop
+    }
+    foreach ($path in @($State.Keys)) {
+        if ($path -ne 'cluster' -and $State[$path] -ne $Thumbprint) {
+            Set-ItemProperty -LiteralPath $path -Name SSLThumbprint -Value $Thumbprint -ErrorAction Stop
+        }
+    }
+}
+
+function Remove-LabPreviousCertificate {
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact='Low')]
+    param([string] $Previous)
+    if (!$PSCmdlet.ShouldProcess($Previous, 'Retire old lab certificate and key')) {
+        throw 'Certificate retirement cancelled.'
+    }
+    $root = "Cert:\LocalMachine\Root\$Previous"
+    $my = "Cert:\LocalMachine\My\$Previous"
+    # Check every remaining object before deleting either one. A partial cleanup can be repeated.
+    foreach ($path in $root,$my) {
+        if (!(Test-Path -LiteralPath $path)) { continue }
+        $old = Get-Item -LiteralPath $path -ErrorAction Stop
+        try {
+            Assert-LabCertificateProfile -Certificate $old -AllowExpired
+            if ($old.FriendlyName -ne "HPC8364-lab-$Previous" -or $old.Thumbprint -ne $Previous) {
+                throw 'Refusing to delete a certificate not created by this lab.'
+            }
+            if ($path -eq $my) { $null = Get-LabKeyFile $old.PrivateKey }
+            elseif ($old.HasPrivateKey) { throw 'Unexpected private key in Root.' }
+        } finally { $old.Dispose() }
+    }
+    if (Test-Path -LiteralPath $root) { Remove-Item -Path $root -Confirm:$false -ErrorAction Stop }
+    if (Test-Path -LiteralPath $my) { Remove-Item -Path $my -DeleteKey -Confirm:$false -ErrorAction Stop }
+    if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $my)) {
+        throw 'Failed to remove retired lab certificate.'
+    }
+}
+
+function Invoke-LabCertificate {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [ValidateSet('Stage','Switch','Check','Retire')] [string] $Action,
+        [Parameter(Mandatory)] $Config,
+        $Secrets
+    )
+    Set-StrictMode -Version Latest
+    $ErrorActionPreference = 'Stop'
+    $target = [string]$Config.thumbprint
+    $previous = [string]$Config.previous
+    if ($env:COMPUTERNAME -notin 'HN01','CN01','CN02') { throw 'Unexpected lab computer name.' }
+    if ($target -notmatch '\A[0-9a-f]{40}\z' -or
+        (($previous -or $Action -in 'Switch','Retire') -and
+            ($previous -notmatch '\A[0-9a-f]{40}\z' -or $previous -eq $target))) {
+        throw 'Expected valid, distinct certificate thumbprints.'
+    }
+
+    if ($Action -eq 'Stage') { Install-LabCertificate $target $Secrets }
+    Assert-LabStoredCertificate $target
+    if ($Action -ne 'Stage') {
+        $state = Get-LabCertificateState
+        foreach ($current in $state.Values) {
+            if ($current -eq $target) { continue }
+            if ($Action -ne 'Switch' -or $current -ne $previous) {
+                throw 'Unexpected active certificate. Refusing to change bindings or remove keys.'
+            }
+        }
+        if ($Action -eq 'Switch') { Set-LabCertificateBinding $target $state }
+        if ($Action -eq 'Retire') { Remove-LabPreviousCertificate $previous }
+    }
+    # Switch writes the binding only. The caller reboots and then runs Check.
+    [pscustomobject]@{ action = $Action; thumbprint = $target; computer = $env:COMPUTERNAME }
+}
