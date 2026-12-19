@@ -8,12 +8,17 @@ Für jeden Lauf Region, Datum, Git-Commit, Betriebssystem-Imageversion, Terrafor
 |---|---|---|---|
 | 01 | Sicherheitsgrenze | Testsubscription, Budget, separater State, keine Verbindung zu produktiven Netzen, Image und Quoten bestätigt | offen |
 | 02 | Terraform | `fmt`, `init`, `validate` und alle vier echten Mock-Tests erfolgreich, geprüfter Plan ohne Ersatz oder Fremdobjekte | offen |
-| 03 | Ressourcen | 3 private VMs, 1 öffentliche IP für NAT, 7 leere DBs, Private Endpoint genehmigt, SQL public access aus | offen |
-| 04 | Gastkontext | VM-Agent bereit, Bootstrap als SYSTEM, danach erhöhter lokaler Admin x64, Windows 2025 en-US ohne Domäne | offen |
+| 03 | Ressourcen | 4 private VMs, 1 öffentliche IP für NAT, 7 leere DBs, Private Endpoint genehmigt, SQL public access aus | offen |
+| 04 | Gastkontext | VM-Agent bereit, Forest und Beitritt als SYSTEM, HPC unter erhöhtem HPCLAB-Setupkonto x64, Windows 2025 en-US | offen |
+| 04a | Neuer Forest | DC01 als einziger PDC, AD-Daten auf F:, ADWS, DNS, NTDS und Netlogon laufen. SYSVOL und NETLOGON freigegeben | offen |
+| 04b | DNS | Alle Mitglieder fragen nur 10.77.0.4. SRV und vier A-Records korrekt. DC leitet an 168.63.129.16 weiter, privater SQL-Name bleibt privat | offen |
+| 04c | Domänenbeitritt | Genau drei passende Computerobjekte in OU=HPC. Auf jedem Mitglied neuer Windows-Start, `Test-ComputerSecureChannel` wahr und Kerberos-Anmeldung nachweisbar | offen |
+| 04d | Rollen | `hpcjoin` deaktiviert, keine Join-Delegation mehr, MachineAccountQuota 0. `hpcsetup` nur auf Mitgliedern lokaler Admin, keine privilegierten Domänengruppen | offen |
+| 04e | Getrennte Zertifikate | DC01 hält ausschließlich sein Transportzertifikat für diesen Ablauf. Das gemeinsame HPC-Zertifikat enthält die drei kurzen Namen und drei FQDNs der HPC-Server | offen |
 | 05 | Netzwerk | HN01 löst den SQL-Namen ausschließlich privat auf. TLS und Token funktionieren auf HN01. CN01 und CN02 erreichen Port 1433 dort nicht. Effektive NSG-Regeln kontrollieren | offen |
 | 06 | Setup | Gültige Microsoft-Signaturen, 0 oder 3010, bei 3010 anderer Windows-Start, Dienstdateien 6.3.8364.0, kein lokaler SQL-Fallback | offen |
 | 07 | Datenbanken | Alle Tabellenproben und sieben gespeicherten Zuordnungen bestehen. Keine Anmeldedialoge. Aktivität der HPC-Dienste mit erwarteter Managed Identity per SQL-Audit belegen | offen |
-| 08 | Rechte | HN01 ohne Compute-Rolle und für Scheduling offline, `hpcjob` ohne Adminrolle, Job-Cache aus, wirksames Gastkonto separat prüfen | offen |
+| 08 | Rechte | HN01 ohne Compute-Rolle und für Scheduling offline, `HPCLAB\hpcjob` ohne Adminrolle, Job-Cache aus, Ausgabe von `whoami` bestätigt dasselbe Prozesskonto | offen |
 | 09 | v1 | Genau zwei gesunde Computes, aktuelle Bindung und Schlüsselzugriff bestätigt. Zwei unterschiedliche fertige Jobs mit je korrekter Zuordnung, Ausgabe und Exit 0 | offen |
 | 10 | v2 | Offline vor Umschaltung. Unterschiedliche Fingerabdrücke. Drei Bootwechsel und konsistente Cluster-/Gastbindungen. Zwei neue erfolgreiche Jobs | offen |
 | 11 | Rückfallprobe | Vor Bereinigung auf v1 zurückwechseln, Jobs bestätigen, wieder auf v2 wechseln. v2 bleibt beim Rückfall vertrauenswürdig | offen |
@@ -28,11 +33,15 @@ Für jeden Lauf Region, Datum, Git-Commit, Betriebssystem-Imageversion, Terrafor
 | Provider startet nicht | Lokale Ausführbarkeit, vertrauenswürdige Provider-Installation und lokale Prozesskommunikation prüfen. Der [isolierte Test](../tests/terraform_projection.py) ist nur eine Teilprüfung. |
 | ARM 403, 429 oder fehlender Prozessstatus | Subscription, temporär aktivierte Rollen, VM-Agent und ausgehenden HTTPS-Zugriff prüfen. `pending.json` nach [Anleitung](../README.md) abgleichen. Nur Statusfelder abrufen. |
 | `LAB_ERROR` mit Zeilennummer | Zeile bezieht sich auf das zusammengesetzte Skript aus [New-GuestSource](../src/Azure.ps1), nicht auf eine Einzeldatei. Dieselbe Aktion und denselben Git-Stand für die Zuordnung verwenden. |
+| `Promote` oder `Directory` | `C:\ProgramData\Hpc8364Lab\forest.json`, `%windir%\debug\dcpromo.log`, Disk-Metadaten, Startzeit, ADWS, DNS und Freigaben abgleichen. Keine Neuformatierung erzwingen. |
+| `DomainJoin` oder `Member` | `%windir%\debug\NetSetup.log`, Zeit, DNS, LDAP, Join-Kontofenster und Computerobjekte abgleichen. Vorhandene Objekte nicht automatisch übernehmen. |
+| `Seal` oder `DirectoryCheck` | OU-Inhalt, Status des Join-Kontos und objektbezogene Delegation prüfen. Keine erweiterten Rechte erteilen. |
+| `DomainCheck` | RunAs-Anmeldung als `HPCLAB\hpcsetup`, lokales Admin-Token, DNS-Antworten und Secure Channel kontrollieren. |
 | `Bootstrap` oder `Transport` | Gastname, Betriebssystem, lokale Gruppen, VM-Agent, Secondary Logon, erhöhte Rechte, Uhrzeit und Transportzertifikat prüfen. Geänderte Zertifikatspins nicht blind ersetzen. |
 | `Prepare` oder `Setup` | IMDS und Client-ID, Azure-SQL-Administrator, DNS, DTU-Bereitschaft, effektive Rechte und Fremdobjekte prüfen. [SQL-Diagnose](../research/database.md). |
 | Fehlgeschlagenes Setup oder Code `-1` | Auf der VM `C:\ProgramData\Hpc8364Lab\installation.json`, Prozesse und Microsoft-Setup-Logs abgleichen. `-1` markiert einen ungeklärten Versuch. Keine Marker oder Tabellen löschen, um Setup nochmals zu erzwingen. |
 | `Health`, `Check` oder `Verify` | Rollen, Dienste, Startzeit, aktive Firewallprofile, Listener, beide Registry-Ansichten, ACLs, privaten DNS-Eintrag, SQL-Katalog und gespeicherte Zuordnungen kontrollieren. |
-| `Join` oder `Job` | Erwartete private IP, automatische Nicht-Domänenvorlage, lokale Benutzerzuordnung, Dienste und Netzwerk prüfen. [Knotenannahmen](../research/nondomain.md). Keinen Adminjob als Ersatz werten. |
+| `Join` oder `Job` | Erwartete private IP, AD-FQDN, NoImage-Vorlage, Domänenkonto, Dienste und Netzwerk prüfen. [Knotenannahmen](../research/domain-cluster.md). Keinen Adminjob als Ersatz werten. |
 | `rotating` oder `rollback` | Zuerst aktive Zertifikate, Windows-Startzeiten, HPC-Zustände und ausstehende Aktionen prüfen. Unterbrochene Aktion erst dann wiederholen. Keine parallelen Änderungen. |
 | `retiring` | Es können bereits alte Schlüssel fehlen. Nur die abgesicherte Bereinigung fortsetzen. Bei unklarer Bindung stoppen. |
 
@@ -52,7 +61,7 @@ Get-HpcJob -Scheduler HN01 |
     Where-Object Name -like 'lab-hostname-*' | Select-Object Id, Name, State, RunAsUser
 ```
 
-Auf jedem Gast kann man ohne Export von Schlüsseln kontrollieren, welche Laborzertifikate noch vorhanden sind.
+Auf den drei HPC-Mitgliedern kann man ohne Export von Schlüsseln kontrollieren, welche Laborzertifikate noch vorhanden sind.
 
 ```powershell
 Get-ChildItem Cert:\LocalMachine\My,Cert:\LocalMachine\Root |
@@ -65,6 +74,22 @@ Get-NetFirewallProfile -PolicyStore ActiveStore | Select-Object Name, Enabled, D
 ### Zusätzliche Sicherheitsnachweise
 
 - In einer eigenen, isolierten Negativprobe falsche SAN-Namen und fehlende Vertrauenskette mit einem separaten Testclient prüfen. Ablehnung durch den echten HPC-Dienst und Ereignis protokollieren. Kein produktives Vertrauen oder den laufenden Cluster für den Test verändern.
-- Effektiven Windows-Prozessbenutzer und Gruppen des Jobs getrennt nachweisen. Der per Admin eingereichte Hostnamenjob prüft den Scheduler-Kontext. Für einen späteren Fachtest außerdem als normaler Benutzer selbst anmelden und einreichen.
+- Der Job prüft Host und Prozesskonto. Die effektiven Gruppen und Rechte des Windows-Tokens bleiben separat nachzuweisen. Für einen späteren Fachtest außerdem als normaler Benutzer selbst anmelden und einreichen.
 - Tatsächliche SQL-Sitzungen, Datenbankberechtigungen und Schlüsselzugriffe nach einem Neustart kontrollieren. Der Zugriff auf IMDS ist eine Berechtigung der gesamten Head-VM. Audit- und Diagnosedaten erfordern eine separat genehmigte, gesicherte Ablage.
 - Abbruch bei unerwarteten SQL-Objekten, zweiter Head-Identität, unklarer Zertifikatszuordnung, geforderter interaktiver Anmeldung oder einer offenen Netzwerkgrenze. Für das Wegwerflabor nach geklärtem Abschluss aktiver Prozesse den kontrollierten Neuaufbau bevorzugen.
+
+## Lesende AD-Diagnose auf DC01
+
+Mit autorisiertem Lesekontext auf dem DC ausführen. Die Ergebnisse enthalten interne Adressen und Kontennamen. Nach erfolgreicher Domänenphase muss das Beitrittskonto deaktiviert sein.
+
+```powershell
+Import-Module ActiveDirectory
+Get-ADDomain | Select-Object DNSRoot, NetBIOSName, PDCEmulator
+Get-ADComputer -SearchBase 'OU=HPC,DC=hpc,DC=test' -Filter '*' |
+    Select-Object Name, DNSHostName, Enabled
+Get-ADUser -Identity hpcjoin | Select-Object SamAccountName, Enabled
+Get-DnsServerForwarder | Select-Object IPAddress, UseRootHint
+Resolve-DnsName _ldap._tcp.dc._msdcs.hpc.test -Type SRV -Server 10.77.0.4
+```
+
+Zusätzlich Kerberos-Tickets oder Audit-Ereignisse aus der tatsächlichen Sitzung kontrollieren. `whoami` und ein erfolgreicher Secure-Channel-Test belegen für sich allein keinen bestimmten Anmeldeprovider.

@@ -6,8 +6,8 @@ Stand 18.12.2026. Die Protokolle enthalten keine echten Azure-Ressourcen. Die er
 
 | Werkzeug | Durchgeführt | Einordnung |
 |---|---|---|
-| PowerShell 7.6.9 auf Linux | Alle 18 PS1-Dateien geparst, alle acht Suites einschließlich der optionalen Medien- und SQL-Prüfung ausgeführt | Windows PowerShell 5.1 und echte HPC-Cmdlets sind in diesem Lauf nicht verfügbar. |
-| [PSScriptAnalyzer](https://github.com/PowerShell/PSScriptAnalyzer) 1.24.0 | `Invoke-ScriptAnalyzer -Path ./src -Recurse` | Hinweise insbesondere zu Positionsargumenten, ShouldProcess, Klartextverarbeitung, Write-Host und Singularformen. Sensible PFX- und Gastargumente liegen kurzzeitig als Strings vor. Das CLI unterstützt keinen allgemeinen WhatIf-Modus. |
+| PowerShell 7.6.9 auf Linux | Alle 23 PS1-Dateien geparst, alle elf Suites einschließlich der optionalen Medien- und SQL-Prüfung ausgeführt | Windows PowerShell 5.1 und echte HPC-Cmdlets sind in diesem Lauf nicht verfügbar. |
+| [PSScriptAnalyzer](https://github.com/PowerShell/PSScriptAnalyzer) 1.24.0 | `Invoke-ScriptAnalyzer -Path ./src -Recurse` | Hinweise insbesondere zu Positionsargumenten, ShouldProcess, Klartextverarbeitung, Write-Host und Singularformen. Das endgültige Ergebnis unter src umfasst 18 Warnungen, 38 Hinweise und keine Befunde der Kategorie Error. Sensible PFX- und Gastargumente liegen kurzzeitig als Strings vor. Der Gast wandelt die AD-Kennwörter unmittelbar nach der CMS-Entschlüsselung in schreibgeschützte SecureString-Objekte um und gibt sie anschließend frei. Das beseitigt bereits erzeugte JSON-Strings im Arbeitsspeicher nicht. Das CLI unterstützt keinen allgemeinen WhatIf-Modus. |
 | [ScriptDom](https://www.nuget.org/packages/Microsoft.SqlServer.TransactSql.ScriptDom/180.154.0) 180.154.0 | 22 unterschiedliche Batches aus dem generierten SQL im Modus SqlAzure geparst | SQL-Syntax überprüft. Keine Anmeldung an einem Datenbankserver, keine semantische Prüfung der Berechtigungen. |
 | Microsoft-ZIP | Unverändertes [Vollmedium](medium.md) mit 372 Einträgen und sieben ausgewählten Komponenten kontrolliert. Zwei beschädigte oder falsche Testarchive wurden abgewiesen. | Windows-Authenticode steht aus. Die separate Signaturprüfung unter Linux verwendet die in der Medienanalyse beschriebenen Vertrauensanker und Sperrlisten. |
 | Terraform 1.11.4 | `fmt -check -recursive`, `init -backend=false -lockfile=readonly` mit lokalem Provider-Spiegel, statischer Schemaabgleich und vier isolierte Tests erfolgreich | Beim Init meldet der Spiegel „unauthenticated“. Für den eigenen Durchlauf die von Terraform gegen den [Provider-Ursprung](https://developer.hashicorp.com/terraform/language/files/dependency-lock) geprüfte Lockdatei verwenden und unerwartete Änderungen untersuchen. |
@@ -25,7 +25,14 @@ python3 tests/azurerm_schema.py /tmp/hpc-lab-azurerm.json
 python3 tests/terraform_projection.py
 ```
 
-Erwartet werden bei diesem Git-Stand acht TF-Dateien, 19 AzureRM-Ressourcendeklarationen, eine Datenquelle und 203 geprüfte Felder. `for_each` kann aus einer Deklaration mehrere Ressourcen erzeugen. Die beiden Random-Deklarationen wurden zusätzlich separat gegen die Dokumentation zu [random_id](https://github.com/hashicorp/terraform-provider-random/blob/v3.7.2/docs/resources/id.md) und [random_password](https://github.com/hashicorp/terraform-provider-random/blob/v3.7.2/docs/resources/password.md) abgeglichen. Der isolierte Test prüft die Ausgaben sowie die Ablehnung einer leeren Beispiel-GUID, eines ungültigen Präfixes und einer unzulässigen Imageversion.
+Erwartet werden bei diesem Git-Stand acht TF-Dateien, 21 AzureRM-Ressourcendeklarationen, eine Datenquelle und 242 geprüfte Felder. `for_each` kann aus einer Deklaration mehrere Ressourcen erzeugen. Die beiden Random-Deklarationen wurden zusätzlich separat gegen die Dokumentation zu [random_id](https://github.com/hashicorp/terraform-provider-random/blob/v3.7.2/docs/resources/id.md) und [random_password](https://github.com/hashicorp/terraform-provider-random/blob/v3.7.2/docs/resources/password.md) abgeglichen. Der isolierte Test prüft die Ausgaben sowie die Ablehnung einer leeren Beispiel-GUID, eines ungültigen Präfixes und einer unzulässigen Imageversion.
+
+## AD-Prüfungen
+
+- [Forest](../tests/Forest.Tests.ps1) kontrolliert Schutzbedingungen der Datenplatte, simulierte Heraufstufung, Konto- und OU-Prüfungen sowie den Entzug der Join-Delegation.
+- [Member](../tests/Member.Tests.ps1) simuliert frischen Beitritt, falschen DNS-Server, fremde Domäne, Secure Channel und lokale Gruppen. [DomainCheck](../tests/DomainCheck.Tests.ps1) verwirft falsche Identität, mehrdeutige A-Records, eine öffentliche SQL-Adresse und Aktionen am falschen Server.
+- Die Ablaufprüfung unterbricht einen Beitritt vor CN02 und die Überprüfung nach dem Sperren des Join-Kontos. Ein Wiederanlauf muss ohne erneute Heraufstufung und ohne erneute Delegation funktionieren. `whoami` mit dem Setup-Admin als Ergebnis muss die Freigabe zur Zertifikatsbereinigung verhindern.
+- Der vollständige 8364-Download ist derselbe wie im Arbeitsgruppenversuch. Die Hash- und Konfigurationsprüfung wurde wiederholt. Die separate Signaturprüfung und die beiden negativen Archivproben stammen aus dem Medienreview dieses unveränderten Downloads.
 
 ## Ausgewählte Negativtests
 

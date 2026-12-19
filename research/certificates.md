@@ -1,21 +1,35 @@
 # Kommunikationszertifikate für HPC Pack 2019, Build 6.3.8364
 
-## Warum genau dieses Profil?
+## Kommunikationsprofil für die Domäne hpc.test
 
-Das Labor verwendet ein gemeinsames, selbstsigniertes Endzertifikat für `HN01`, `CN01` und `CN02`. Die Verteilung des privaten Schlüssels auf alle drei Rechner ist eine bewusste Einschränkung des Labors. Wer einen Knoten administriert, kann die Identität des gesamten Verbunds verwenden. Bei Verdacht auf Kompromittierung muss das Vertrauen auf allen Knoten erneuert werden. Für öffentliche Webdienste, Azure SQL und den Transport von Geheimnissen sind andere Zertifikate zuständig.
+Das Labor verwendet ein gemeinsames, selbstsigniertes Endzertifikat für `HN01`, `CN01` und `CN02`. Die Verteilung des privaten Schlüssels auf alle drei Rechner ist eine bewusste Einschränkung des Labors. Wer einen Knoten administriert, kann die Identität des gesamten Verbunds verwenden. Bei Verdacht auf Kompromittierung muss das Vertrauen auf allen Knoten erneuert werden. Der Domänencontroller `DC01` erhält weder die PFX-Datei noch einen HPC-Vertrauensanker. Die neue AD-Domäne arbeitet ohne AD CS. Das HPC-Zertifikat deckt weder LDAPS noch die SQL-Serveridentität oder die gesonderte Verschlüsselung der Run-Command-Geheimnisse ab.
 
 | Eigenschaft | Befund und Umsetzung |
 |---|---|
 | Referenz | [Microsoft-Installationsmedium](https://www.microsoft.com/en-us/download/details.aspx?id=108895), Datei `setup/CreateHpcCertificate.ps1`, Zeilen 27–91. Das Skript ist eine Implementierungsreferenz für die Erzeugung. Es enthält keine vollständige Rotation. |
 | Kryptografie | Wie dort RSA 2048, Signatur SHA-256 mit PKCS #1 v1.5, Key Usage `DigitalSignature` und `KeyEncipherment`, EKU für TLS-Server und TLS-Client. Der 40-stellige Windows-Thumbprint identifiziert das Zertifikat. |
 | Abweichung im Text | [Microsoft Learn zur Zertifikatsverwaltung](https://learn.microsoft.com/en-us/powershell/high-performance-computing/manage-hpc-pack-certificates?view=hpc19-ps) nennt im Anforderungstext auch Schlüsselvereinbarung und Zertifikatsignatur. Das mitgelieferte Skript setzt nur die beiden obigen Bits. Laut [RFC 5280, Abschnitt 4.2.1.3](https://www.rfc-editor.org/rfc/rfc5280.html#section-4.2.1.3) setzt `keyCertSign` die CA-Eigenschaft voraus. Das Lab folgt dem Skript und setzt zusätzlich explizit `CA=false`. |
-| Name und Gültigkeit | Laborspezifisch `CN=HN01`, genau drei DNS-SANs in der Reihenfolge `HN01, CN01, CN02`. Beginn fünf Minuten vor Erzeugung, Laufzeit 90 Tage. Das Original verwendet rund fünf Jahre. Vollqualifizierte DNS-Namen, zusätzliche Maschinen und eine eigene PKI erfordern eine Anpassung von Erzeugung und Profilprüfung. |
+| Name und Gültigkeit | Beide Generationen verwenden `CN=HN01` und genau sechs DNS-SANs in der Reihenfolge `HN01`, `CN01`, `CN02`, `hn01.hpc.test`, `cn01.hpc.test`, `cn02.hpc.test`. Beginn fünf Minuten vor Erzeugung, Laufzeit 90 Tage. Das Original verwendet rund fünf Jahre. Für andere DNS-Namen oder weitere Rechner muss die feste Liste in `Get-LabCertificateDnsName` mit der Infrastruktur und den Tests abgestimmt werden. |
 | Privater Schlüssel | Auf dem Gast im Maschinencontainer von `Microsoft Enhanced RSA and AES Cryptographic Provider`, Provider-Typ 24, KeySpec 1 (`AT_KEYEXCHANGE`). Nur SYSTEM und lokale Administratoren erhalten Vollzugriff auf die Schlüsseldatei. Dieses Modell setzt passende Dienstkonten voraus. |
 | Vertrauensstellung | Nur das öffentliche Zertifikat liegt in `LocalMachine\Root`. `LocalMachine\My` verweist auf den nicht exportierbaren Maschinenschlüssel. Die explizite Vertrauensstellung in Root gilt maschinenweit und muss bei der Stilllegung entfernt werden. |
 
 Die [Erzeugung auf dem Bedienrechner](../src/Certificates.ps1) legt ein passwortgeschütztes PFX je Generation an. Über [.NET Pkcs12Builder](https://learn.microsoft.com/dotnet/api/system.security.cryptography.pkcs.pkcs12builder) werden privater Schlüssel und Integrität mit jeweils 100.000 Iterationen geschützt, mit AES-256-CBC und SHA-256. Das öffentliche Zertifikat ist im Container lesbar. Die Datei wird exklusiv neu erstellt, auf Unix mit Modus 0600. Unter Windows muss das übergeordnete Verzeichnis bereits privat sein. PFX, Sicherungen und Terraform-Zustand entsprechend schützen. Das Kennwort liegt zur Verarbeitung als Zeichenkette im Arbeitsspeicher. Keine Transkription, Debug-Ausgaben oder Kennwortargumente in der Shell verwenden.
 
 Der [Gastcode](../src/guest/Certificates.ps1) prüft den erwarteten Thumbprint und das feste Profil vor der ersten Änderung. Er öffnet den Eingangsschlüssel kurzzeitig exportierbar und flüchtig, damit der Import unabhängig vom Anbieter auf dem Bedienrechner im richtigen Windows-[CSP](https://learn.microsoft.com/dotnet/api/system.security.cryptography.cspproviderflags) erfolgt. Auf dem Gast fällt dabei keine PFX-Datei an. Der erste lokal protokollierte Fingerabdruck setzt eine vertrauenswürdige Erzeugung und einen geschützten Arbeitsordner voraus. Eine eigene CA oder Sperrlistenprüfung ist nicht Teil dieses Labors.
+
+## Domäne, Rollen und Zugriff auf den privaten Schlüssel
+
+Vor jeder Zertifikatsaktion verlangt das Skript einen der drei zugelassenen HPC-Computernamen und einen Mitgliedsserver in `hpc.test`. Die Prüfung verwendet [Win32_ComputerSystem](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-computersystem) mit `PartOfDomain` und `DomainRole = 3`. Der Domänenbeitritt muss deshalb bereits vor dem ersten Import abgeschlossen sein. Ein Zertifikat aus dem alten Arbeitsgruppenversuch enthält nur die Kurznamen und wird abgewiesen. Der Abgleich der [DNS-Namen](https://www.rfc-editor.org/rfc/rfc5280.html#section-4.2.1.6) erfolgt gegen die vollständige codierte SAN-Erweiterung. Zusätzliche Einträge sind unzulässig.
+
+Bei den [geprüften 8364-Paketen](medium.md) bilden die Tabellen `Registry` von `HpcServer_x64.msi` und `HpcCompute_x64.msi` die Eigenschaft `NONDOMAINJOIN` auf `NonDomainRole` ab. Der Chainer enthält Varianten mit `#0` und `#1`. Das Präfix steht laut [Windows Installer](https://learn.microsoft.com/en-us/windows/win32/msi/registry-table) für einen DWORD-Wert. Für den Domänenbetrieb erwartet das Labor nach dem Setup in der nativen Ansicht explizit den ganzzahligen Wert 0. Bei fehlendem oder abweichendem Registry-Eintrag stoppen die Zuordnungsprüfungen. In diesem Fall zuerst Installationsrolle und Protokolle prüfen, keinen Wert von Hand ergänzen.
+
+Die MSI-Tabelle `ServiceInstall` enthält für `HpcScheduler`, `HpcManagement` und `HpcNodeManager` im Serverpaket sowie für `HpcNodeManager` im Compute-Paket einen leeren `StartName`. Der [Standard bei leerem StartName](https://learn.microsoft.com/en-us/windows/win32/msi/serviceinstall-table) ist LocalSystem. Daher erhalten nur SYSTEM und die lokalen Administratoren Zugriff auf die Schlüsseldatei. Das Domänenkonto `HPCLAB\hpcsetup` ist über die lokale Administratorgruppe privilegiert. Weder `HPCLAB\hpcjob` noch das temporäre Beitrittskonto erhalten direkte Rechte. Das Labor nutzt kein Service Fabric. Hinweise im Chainer zu Network Service bei Service Fabric begründen hier keine pauschale ACL-Erweiterung. Die tatsächlichen Dienstkonten und die Wirksamkeit der ACL sind nach dem Setup und nach der Rotation auf jeder HPC-VM zu bestätigen.
+
+```powershell
+Get-CimInstance Win32_Service |
+    Where-Object Name -in 'HpcScheduler','HpcManagement','HpcNodeManager' |
+    Select-Object Name, StartName, State
+```
 
 ## Rotation mit geplanter Unterbrechung
 
@@ -31,11 +45,12 @@ Für eine kontrollierte Rückfallprobe die Aktionen einzeln aufrufen. Vor Beginn
 
 ## Was als Nachweis noch fehlt
 
-[Tests unter PowerShell 7](../tests/Certificates.Tests.ps1) erzeugen zwei echte PFX-Dateien, prüfen den Besitz des privaten Schlüssels, die DNS-Namen, abgewiesene Eingaben und das Überschreibverbot. Die Bindungswechsel laufen mit simulierten Windows- und HPC-Schnittstellen. Der Test schreibt keine Windows-Zertifikatspeicher.
+[Tests unter PowerShell 7](../tests/Certificates.Tests.ps1) erzeugen zwei echte PFX-Dateien, prüfen den Besitz des privaten Schlüssels, alle sechs DNS-Namen, abgewiesene Arbeitsgruppen- und Fremd-SANs sowie das Überschreibverbot. Die simulierten Rollenprüfungen umfassen einen fehlenden oder ungültigen Domänenwert, eine fremde Domäne, Arbeitsgruppenmaschinen und den Ausschluss des Domänencontrollers. Die Bindungswechsel laufen mit simulierten Windows- und HPC-Schnittstellen. Der Test schreibt keine Windows-Zertifikatspeicher.
 
 Für die Abnahme auf Windows Server 2025 mit Build 8364 sind folgende Belege erforderlich.
 
-- Auf jedem Knoten kann der tatsächliche Dienst den privaten Schlüssel nach dem Neustart nutzen. Das öffentliche Root-Objekt hat keinen privaten Schlüssel. Vom Setup hinzugefügte ACLs sind vor jeder Freigabe zu bewerten.
+- Auf jedem HPC-Knoten müssen kurze und vollqualifizierte Namen mit der vorgesehenen DNS-Konfiguration auflösbar sein. Ein separater Testclient muss falsche Namen oder eine fehlende Vertrauenskette ablehnen.
+- Auf jedem HPC-Knoten kann der tatsächliche Dienst den privaten Schlüssel nach dem Neustart nutzen. Das öffentliche Root-Objekt hat keinen privaten Schlüssel. Vom Setup hinzugefügte ACLs sind vor jeder Freigabe zu bewerten.
 - Auf HN01 liefert `Get-HpcClusterRegistry` unter dem Ausführungskonto genau einen aktiven `SSLThumbprint`. Die Hosts erreichen einander wieder, obwohl beim Wechsel keine zusätzliche Liste von Fingerabdrücken gesetzt wird. Die exakte Abfolge für 8364 ist experimentell zu bestätigen.
 - Die Jobs laufen vor dem Wechsel, nach dem Wechsel und nach dem Entzug des alten Vertrauens jeweils auf den vorgesehenen Knoten. Beim gezielten Ausfall nach dem ersten Compute müssen Wiederaufnahme und Rückfall separat erprobt werden.
 - Nach `Retire` fehlen v1 in beiden Speichern sowie der dazugehörige CSP-Container. Bei einem abgebrochenen Import zusätzlich auf verwaiste Schlüsselcontainer prüfen. Beim Abbau des gesamten Labors auch lokale Schlüsselkopien und ihren Sicherungszyklus berücksichtigen.

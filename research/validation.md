@@ -1,6 +1,6 @@
 # Prüfung von CA und Zertifikatsnamen in Build 6.3.8364
 
-Der [Gastcode](../src/guest/Main.ps1) setzt nach einem bestätigten Setup-Ergebnis 0 oder 3010 auf allen drei VMs `HKLM\SOFTWARE\Microsoft\HPC\CertificateValidationType` als `REG_DWORD` auf **2**. Er öffnet dafür beide [Windows-Registrierungsansichten](https://learn.microsoft.com/dotnet/api/microsoft.win32.registrykey.openbasekey) getrennt. Die 64-Bit-Installation muss bereits vorhanden sein. Eine fehlende 32-Bit-Ansicht wird beim Einrichten ergänzt. Der Schritt liest beide Werte zurück. `Health` liest ausschließlich und scheitert bei Abweichung, fehlendem Wert oder falschem Typ.
+Der [Gastcode](../src/guest/Main.ps1) setzt nach einem bestätigten Setup-Ergebnis 0 oder 3010 auf allen drei HPC-VMs `HKLM\SOFTWARE\Microsoft\HPC\CertificateValidationType` als `REG_DWORD` auf **2**. Er öffnet dafür beide [Windows-Registrierungsansichten](https://learn.microsoft.com/dotnet/api/microsoft.win32.registrykey.openbasekey) getrennt. Die 64-Bit-Installation muss bereits vorhanden sein. Eine fehlende 32-Bit-Ansicht wird beim Einrichten ergänzt. Der Schritt liest beide Werte zurück. `Health` liest ausschließlich und scheitert bei Abweichung, fehlendem Wert oder falschem Typ.
 
 ## Belege aus dem Vollmedium
 

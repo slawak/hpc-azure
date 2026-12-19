@@ -1,0 +1,33 @@
+# HPC Pack mit einer eigenen AD-Domäne
+
+Der Domänenbeitritt und die Aufnahme in den HPC-Cluster sind zwei verschiedene Vorgänge. Die [Domänenkonfiguration](../src/guest/Forest.ps1) richtet die Konten ein. [Member.ps1](../src/guest/Member.ps1) bindet die drei Windows-Gäste an `hpc.test`. Erst danach installiert der Controller HPC Pack. [Cluster.ps1](../src/guest/Cluster.ps1) führt auf HN01 die HPC-Konfiguration, die Aufnahme von CN01 und CN02 und die Jobprüfung aus. DC01 bleibt außerhalb des HPC-Inventars.
+
+## Identitäten und Rechte
+
+| Konto | Zweck und Prüfung |
+|---|---|
+| `HPCLAB\hpcjoin` | Temporärer Domänenbeitritt. Die HPC-Steuerung erhält dessen Kennwort nicht. |
+| `HPCLAB\hpcsetup` | Erhöhte lokale Rechte auf HN01 und beiden Computes, getrennt vom DC-Administrator. Das HPC-Installationskonto wird als [InstallCredential](https://learn.microsoft.com/en-us/powershell/module/hpcpack2019/set-hpcclusterproperty?view=hpc19-ps) gesetzt. Alle drei Computerobjekte existieren bereits. Weitere Domänenbeitritte durch HPC sind nicht vorgesehen. |
+| `HPCLAB\hpcjob` | Die [HPC-Mitgliedschaft](https://learn.microsoft.com/en-us/powershell/module/hpcpack2019/add-hpcmember?view=hpc19-ps) muss für das qualifizierte Konto genau einmal mit Rolle User vorliegen. Eine lokale Anmeldung gleichen Namens genügt nicht. Die Automatisierung prüft die direkte HPC-Rolle, keine vollständige Auswertung aller effektiven Gruppenrechte. |
+| HN01-Identität in Azure | Getrennter Datenbankzugang. Das Zertifikat und AD-Kennwörter ersetzen die [Identitätsprüfung für Azure SQL](database.md) nicht. HN01 bleibt ohne Compute- und Brokerrolle und für Jobzuweisungen offline. |
+
+Die [HPC-Konfigurationsanleitung, Abschnitte 3.2 und 3.5](https://learn.microsoft.com/en-us/powershell/high-performance-computing/step-3-configure-the-cluster?view=hpc19-ps) behandelt vorhandene Computerobjekte und unterschiedliche Vorlagen. Das [Azure-DSC-Beispiel](https://github.com/Azure/hpcpack-template/blob/dea762e0b8150a2fcf9788a8226a48e74f9cd366/SharedResources/Src/InstallPrimaryHeadNode/xHpcPack/DSCResources/MSFT_xHpcClusterInit/MSFT_xHpcClusterInit.psm1#L291-L328) setzt eine Installationsanmeldung und eine Namensserie. Die festen VM-Namen bleiben hier erhalten. Der Job-Cache wird über `DisableCredentialReuse` deaktiviert und vor jeder Jobphase kontrolliert. Das hinterlegte Installationskonto ist davon getrennt. Zugriffe auf Head, Datenbanken, Sicherungen und Run Commands entsprechend beschränken.
+
+## Aufnahme vorinstallierter Windows-Computes
+
+1. [Get-HpcNode](https://learn.microsoft.com/en-us/powershell/module/hpcpack2019/get-hpcnode?view=hpc19-ps) muss genau den erwarteten Head und beide Computes liefern. Namen, Rollen, Management-IP und die AD-Domäne beziehungsweise der FQDN müssen übereinstimmen. Fehlen Zuordnungsdaten, wartet der Controller begrenzt. Ein abweichender Name oder eine zusätzliche Maschine stoppt den Ablauf.
+2. Ist die erwartete Standardvorlage `Default ComputeNode Template` bereits zugeordnet, bleibt sie unverändert. Ein Rechner ohne Vorlage darf erstmals im Zustand Unknown oder Offline und nur mit Rolle None oder ComputeNode zugeordnet werden. Beide Computer werden vor jeder Änderung geprüft.
+3. [New-HpcNodeTemplate](https://learn.microsoft.com/en-us/powershell/module/hpcpack2019/new-hpcnodetemplate?view=hpc19-ps) erzeugt dafür eine frische ComputeNode-Vorlage über den Parametersatz NoImage. Es werden weder Betriebssystem-Image noch Update- oder Rebuild-Argumente übergeben. Nach erneuter Inventarprüfung erhält [Assign-HpcNodeTemplate](https://learn.microsoft.com/en-us/powershell/module/hpcpack2019/assign-hpcnodetemplate?view=hpc19-ps) ausschließlich weiterhin unzugeordnete Knoten und die gerade erzeugte Vorlage. Bereits zugeordnete Vorlagen dürfen nicht erneut angewendet werden, weil das einen Neuaufbau auslösen kann.
+4. Die [Statusumschaltung](https://learn.microsoft.com/en-us/powershell/module/hpcpack2019/set-hpcnodestate?view=hpc19-ps) erfolgt asynchron. Registrierung und Provisionierung haben nach der Zuweisung bis zu 600 Sekunden Zeit. Vor den Jobs müssen beide Computes online sein und HealthState OK melden. Bei Rotation wartet Drain auf Offline, ohne fremde Aufträge zu beenden.
+
+Die Beispiele im Cmdlet-Handbuch zeigen Unknown für die Erstzuweisung. Die allgemeinen Hinweise nennen Offline. Das zustandsabhängige Verhalten unter Build 8364 ist daher ausdrücklich in Azure zu prüfen. Nach einem Verbindungsverlust zuerst den realen Provisionierungsauftrag und die bereits vorhandenen Bindungen kontrollieren. Die Namensprüfung einer vorhandenen Vorlage ist keine Integritätsprüfung ihrer Aufgaben. Keine fremden Administratoren oder parallelen Änderungen im Labor zulassen.
+
+## Was die beiden Jobs belegen
+
+Die erhöhte Sitzung auf HN01 erzeugt pro Ziel einen [Job](https://learn.microsoft.com/en-us/powershell/module/hpcpack2019/new-hpcjob?view=hpc19-ps) mit einer [Task](https://learn.microsoft.com/en-us/powershell/module/hpcpack2019/add-hpctask?view=hpc19-ps) und übergibt die AD-Anmeldung an [Submit-HpcJob](https://learn.microsoft.com/en-us/powershell/module/hpcpack2019/submit-hpcjob?view=hpc19-ps). Der Testbefehl `cmd.exe /d /c "hostname.exe && whoami.exe"` muss zwei Zeilen liefern. Die erste nennt den angeforderten Compute, die zweite enthält gemäß [whoami](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/whoami) den Prozessbenutzer `HPCLAB\hpcjob`. Die Prüfung ignoriert Groß- und Kleinschreibung. Sie verlangt zusätzlich unterschiedliche positive Job-IDs, passende Scheduler-Identität und Knotenzuordnung, Endzustand Finished für Job und Task sowie Exitcode 0.
+
+Die Prozessausgabe prüft den Benutzernamen auf dem Worker. Sie beweist weder das verwendete Authentifizierungsprotokoll noch alle Rechte des Tokens oder die eigenständige Einreichung aus einer unprivilegierten Sitzung. Diese Punkte benötigen eigene Abnahmetests. Die aktuellen Prüfungen schließen MPI, Dateifreigaben und Delegierung aus.
+
+## Statische Prüfung und Simulation
+
+Das [8364-Medium](medium.md) enthält in `ccppsh.dll` die öffentlichen Eigenschaften `HpcNode.DomainName`, `FullyQualifiedDnsName`, `ManagementIpAddress`, `NodeRole`, `NodeState` und `Template`. `Microsoft.Ccp.ClusterModel.dll` führt unter anderem die Zustände Unknown, Provisioning und Offline. Die Modulhilfe nennt `Default ComputeNode Template`. [Cluster.Tests.ps1](../tests/Cluster.Tests.ps1) simuliert Cmdlets und prüft unter anderem die Zuweisung beider Knoten, eine zwischenzeitlich entstandene Bindung, falsche FQDNs, eine Nicht-Domänenrolle, ein abweichendes Prozesskonto sowie den Wiederanlauf nach teilweisem Resume. Dieser Test führt weder Microsoft-Dienste noch AD oder Azure aus.

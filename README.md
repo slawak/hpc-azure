@@ -1,18 +1,27 @@
-# HPC Pack 2019 auf Azure testen
+# HPC Pack 2019 mit eigener Active-Directory-Domäne
 
-**Build 6.3.8364.0 · Windows Server 2025 · 1 Head · 2 Computes · Azure SQL Database**
+**Windows Server 2025 · 6.3.8364.0 · DC01 · HN01 · CN01 und CN02 · Azure SQL Database**
 
-Dieses kurzlebige Labor untersucht, ob ein unbeaufsichtigtes Setup, ein Schlüsselwechsel mit geplantem Ausfall und zwei gezielte HPC-Jobs zusammen funktionieren. Terraform erzeugt die Infrastruktur. PowerShell steuert die Gäste über [Azure Managed Run Command](https://learn.microsoft.com/azure/virtual-machines/windows/run-command-managed). Die öffentliche [Vorlage ohne Domäne](https://github.com/Azure/hpcpack-template/blob/dea762e0b8150a2fcf9788a8226a48e74f9cd366/Bicep/new-1hn-wincn-no-ad.bicep) dient als Orientierung.
+Der Git-Zweig `main` baut eine neue, isolierte AD-DS-Gesamtstruktur `hpc.test` mit NetBIOS-Namen `HPCLAB` auf. DC01 stellt Active Directory und DNS bereit. Die drei HPC-Maschinen treten der Domäne bei. Danach installiert der Controller HPC Pack, rotiert das gemeinsame Kommunikationszertifikat und prüft auf beiden Computes Hostname und Ausführungsidentität.
 
-**Prüfstand 18.12.2026.** Lokale Tests und statische Prüfung des [Originalmediums](https://www.microsoft.com/en-us/download/details.aspx?id=108895) sind erfolgt. Ein vollständiger Azure-Lauf steht aus. Vor der Bereitstellung müssen `validate` und der vollständige Terraform-Test auf einem Host mit funktionierenden Provider-Prozessen bestehen. [Laborbericht als Markdown](docs/HPC8364-Azure-Laborbericht.md) · [PDF](docs/HPC8364-Azure-Laborbericht.pdf) · [Offene Prüfungen](docs/Abnahme.md).
+**Stand 18.12.2026.** Lokale Tests mit simulierten Windows- und Azure-Schnittstellen. Kein Deployment. [Bericht als Markdown](docs/HPC8364-AD-Laborbericht.md) · [PDF](docs/HPC8364-AD-Laborbericht.pdf) · [Abnahmeprotokoll](docs/Abnahme.md) · [Microsoft-Beispiel mit neuer Domäne](https://github.com/Azure/hpcpack-template/blob/dea762e0b8150a2fcf9788a8226a48e74f9cd366/Bicep/new-1hn-wincn-ad.bicep).
+
+**Mit neuem Verzeichnis und leerem Terraform-State beginnen.** Der Zweig `workgroup` enthält das unveränderte Labor ohne AD. Für einen Vergleich im Stamm `git worktree add ../hpc-workgroup workgroup` aufrufen. Vor einer Bereitstellung dort Umgebungsvariablen und Backend trennen. Beide Varianten haben überlappende Adressräume. Niemals einen bestehenden State oder ein Journal zwischen den Varianten übernehmen. Kein Peering, keine Vertrauensstellung und keine Synchronisierung mit einer vorhandenen Domäne.
+
+| Host | Private IP | Zweck |
+|---|---|---|
+| DC01 | 10.77.0.4 | AD DS und DNS. 32 GiB Datenplatte an LUN 0, Cache None, im Gast F:. Kein HPC Pack. |
+| HN01 | 10.77.0.10 | HPC-Verwaltung und Scheduler. Einzige VM mit Managed Identity und erlaubtem Azure-SQL-Zugriff. |
+| CN01, CN02 | 10.77.0.11 und .12 | Vorinstallierte Domänenmitglieder mit gezielten Testjobs. |
+| SQL-Endpunkt | 10.77.1.10 | Sieben Azure-SQL-Datenbanken über Private Link. Anmeldung weiterhin über Entra ID. |
 
 ## 1. Vor dem Start
 
 - Nur in einer isolierten Testsubscription der öffentlichen Azure-Cloud mit neuem State und leeren Katalogen einsetzen. Keine produktiven Daten, keine Peering-Verbindung. Microsoft plant das [Supportende am 27.08.2027](https://learn.microsoft.com/en-us/powershell/high-performance-computing/hpc-pack-2019-retirement-migration-guide?view=hpc19-ps).
 - Auf dem Bedienrechner Git, [Terraform](https://developer.hashicorp.com/terraform/install) ab 1.11.4 und unter 2.0, [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) und [PowerShell](https://learn.microsoft.com/powershell/scripting/install/installing-powershell) ab 7.4 installieren. Auf den VMs wird Windows PowerShell 5.1 x64 verwendet. Kein lokales HPC-Modul erforderlich.
-- In ein privates Verzeichnis auf verschlüsseltem Datenträger entpacken. Mit `git fsck --full` und `git status --short` die enthaltene Git-Kopie prüfen. Der Standard ist lokaler State. **Terraform-State, Sicherungen und Plan-Dateien enthalten Kennwörter.** Vollständige JSON-Ausgaben, PFX und Diagnoselogs weder teilen noch einchecken. Keine Transkription oder Debug-Protokollierung. Unter Windows muss bereits der übergeordnete Ordner per ACL geschützt sein. Für mehrere Bediener ein gesichertes [Backend mit Sperren](https://developer.hashicorp.com/terraform/language/backend/azurerm) planen. Ein einzelner Controller verwaltet dieses Labor.
-- [Infrastruktur und Rechte](infra/README.md) prüfen. Vorgesehen sind drei `Standard_D4s_v5` in `westeurope`, zwölf vCPUs der Familie, en-US Gen2, Secure Boot, vTPM. Die VMs haben ausschließlich private IPs. Ausgehende Downloads benötigen NAT. HN01 erhält eine systemseitig zugewiesene Identität.
-- **Kosten vorab prüfen.** Ein logischer [Azure-SQL-Server](infra/sql.tf) mit sieben separat abgerechneten Datenbanken, drei Windows-VMs, Datenträger, NAT mit öffentlicher IP, Private Endpoint und DNS fallen an. Azure SQL Managed Instance, AD DS und eine eigene PKI sind außerhalb dieses Versuchs. Budget und Abbauzeitpunkt festlegen. Das Labor hat keine automatische Ablaufzeit.
+- In ein privates Verzeichnis auf verschlüsseltem Datenträger entpacken. Mit `git fsck --full` und `git status --short` die enthaltene Git-Kopie prüfen. Der Standard ist lokaler State. **Terraform-State, Sicherungen und Plan-Dateien enthalten neun Kennwörter, darunter DC-Admin und DSRM.** Vollständige JSON-Ausgaben, PFX und Diagnoselogs weder teilen noch einchecken. Keine Transkription oder Debug-Protokollierung. Unter Windows muss bereits der übergeordnete Ordner per ACL geschützt sein. Für mehrere Bediener ein gesichertes [Backend mit Sperren](https://developer.hashicorp.com/terraform/language/backend/azurerm) planen. Ein einzelner Controller verwaltet dieses Labor.
+- [Infrastruktur und Rechte](infra/README.md) prüfen. Vorgesehen sind vier `Standard_D4s_v5` in `westeurope`, 16 vCPUs der Familie, en-US Gen2, Secure Boot, vTPM. Die VMs haben ausschließlich private IPs. Ausgehende Downloads benötigen NAT. HN01 erhält eine systemseitig zugewiesene Identität.
+- **Kosten vorab prüfen.** Ein logischer [Azure-SQL-Server](infra/sql.tf) mit sieben separat abgerechneten Datenbanken, vier Windows-VMs, Datenträger, NAT mit öffentlicher IP, Private Endpoint und DNS fallen an. Azure SQL Managed Instance und eine eigene Zertifizierungsstelle sind außerhalb dieses Versuchs. Budget und Abbauzeitpunkt festlegen. Das Labor hat keine automatische Ablaufzeit.
 
 ## 2. Lokal prüfen
 
@@ -55,12 +64,37 @@ Plan auf richtige Subscription, Region, fehlende Löschungen, SQL-Administrator 
 terraform -chdir=infra apply lab.tfplan
 Remove-Item -LiteralPath ./infra/lab.tfplan
 $lab = terraform -chdir=infra output -json lab | ConvertFrom-Json
-$lab | Format-List lab_id, resource_group, vm_names, sql_fqdn, sql_private_ip
+$lab | Format-List lab_id, resource_group, domain_fqdn, vm_names, sql_fqdn, sql_private_ip
 ```
 
-## 4. HPC installieren, rotieren und testen
+## 4. Eigene Domäne separat prüfen
 
-Erst die Microsoft-Lizenzbedingungen zum [Vollmedium](https://www.microsoft.com/en-us/download/details.aspx?id=108895) prüfen. `-AcceptHpcLicense` bestätigt die Entscheidung des Bedieners gegenüber diesem Controller. Das Skript erzeugt v1 bereits **vor** dem ersten Setup, weil das Setup den Fingerabdruck braucht. Jede VM lädt das geprüfte ZIP selbst. Für die erste Abnahme die Schritte einzeln ausführen und nach jedem Schritt die Ergebnisse kontrollieren.
+```powershell
+$id = $lab.lab_id
+./Invoke-Lab.ps1 -LabId $id -Action Domain
+```
+
+Der Controller prüft die vier VM-IDs gegen ARM. Auf DC01 initialisiert er **ausschließlich die überprüfte leere Labor-Datenplatte**, legt einen Forest mit DNS an und veranlasst den Neustart. DC01 leitet unbekannte Namen an 168.63.129.16 weiter. Erst danach starten die Beitritte von HN01, CN01 und CN02 in `OU=HPC,DC=hpc,DC=test`. Der Controller erwartet einen neuen Windows-Start pro beigetretenem Server.
+
+| Identität | Berechtigungen |
+|---|---|
+| `HPCLAB\hpcjoin` | Zeitlich begrenztes Erstellen von Computerobjekten in der Labor-OU. Nach erfolgreicher Prüfung wird das Konto deaktiviert und die Delegation entfernt. |
+| `HPCLAB\hpcsetup` | Lokaler Administrator auf den drei HPC-Servern. Übernimmt HPC-Setup und Administration. Keine Mitgliedschaft in Domain Admins. |
+| `HPCLAB\hpcjob` | Reguläres Domänenkonto für die beiden Jobs. Als HPC User eingetragen. |
+
+**Erwarteter Zustand** ist `domain`. Erst nach `Seal` und erfolgreicher Kontrolle von DC, DNS, gesichertem Domänenkanal, SQL-Namensauflösung und erhöhtem Setup-Konto auf allen Mitgliedern fortsetzen. `Domain` installiert kein HPC Pack. Eine Wiederholung prüft bei abgeschlossener Domäneneinrichtung den Istzustand. Beim ersten Durchlauf übernimmt auch `Install` oder `All` automatisch die Domäneneinrichtung. Alle Aktionen benötigen denselben privaten Controller-Ordner.
+
+```powershell
+Get-Content ".lab/$id/evidence.jsonl" | ForEach-Object { $_ | ConvertFrom-Json } |
+    Where-Object action -in 'DirectoryCheck','DomainCheck' |
+    Select-Object node, action, @{n='ready';e={$_.result.ready}}
+```
+
+Bei der ersten Einrichtung das auf 24 Stunden begrenzte Beitrittsfenster beachten. Bei einer fehlgeschlagenen Heraufstufung die geschützte `forest.json` auf DC01 sowie den Zustand der Datenplatte prüfen. Keine alte Domäne übernehmen, kein Konto automatisch reaktivieren und keine vorhandenen Computerobjekte wiederverwenden. [Forest und DNS](research/forest.md) · [Domänenbeitritt](research/domain-join.md) · [HPC-Rollen und Jobs](research/domain-cluster.md).
+
+## 5. HPC installieren, rotieren und testen
+
+Erst die Microsoft-Lizenzbedingungen zum [Vollmedium](https://www.microsoft.com/en-us/download/details.aspx?id=108895) prüfen. `-AcceptHpcLicense` bestätigt die Entscheidung des Bedieners gegenüber diesem Controller. Das Skript erzeugt v1 bereits **vor** dem ersten Setup, weil das Setup den Fingerabdruck braucht. Jede der drei HPC-VMs lädt das geprüfte ZIP selbst. Für die erste Abnahme die Schritte einzeln ausführen und nach jedem Schritt die Ergebnisse kontrollieren.
 
 ```powershell
 $id = $lab.lab_id
@@ -69,7 +103,7 @@ $id = $lab.lab_id
 ./Invoke-Lab.ps1 -LabId $id -Action Test
 ```
 
-`Install` testet bereits beide Compute Nodes mit v1. `Rotate` erzeugt v2, verteilt und prüft das Zertifikat, nimmt die Computes für Jobs offline, schaltet CN01, CN02 und HN01 nacheinander um und startet sie neu. Danach folgen erneut SQL-, Dienst-, Zertifikats- und Jobtests. `Test` reicht je einen weiteren `hostname.exe`-Job pro Compute ein. Ein Test erzeugt also Jobhistorie.
+`Install` testet bereits beide Compute Nodes mit v1. `Rotate` erzeugt v2, verteilt und prüft das Zertifikat, nimmt die Computes für Jobs offline, schaltet CN01, CN02 und HN01 nacheinander um und startet sie neu. Danach folgen erneut SQL-, Dienst-, Zertifikats- und Jobtests. `Test` startet auf jedem Compute einen Job, der `hostname.exe` und `whoami.exe` nacheinander ausführt. Ein Test erzeugt also Jobhistorie.
 
 **Optionaler Rückfallversuch** bei weiterhin vertrauenswürdiger v1 und v2. Bei Erfolg bleibt v2 für den erneuten Wechsel vorhanden. Bei Kompromittierung das isolierte Labor abbauen.
 
@@ -84,7 +118,7 @@ $id = $lab.lab_id
 ./Invoke-Lab.ps1 -LabId $id -Action Retire
 Get-Content ".lab/$id/evidence.jsonl" | ForEach-Object { $_ | ConvertFrom-Json } |
     Where-Object action -eq Job | ForEach-Object { $_.result.jobs } |
-    Format-Table job_id, target, hostname, allocated_nodes, state, exit_code
+    Format-Table job_id, target, hostname, identity, allocated_nodes, state, exit_code
 ```
 
 Für einen späteren Vollversuch einschließlich endgültigem Entfernen der alten Generation kann statt der Einzelaktionen unmittelbar nach Terraform dieser Aufruf verwendet werden.
@@ -93,17 +127,17 @@ Für einen späteren Vollversuch einschließlich endgültigem Entfernen der alte
 ./Invoke-Lab.ps1 -LabId $lab.lab_id -Action All -AcceptHpcLicense
 ```
 
-Bei Status `done` prüft `All` nur noch die aktive Generation mit neuen Jobs. Das Labor modelliert **genau einen Wechsel v1 → v2** mit optionalen Rückfallproben. Neue VMs oder eine weitere Generation erfordern einen frischen Versuch. Ablauf, Zertifikatsnamen und Adressen sind bewusst auf drei feste VMs ausgelegt.
+Bei Status `done` prüft `All` nur noch die aktive Generation mit neuen Jobs. Das Labor modelliert **genau einen Wechsel v1 → v2** mit optionalen Rückfallproben. Neue VMs oder eine weitere Generation erfordern einen frischen Versuch. Ablauf, Zertifikatsnamen und Adressen sind bewusst auf vier feste VMs ausgelegt.
 
-## 5. Fehler und Wiederaufnahme
+## 6. Fehler und Wiederaufnahme
 
-[Diagnose und Abnahmeliste](docs/Abnahme.md) zuerst lesen. Unter `.lab/<lab_id>/` liegen die verschlüsselten PFX-Dateien, `state.json` mit Prüfpunkten, `evidence.jsonl` für erfolgreiche Schritte und die lokale Sperrdatei. Dasselbe Arbeitsverzeichnis benutzen. Keine parallelen Änderungen. `Install`, `Rotate`, `Rollback` und `Retire` jeweils mit derselben Aktion fortsetzen. Nach einem Rollback-Abbruch ausdrücklich `Rollback` wiederholen. Die Installation stoppt bei einem ungeklärten Gastbeleg, falscher Identität oder bereits befülltem Katalog.
+[Diagnose und Abnahmeliste](docs/Abnahme.md) zuerst lesen. Unter `.lab/<lab_id>/` liegen die verschlüsselten PFX-Dateien, `state.json` mit Prüfpunkten, `evidence.jsonl` für erfolgreiche Schritte und die lokale Sperrdatei. Dasselbe Arbeitsverzeichnis benutzen. Keine parallelen Änderungen. `Domain`, `Install`, `Rotate`, `Rollback` und `Retire` jeweils mit derselben Aktion fortsetzen. Nach einem Rollback-Abbruch ausdrücklich `Rollback` wiederholen. Die Installation stoppt bei einem ungeklärten Gastbeleg, falscher Identität oder bereits befülltem Katalog.
 
 **Wenn `pending.json` existiert**, hat der Controller keinen sicheren Endzustand bestätigt. In einer frischen Shell zuerst die richtige Subscription wählen und `$lab` und `$id` erneut aus der sicheren Ausgabe `lab` lesen. Diese Abfrage konstruiert die Azure-Adresse aus dem Terraform-Inventar und zeigt nur Statusfelder.
 
 ```powershell
 $pending = Get-Content ".lab/$id/pending.json" -Raw | ConvertFrom-Json
-if ($pending.node -notin 'HN01','CN01','CN02' -or
+if ($pending.node -notin 'DC01','HN01','CN01','CN02' -or
     $pending.command -notmatch '^hpc-[a-z]+-[a-f0-9]{12}$') { throw 'Eintrag prüfen' }
 az vm run-command show --subscription $lab.subscription_id -g $lab.resource_group `
     --vm-name $lab.vm_names.($pending.node) --run-command-name $pending.command --instance-view `
@@ -112,9 +146,9 @@ az vm run-command show --subscription $lab.subscription_id -g $lab.resource_grou
 
 Erst nach Prüfung von ARM, Gastprozessen, Beleg und Bindungen einen eindeutig abgeschlossenen Befehl über Azure entfernen und `pending.json` in eine private Nachweisdatei umbenennen. Bei unklarer Lage, Timeout oder fehlendem Beleg keine parallele Wiederholung starten. Ein 404 allein belegt keinen abgebrochenen Gastprozess. Keine Sicherheitsprüfung abschalten. Im Zweifel das Wegwerflabor nach geklärtem Prozessende kontrolliert abbauen.
 
-## 6. Ressourcen abbauen
+## 7. Ressourcen abbauen
 
-Nur den passenden State dieses Labors benutzen. Prüfnachweise vorher geschützt sichern. Den vollständigen Löschplan auf genau diese Laborressourcen prüfen. `terraform destroy` zeigt den Plan erneut an und verlangt eine Bestätigung.
+**Der Abbau löscht auch den einzigen DC, die AD-Datenplatte und die private Gesamtstruktur.** Nur den passenden State dieses Labors benutzen. Prüfnachweise vorher geschützt sichern. Den vollständigen Löschplan auf genau diese Laborressourcen prüfen. `terraform destroy` zeigt den Plan erneut an und verlangt eine Bestätigung.
 
 ```powershell
 terraform -chdir=infra plan -destroy
@@ -134,5 +168,5 @@ Erwartet werden keine verbleibenden Ressourcen im State und `false` für die Gru
 | [Azure](src/Azure.ps1) · [Gast](src/guest/Main.ps1) | ARM, CMS, Status, Neustarts und Systemprüfungen |
 | [Medium](research/medium.md) · [SQL](research/database.md) | Hashes, Signaturen, Installationsargumente und Datenbankrollen |
 | [Zertifikate](research/certificates.md) · [Validierung](research/validation.md) | Profil, Wechsel und Registry-Befunde |
-| [Ohne Domäne](research/nondomain.md) | Referenzvorlagen, Jobkonten und offene Annahmen |
+| [Domäne](research/forest.md) · [Beitritt](research/domain-join.md) · [Cluster](research/domain-cluster.md) | Konten, Mitgliedschaft, Vorlagen und Ausführungsnachweis |
 | [Tests](tests/Run.ps1) · [CI](.github/workflows/validate.yml) | Lokale Tests, optionale Zusatzprüfungen und GitHub Actions ohne Azure-Zugang |
