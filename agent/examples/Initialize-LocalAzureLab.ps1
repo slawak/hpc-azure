@@ -38,9 +38,13 @@ if (($Action -eq 'Prepare') -ne [bool]$AcceptHpcLicense) {
     throw 'Use -AcceptHpcLicense with Prepare after reviewing the HPC Pack terms for the unattended lab.'
 }
 $local = Get-LocalHpcPaths
-foreach ($directory in $local.Operator, $local.Handoff, $local.Auth, $local.Work) {
-    $null = Get-OperatorPath $directory -OutsideGit
-    Assert-OperatorPrivate $directory
+$null = Get-OperatorPath $local.Operator -OutsideGit
+Assert-OperatorPrivate $local.Operator
+if ($Action -in 'Prepare','Audit') {
+    foreach ($directory in $local.Handoff, $local.Auth, $local.Work) {
+        $null = Get-OperatorPath $directory -OutsideGit
+        Assert-OperatorPrivate $directory
+    }
 }
 
 function Invoke-SetupAz([string[]]$Arguments) {
@@ -53,14 +57,20 @@ function Save-LocalControl {
 }
 
 function Find-LocalApplication {
-    $apps = @(Invoke-SetupAz @('ad','app','list','--filter',"displayName eq '$applicationName'"))
-    if ($apps.Count -gt 1) { throw 'The recorded application name is ambiguous.' }
+    # The generated name is only for recovering an app created before its IDs were saved.
+    $filter = if ($record.applicationId) { "id eq '$($record.applicationId)'" }
+              else { "displayName eq '$applicationName'" }
+    $apps = @(Invoke-SetupAz @('ad','app','list','--filter',$filter))
+    if ($apps.Count -gt 1) { throw 'The application lookup is ambiguous.' }
     if (!$apps.Count) { return }
     $app = $apps[0]
     Assert-AccessGuid $app.id
     Assert-AccessGuid $app.appId
-    if ($app.displayName -cne $applicationName -or $app.signInAudience -cne 'AzureADMyOrg' -or
-        ($record.applicationId -and ($app.id -ne $record.applicationId -or $app.appId -ne $record.clientId))) {
+    if ($record.applicationId -and ($app.id -ne $record.applicationId -or $app.appId -ne $record.clientId)) {
+        throw 'Entra application differs from the control record.'
+    }
+    if (($Action -ne 'Revoke' -or !$record.applicationId) -and
+        ($app.displayName -cne $applicationName -or $app.signInAudience -cne 'AzureADMyOrg')) {
         throw 'Entra application differs from the control record.'
     }
     return $app
@@ -92,18 +102,24 @@ function New-LocalCertificate([string]$Pem, [datetimeoffset]$Expiry) {
     } finally { $key.Dispose() }
 }
 
-function Publish-LocalCertificate([string]$Pem) {
+function Confirm-LocalCertificate([string]$Pem, [switch]$Publish) {
     $uri = "https://graph.microsoft.com/v1.0/applications/$($record.applicationId)"
     $read = $uri + '?$select=id,appId,keyCredentials,passwordCredentials'
-    $credentials = Invoke-SetupAz @('rest','--method','get','--url',$read)
-    if ($credentials.id -ne $record.applicationId -or $credentials.appId -ne $record.clientId -or
-        $credentials.passwordCredentials.Count -or $credentials.keyCredentials.Count -gt 1) {
-        throw 'Unexpected application credentials.'
-    }
     $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPemFile((Get-OperatorPath $Pem))
     try {
+        $now = [datetimeoffset]::UtcNow
+        $expires = [datetimeoffset]$cert.NotAfter
+        if (!$cert.HasPrivateKey -or [datetimeoffset]$cert.NotBefore -gt $now -or $expires -le $now -or
+            $expires -ne [datetimeoffset]$record.expiresUtc) {
+            throw 'The local certificate is invalid or does not match the recorded access window.'
+        }
         $publicCertificate = [Convert]::ToBase64String($cert.RawData)
-        if (!$credentials.keyCredentials.Count) {
+        $credentials = Invoke-SetupAz @('rest','--method','get','--url',$read)
+        if ($credentials.id -ne $record.applicationId -or $credentials.appId -ne $record.clientId -or
+            $credentials.passwordCredentials.Count -or $credentials.keyCredentials.Count -gt 1) {
+            throw 'Unexpected application credentials.'
+        }
+        if ($Publish -and !$credentials.keyCredentials.Count) {
             $body = @{keyCredentials=@(@{
                 type='AsymmetricX509Cert'; usage='Verify'; displayName=$cert.Subject
                 startDateTime=$cert.NotBefore.ToUniversalTime().ToString('o')
@@ -120,10 +136,25 @@ function Publish-LocalCertificate([string]$Pem) {
             $credentials.keyCredentials[0]['type'] -cne 'AsymmetricX509Cert' -or
             $credentials.keyCredentials[0]['usage'] -cne 'Verify' -or
             $credentials.keyCredentials[0]['key'] -cne $publicCertificate -or
-            [datetimeoffset]$credentials.keyCredentials[0]['endDateTime'] -ne [datetimeoffset]$cert.NotAfter) {
+            [datetimeoffset]$credentials.keyCredentials[0]['startDateTime'] -ne [datetimeoffset]$cert.NotBefore -or
+            [datetimeoffset]$credentials.keyCredentials[0]['endDateTime'] -ne $expires) {
             throw 'Entra certificate readback differed from the local certificate. Review propagation and retry.'
         }
     } finally { $cert.Dispose() }
+}
+
+function Remove-LocalLabFiles {
+    foreach ($file in $local.Manifest, $agentPem, $operatorPem) {
+        try {
+            $null = Get-OperatorPath $file -OutsideGit
+            Assert-OperatorPrivate (Split-Path -Parent $file)
+            [IO.File]::Delete($file)
+        } catch [System.Management.Automation.ItemNotFoundException] {
+            # A missing file or directory needs no cleanup.
+        } catch {
+            Write-Warning "Azure access was revoked. Could not remove '$file'. Check the path and permissions, then retry Revoke."
+        }
+    }
 }
 
 $lock = Enter-LocalHpcLock $local.Operator
@@ -233,7 +264,7 @@ try {
             if ($record.phase -eq 'Active') { throw 'The operator certificate is missing.' }
             New-LocalCertificate $operatorPem ([datetimeoffset]$record.expiresUtc)
         }
-        Publish-LocalCertificate $operatorPem
+        Confirm-LocalCertificate $operatorPem -Publish
         Write-LocalHpcFile $agentPem ([IO.File]::ReadAllText((Get-OperatorPath $operatorPem)))
         $manifest = [ordered]@{
             authentication=$record.authentication; profile=$record.profile; labId=$record.labId; prefix=$record.prefix
@@ -254,12 +285,11 @@ try {
         Assert-GuardBinding $record $azure
         Assert-ExistingAssignments $record $azure -Enabled
         if (!(Find-LocalApplication) -or !(Find-LocalPrincipal $record.clientId)) { throw 'The local identity is unavailable.' }
+        Confirm-LocalCertificate $operatorPem
     } elseif ($Action -eq 'Revoke') {
         if ($record.phase -eq 'Cleaned') { throw 'This lab has already been cleaned up.' }
         $record.phase = 'Revoking'
         Save-LocalControl
-        [IO.File]::Delete($local.Manifest)
-        [IO.File]::Delete($agentPem)
         $failures = @()
         try {
             $assignment = $azure.Assignments.Group
@@ -273,20 +303,28 @@ try {
         } catch { $failures += 'Azure role assignment' }
         try {
             $app = Find-LocalApplication
-            $clientId = if ($app) { $app.appId } else { $record.clientId }
+            if ($app -and !$record.applicationId) {
+                $record.applicationId = $app.id
+                $record.clientId = $app.appId
+                Save-LocalControl
+            }
+            $clientId = $record.clientId
             if ($clientId) {
                 $identity = Find-LocalPrincipal $clientId
                 if ($identity) { $null = Invoke-SetupAz @('ad','sp','delete','--id',$identity.id) }
             }
-            if ($app) { $null = Invoke-SetupAz @('ad','app','delete','--id',$app.id) }
+            if ($app) {
+                $uri = "https://graph.microsoft.com/v1.0/applications/$($record.applicationId)"
+                $null = Invoke-SetupAz @('rest','--method','delete','--url',$uri)
+            }
             if ((Find-LocalApplication) -or ($clientId -and (Find-LocalPrincipal $clientId))) {
                 throw 'Deletion has not propagated.'
             }
         } catch { $failures += 'Entra application and service principal' }
         if ($failures.Count) { throw "Revocation incomplete. Review and retry: $($failures -join ', ')." }
-        [IO.File]::Delete($operatorPem)
         $record.phase = 'Revoked'
         Save-LocalControl
+        Remove-LocalLabFiles
     } elseif ($Action -eq 'Cleanup') {
         if ($record.phase -ne 'Revoked') { throw 'Revoke access successfully before deleting the lab.' }
         if (Invoke-AdminArm GET $azure.Lab '2022-09-01' -Optional) {
