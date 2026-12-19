@@ -1,0 +1,183 @@
+# Windows PowerShell 5.1, SYSTEM on DC01 only. No private HPC key ever reaches the CA.
+# COM constants: https://github.com/microsoft/win32metadata/tree/main/generation/WinSDK/RecompiledIdlHeaders/um
+function Get-IssueDigest {
+    param([string]$Base64)
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { return [Convert]::ToBase64String($hash.ComputeHash([Convert]::FromBase64String($Base64))) }
+    finally { $hash.Dispose() }
+}
+
+function Save-IssueReceipt {
+    param($Path,$Record)
+    # Write on the same protected NTFS volume. An incomplete transaction stays blocked.
+    $temporary = "$Path.$([guid]::NewGuid().ToString('N')).tmp"
+    [IO.File]::WriteAllText($temporary,($Record | ConvertTo-Json -Compress))
+    if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temporary,$Path,"$temporary.bak"); [IO.File]::Delete("$temporary.bak") }
+    else { [IO.File]::Move($temporary,$Path) }
+}
+
+# https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-csra/07e92aa5-b7d4-446a-b5b8-cfe775993388
+# https://learn.microsoft.com/en-us/windows/win32/api/certview/nf-certview-icertview-setrestriction
+function Get-IssueField {
+    param($Info,[int]$Id,[ValidateSet('Request.RawRequest','RawCertificate')]$Column)
+    $view = New-Object -ComObject CertificateAuthority.View
+    $null = $view.OpenConnection($Info.ConfigString)
+    $null = $view.SetResultColumnCount(1)
+    $null = $view.SetResultColumn($view.GetColumnIndex(0,$Column))
+    $null = $view.SetRestriction($view.GetColumnIndex(0,'Request.RequestID'),1,0,$Id) # CVR_SEEK_EQ
+    $rows = $view.OpenView()
+    if ($rows.Next() -lt 0) { throw 'AD CS request missing.' }
+    $fields = $rows.EnumCertViewColumn()
+    if ($fields.Next() -lt 0) { throw 'Missing CA database value.' }
+    $base64 = [string]$fields.GetValue(1) # CV_OUT_BASE64
+    if (!$base64 -or $rows.Next() -ge 0) { throw 'Empty or ambiguous CA record.' }
+    return [Convert]::ToBase64String([Convert]::FromBase64String($base64))
+}
+
+# https://learn.microsoft.com/en-us/windows/win32/api/certcli/nf-certcli-icertrequest-submit
+function Submit-LabCsr {
+    param($Info,[string]$Csr)
+    $request = New-Object -ComObject CertificateAuthority.Request
+    $status = $request.Submit(0x101,$Csr,'',$Info.ConfigString) # CR_IN_PKCS10 | CR_IN_BASE64
+    $id = [int]$request.GetRequestId()
+    if ($status -ne 5 -or $id -le 0) { throw 'AD CS must return a pending request and a positive ID.' }
+    return $id
+}
+
+# https://learn.microsoft.com/en-us/windows/win32/api/certadm/nf-certadm-icertadmin-resubmitrequest
+# https://learn.microsoft.com/en-us/windows/win32/api/certcli/nf-certcli-icertrequest-retrievepending
+function Get-IssuedLabLeaf {
+    param($Info,[int]$Id,[bool]$MayApprove)
+    $request = New-Object -ComObject CertificateAuthority.Request
+    $status = $request.RetrievePending($Id,$Info.ConfigString)
+    if ($status -eq 5 -and $MayApprove) {
+        $admin = New-Object -ComObject CertificateAuthority.Admin
+        if ($admin.ResubmitRequest($Info.ConfigString,$Id) -ne 3) { throw 'Lab request was not issued.' }
+        $status = $request.RetrievePending($Id,$Info.ConfigString)
+    }
+    if ($status -ne 3) { throw 'Expected an issued certificate for this request.' }
+    return [Convert]::ToBase64String([Convert]::FromBase64String($request.GetCertificate(1)))
+}
+
+# https://learn.microsoft.com/en-us/windows/win32/api/certadm/nf-certadm-icertadmin-revokecertificate
+# https://learn.microsoft.com/en-us/windows/win32/api/certadm/nf-certadm-icertadmin-isvalidcertificate
+function Revoke-LabSerial {
+    param($Info,[string]$Serial)
+    $admin = New-Object -ComObject CertificateAuthority.Admin
+    $status = $admin.IsValidCertificate($Info.ConfigString,$Serial)
+    if ($status -eq 3) { # CA_DISP_VALID
+        # CRL_REASON_SUPERSEDED. OLE DATE zero means immediate revocation.
+        $null = $admin.RevokeCertificate($Info.ConfigString,$Serial,4,[datetime]::FromOADate(0))
+        $status = $admin.IsValidCertificate($Info.ConfigString,$Serial)
+    }
+    if ($status -ne 2 -or $admin.GetRevocationReason() -ne 4) {
+        throw 'Missing or unexpected CA revocation status.'
+    }
+}
+
+function Confirm-IssueLeaf {
+    param($Certificate,$Info,$Record)
+    $issuer = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
+        [Convert]::FromBase64String($Info.PublicDer))
+    try {
+        $bc = $Certificate.Extensions['2.5.29.19']
+        if ($issuer.Thumbprint -ne $Info.Thumbprint -or
+            [Convert]::ToBase64String($Certificate.IssuerName.RawData) -cne [Convert]::ToBase64String($issuer.SubjectName.RawData) -or
+            $Certificate.Subject -cne 'CN=HN01' -or $Certificate.HasPrivateKey -or
+            $null -eq $bc -or $bc.CertificateAuthority -or
+            (Get-IssueDigest ([Convert]::ToBase64String($Certificate.GetPublicKey()))) -cne $Record.keyHash -or
+            ($Record.thumbprint -and ($Certificate.Thumbprint -ne $Record.thumbprint -or $Certificate.SerialNumber -ne $Record.serial))) {
+            throw 'Unexpected leaf identity, key or issuer.'
+        }
+    } finally { $issuer.Dispose() }
+}
+
+function Invoke-LabIssue {
+    param([Parameter(Mandatory)][ValidateSet('CaIssue','CaRevoke')][string]$Action, $Config)
+    # Get-LabCaInfo verifies the actual SYSTEM token, domain, receipt and local CA.
+    $info = Get-LabCaInfo -Config $Config
+    $generation = $Config.generation
+    if ($generation -isnot [string] -or $Config.node -ne 'DC01' -or $Config.domain_fqdn -ne 'hpc.test' -or
+        $Config.domain_netbios -ne 'HPCLAB' -or $generation -cnotin 'probe','v1','v2' -or
+        $Config.ca_thumbprint -notmatch '\A[0-9A-F]{40}\z' -or $Config.ca_thumbprint -ne $info.Thumbprint -or
+        $info.Name -ne "HPC8364-$($Config.lab_id)") { throw 'Unexpected lab CA or generation.' }
+    $issuing = $Action -eq 'CaIssue'
+    if ($issuing) {
+        if ($Config.csr -isnot [string]) { throw 'Expected a single CSR.' }
+        # The strict PKCS#10 verifier checks proof of possession and the complete fixed profile.
+        $keyHash = Get-IssueDigest (Assert-LabHpcCsr -Csr $Config.csr -PassThru)
+        $csrHash = Get-IssueDigest $Config.csr
+    } elseif ($generation -eq 'v2' -or $Config.revoke_thumbprint -isnot [string] -or
+        $Config.revoke_thumbprint -notmatch '\A[0-9A-F]{40}\z') {
+        throw 'Only the probe or the retired v1 can be revoked.'
+    }
+    $file = Join-Path $info.Directory "issue-$generation.json"
+    $lock = [IO.File]::Open((Join-Path $info.Directory 'issue.lock'),'OpenOrCreate','ReadWrite','None')
+    try {
+        if (![IO.File]::Exists($file)) {
+            if (!$issuing) { throw 'Cannot revoke without local issue receipt.' }
+            foreach ($other in 'v1','v2','probe') {
+                $prior = Join-Path $info.Directory "issue-$other.json"
+                if ([IO.File]::Exists($prior) -and ([IO.File]::ReadAllText($prior) | ConvertFrom-Json).keyHash -ceq $keyHash) {
+                    throw 'Public key reuse across generations.'
+                }
+            }
+            $record = [pscustomobject]@{
+                lab=$Config.lab_id; ca=$info.Thumbprint; generation=$generation; keyHash=$keyHash
+                csrHash=$csrHash; id=0; stage='submitting'; thumbprint=''; serial=''
+            }
+            Save-IssueReceipt $file $record
+            $record.id = Submit-LabCsr $info $Config.csr
+            $record.stage = 'pending'
+            Save-IssueReceipt $file $record
+        } else {
+            $record = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+        }
+        if ($record.ca -ne $info.Thumbprint -or $record.lab -cne $Config.lab_id -or
+            $record.generation -cne $generation -or [int]$record.id -le 0 -or
+            $record.stage -notin 'pending','issued','revoking','revoked' -or
+            ($record.stage -ne 'pending' -and ($record.thumbprint -notmatch '\A[0-9A-F]{40}\z' -or
+                $record.serial -notmatch '\A(?:[0-9A-F]{2}){1,20}\z'))) {
+            throw 'Unresolved or foreign CA submission. Inspect the CA database.'
+        }
+        # Re-read the DER from the CA before every approval and retry. Never enumerate the queue.
+        $raw = Get-IssueField -Info $info -Id $record.id -Column Request.RawRequest
+        if ((Get-IssueDigest $raw) -cne $record.csrHash) { throw 'CA request hash mismatch.' }
+        if ($issuing) {
+            if ($record.stage -notin 'pending','issued' -or $record.csrHash -cne $csrHash -or $record.keyHash -cne $keyHash) {
+                throw 'Generation already used or request altered.'
+            }
+            $der = Get-IssuedLabLeaf -Info $info -Id $record.id -MayApprove ($record.stage -eq 'pending')
+        } else {
+            if ($record.stage -notin 'issued','revoking','revoked' -or $record.thumbprint -ne $Config.revoke_thumbprint) {
+                throw 'Incorrect revocation target.'
+            }
+            $der = Get-IssueField -Info $info -Id $record.id -Column RawCertificate
+        }
+        $leaf = [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($der))
+        try {
+            Confirm-IssueLeaf -Certificate $leaf -Info $info -Record $record
+            if ($issuing) {
+                $admin = New-Object -ComObject CertificateAuthority.Admin
+                if ($admin.IsValidCertificate($info.ConfigString,$leaf.SerialNumber) -ne 3) {
+                    throw 'Issued leaf is no longer valid in the CA database.'
+                }
+                if ($record.stage -eq 'pending') {
+                    $record.thumbprint = $leaf.Thumbprint
+                    $record.serial = $leaf.SerialNumber
+                    $record.stage = 'issued'
+                    Save-IssueReceipt $file $record
+                }
+                return [pscustomobject]@{der=$der;request_id=$record.id;thumbprint=$leaf.Thumbprint}
+            }
+            $record.stage = 'revoking'
+            Save-IssueReceipt $file $record
+            Revoke-LabSerial -Info $info -Serial $leaf.SerialNumber
+            Publish-LabCaCrl -Info $info
+            $record.stage = 'revoked'
+            Save-IssueReceipt $file $record
+            return [pscustomobject]@{revoked=$true;request_id=$record.id;thumbprint=$leaf.Thumbprint}
+        } finally { $leaf.Dispose() }
+    } finally { $lock.Dispose() }
+}
+

@@ -23,10 +23,25 @@ function Get-LabCertificateSanEncoding {
 
 function Assert-LabCertificateProfile {
     param([Parameter(Mandatory)] [Security.Cryptography.X509Certificates.X509Certificate2] $Certificate,
-          [switch] $AllowExpired)
+          [switch] $AllowExpired,
+          [Security.Cryptography.X509Certificates.X509Certificate2] $Issuer)
 
     $now = [DateTime]::UtcNow
-    if ($Certificate.Subject -cne 'CN=HN01' -or $Certificate.Issuer -cne 'CN=HN01' -or
+    # This profile checks the expected issuer name and CA properties. The
+    # controller and guest perform actual chain validation separately.
+    if ($Issuer) {
+        $issuerKey = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($Issuer)
+        try {
+            if (!$issuerKey -or $issuerKey.ExportParameters($false).Modulus.Length -ne 384 -or
+                !$Issuer.Extensions['2.5.29.19'].CertificateAuthority -or
+                [Convert]::ToBase64String($Certificate.IssuerName.RawData) -cne
+                    [Convert]::ToBase64String($Issuer.SubjectName.RawData)) {
+                throw 'Expected a leaf from the pinned RSA-3072 lab CA.'
+            }
+        } finally { if ($issuerKey) { $issuerKey.Dispose() } }
+    } elseif ($Certificate.Issuer -cne 'CN=HN01') { throw 'Expected the self-signed HPC lab certificate.' }
+
+    if ($Certificate.Subject -cne 'CN=HN01' -or
         $Certificate.SignatureAlgorithm.Value -ne '1.2.840.113549.1.1.11' -or
         $Certificate.PublicKey.Oid.Value -ne '1.2.840.113549.1.1.1' -or
         $Certificate.NotBefore.ToUniversalTime() -gt $now -or
@@ -39,9 +54,25 @@ function Assert-LabCertificateProfile {
     finally { $public.Dispose() }
 
     $extensions = $Certificate.Extensions
+    # https://www.rfc-editor.org/rfc/rfc5280.html#section-4.2
+    # Require the four leaf extensions. Only noncritical AD CS metadata
+    # (AKI, SKI, CDP and CA version) may accompany them in CA mode.
+    $required = @('2.5.29.19','2.5.29.15','2.5.29.37','2.5.29.17')
+    $optional = @('2.5.29.35','2.5.29.14','2.5.29.31','1.3.6.1.4.1.311.21.1')
+    $seen = @{}
+    foreach ($extension in $extensions) {
+        $oid = $extension.Oid.Value
+        if ($seen[$oid] -or ($oid -notin $required -and
+            (!$Issuer -or $extension.Critical -or $oid -notin $optional))) {
+            throw 'Unexpected or duplicate HPC certificate extension.'
+        }
+        $seen[$oid] = $true
+    }
+    foreach ($oid in $required) {
+        if (!$seen[$oid]) { throw 'Missing required HPC certificate extension.' }
+    }
     $eku = @($extensions['2.5.29.37'].EnhancedKeyUsages | ForEach-Object { $_.Value })
-    if ($extensions.Count -ne 4 -or $null -eq $extensions['2.5.29.19'] -or
-        $extensions['2.5.29.19'].CertificateAuthority -or
+    if ($extensions['2.5.29.19'].CertificateAuthority -or
         [int]$extensions['2.5.29.15'].KeyUsages -ne 0xA0 -or
         $eku.Count -ne 2 -or $eku -notcontains '1.3.6.1.5.5.7.3.1' -or
         $eku -notcontains '1.3.6.1.5.5.7.3.2' -or
@@ -113,21 +144,28 @@ function Add-LabMachineKey {
 }
 
 function Install-LabCertificate {
-    param([string] $Thumbprint, $Secrets)
+    param([string] $Thumbprint, $Secrets, $Issuer)
     $pfx = [Convert]::FromBase64String($Secrets.pfx)
     $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]'EphemeralKeySet,Exportable'
     $source = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
         $pfx, [string]$Secrets.pfx_password, $flags
     )
     try {
-        Assert-LabCertificateProfile -Certificate $source
+        Assert-LabCertificateProfile -Certificate $source -Issuer $Issuer
         if (!$source.HasPrivateKey -or $source.Thumbprint -ne $Thumbprint) {
             throw 'The PFX does not match the expected key and thumbprint.'
+        }
+        if ($Issuer) {
+            if (Test-Path -LiteralPath "Cert:\LocalMachine\Root\$Thumbprint") {
+                throw 'CA-issued leaf must not be in Root.'
+            }
+            # Validate before persisting a private key, then verify the store independently.
+            Assert-LabPkiChain -Certificate $source -CaThumbprint $Issuer.Thumbprint
         }
         if (!(Test-Path -LiteralPath "Cert:\LocalMachine\My\$Thumbprint")) {
             Add-LabMachineKey -Source $source
         }
-        if (!(Test-Path -LiteralPath "Cert:\LocalMachine\Root\$Thumbprint")) {
+        if (!$Issuer -and !(Test-Path -LiteralPath "Cert:\LocalMachine\Root\$Thumbprint")) {
             $public = [Security.Cryptography.X509Certificates.X509Certificate2]::new($source.RawData)
             try { Add-LabStoreCertificate -Name Root -Certificate $public }
             finally { $public.Dispose() }
@@ -136,16 +174,26 @@ function Install-LabCertificate {
 }
 
 function Assert-LabStoredCertificate {
-    param([string] $Thumbprint)
+    param([string] $Thumbprint, $Issuer)
     $leaf = Get-Item -LiteralPath "Cert:\LocalMachine\My\$Thumbprint" -ErrorAction Stop
-    $anchor = Get-Item -LiteralPath "Cert:\LocalMachine\Root\$Thumbprint" -ErrorAction Stop
+    $anchor = $null
     try {
-        Assert-LabCertificateProfile -Certificate $leaf
-        if (!$leaf.HasPrivateKey -or $anchor.HasPrivateKey -or
-            $leaf.FriendlyName -ne "HPC8364-lab-$Thumbprint" -or
-            $anchor.FriendlyName -ne "HPC8364-lab-$Thumbprint" -or
-            [Convert]::ToBase64String($leaf.RawData) -cne [Convert]::ToBase64String($anchor.RawData)) {
+        Assert-LabCertificateProfile -Certificate $leaf -Issuer $Issuer
+        if (!$leaf.HasPrivateKey -or $leaf.Thumbprint -ne $Thumbprint -or
+            $leaf.FriendlyName -ne "HPC8364-lab-$Thumbprint") {
             throw 'Certificate store mismatch or foreign certificate.'
+        }
+        if ($Issuer) {
+            if (Test-Path -LiteralPath "Cert:\LocalMachine\Root\$Thumbprint") {
+                throw 'CA-issued leaf must not be in Root.'
+            }
+            Assert-LabPkiChain -Certificate $leaf -CaThumbprint $Issuer.Thumbprint
+        } else {
+            $anchor = Get-Item -LiteralPath "Cert:\LocalMachine\Root\$Thumbprint" -ErrorAction Stop
+            if ($anchor.HasPrivateKey -or $anchor.FriendlyName -ne "HPC8364-lab-$Thumbprint" -or
+                [Convert]::ToBase64String($leaf.RawData) -cne [Convert]::ToBase64String($anchor.RawData)) {
+                throw 'Unexpected self-signed HPC trust anchor.'
+            }
         }
         $path = Get-LabKeyFile $leaf.PrivateKey
         $acl = Get-Acl -LiteralPath $path -ErrorAction Stop
@@ -161,7 +209,7 @@ function Assert-LabStoredCertificate {
                 throw 'Expected SYSTEM and Administrators full access on the private key.'
             }
         }
-    } finally { $leaf.Dispose(); $anchor.Dispose() }
+    } finally { $leaf.Dispose(); if ($anchor) { $anchor.Dispose() } }
 }
 
 function Assert-LabCertificateRole {
@@ -230,18 +278,21 @@ function Set-LabCertificateBinding {
 
 function Remove-LabPreviousCertificate {
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact='Low')]
-    param([string] $Previous)
+    param([string] $Previous, $Issuer)
     if (!$PSCmdlet.ShouldProcess($Previous, 'Retire old lab certificate and key')) {
         throw 'Certificate retirement cancelled.'
     }
     $root = "Cert:\LocalMachine\Root\$Previous"
     $my = "Cert:\LocalMachine\My\$Previous"
+    if ($Issuer -and ($Issuer.Thumbprint -eq $Previous -or (Test-Path -LiteralPath $root))) {
+        throw 'Refusing to retire a CA or a CA-issued leaf in Root.'
+    }
     # Check every remaining object before deleting either one. A partial cleanup can be repeated.
     foreach ($path in $root,$my) {
         if (!(Test-Path -LiteralPath $path)) { continue }
         $old = Get-Item -LiteralPath $path -ErrorAction Stop
         try {
-            Assert-LabCertificateProfile -Certificate $old -AllowExpired
+            Assert-LabCertificateProfile -Certificate $old -AllowExpired -Issuer $Issuer
             if ($old.FriendlyName -ne "HPC8364-lab-$Previous" -or $old.Thumbprint -ne $Previous) {
                 throw 'Refusing to delete a certificate not created by this lab.'
             }
@@ -249,7 +300,7 @@ function Remove-LabPreviousCertificate {
             elseif ($old.HasPrivateKey) { throw 'Unexpected private key in Root.' }
         } finally { $old.Dispose() }
     }
-    if (Test-Path -LiteralPath $root) { Remove-Item -Path $root -Confirm:$false -ErrorAction Stop }
+    if (!$Issuer -and (Test-Path -LiteralPath $root)) { Remove-Item -Path $root -Confirm:$false -ErrorAction Stop }
     if (Test-Path -LiteralPath $my) { Remove-Item -Path $my -DeleteKey -Confirm:$false -ErrorAction Stop }
     if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $my)) {
         throw 'Failed to remove retired lab certificate.'
@@ -280,19 +331,33 @@ function Invoke-LabCertificate {
         throw 'Expected valid, distinct certificate thumbprints.'
     }
 
-    if ($Action -eq 'Stage') { Install-LabCertificate $target $Secrets }
-    Assert-LabStoredCertificate $target
-    if ($Action -ne 'Stage') {
-        $state = Get-LabCertificateState
-        foreach ($current in $state.Values) {
-            if ($current -eq $target) { continue }
-            if ($Action -ne 'Switch' -or $current -ne $previous) {
-                throw 'Unexpected active certificate. Refusing to change bindings or remove keys.'
+    $caPin = if ($Config -is [Collections.IDictionary]) { [string]$Config['ca_thumbprint'] }
+             elseif ($Config.PSObject.Properties['ca_thumbprint']) { [string]$Config.ca_thumbprint }
+    $issuer = $null
+    try {
+        if ($caPin) {
+            if ($caPin -notmatch '\A[0-9a-f]{40}\z' -or $caPin -in $target,$previous) {
+                throw 'Invalid or conflicting CA thumbprint.'
+            }
+            $issuer = Get-Item -LiteralPath "Cert:\LocalMachine\Root\$caPin" -ErrorAction Stop
+            if (!$issuer -or $issuer.Thumbprint -ne $caPin -or $issuer.HasPrivateKey) {
+                throw 'Expected the public pinned root in the machine store.'
             }
         }
-        if ($Action -eq 'Switch') { Set-LabCertificateBinding $target $state }
-        if ($Action -eq 'Retire') { Remove-LabPreviousCertificate $previous }
-    }
+        if ($Action -eq 'Stage') { Install-LabCertificate $target $Secrets -Issuer $issuer }
+        Assert-LabStoredCertificate $target -Issuer $issuer
+        if ($Action -ne 'Stage') {
+            $state = Get-LabCertificateState
+            foreach ($current in $state.Values) {
+                if ($current -eq $target) { continue }
+                if ($Action -ne 'Switch' -or $current -ne $previous) {
+                    throw 'Unexpected active certificate. Refusing to change bindings or remove keys.'
+                }
+            }
+            if ($Action -eq 'Switch') { Set-LabCertificateBinding $target $state }
+            if ($Action -eq 'Retire') { Remove-LabPreviousCertificate $previous -Issuer $issuer }
+        }
+    } finally { if ($issuer) { $issuer.Dispose() } }
     # Switch writes the binding only. The caller reboots and then runs Check.
     [pscustomobject]@{ action = $Action; thumbprint = $target; computer = $env:COMPUTERNAME }
 }

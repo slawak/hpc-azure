@@ -17,6 +17,109 @@ function Assert-CertFailure([scriptblock] $Operation, [string] $Description, [st
     throw "Expected rejection: $Description"
 }
 
+function Test-LabIssuedCertificate {
+    param($Template, $LeafKey, $Password)
+    # Real ephemeral .NET CA, request and signatures. Keep Windows stores mocked.
+    $sha = [Security.Cryptography.HashAlgorithmName]::SHA256
+    $padding = [Security.Cryptography.RSASignaturePadding]::Pkcs1
+    $now = [datetimeoffset]::UtcNow
+    $caKey = [Security.Cryptography.RSA]::Create(3072)
+    $caRequest = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
+        'CN=HPC Test Root', $caKey, $sha, $padding)
+    $caRequest.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new(
+        $true, $true, 0, $true))
+    $caRequest.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new(
+        'KeyCertSign,CrlSign', $true))
+    $ca = $caRequest.CreateSelfSigned($now.AddDays(-10),$now.AddYears(1))
+    $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
+        'CN=HN01', $LeafKey, $sha, $padding)
+    foreach ($extension in $Template.Extensions) { $request.CertificateExtensions.Add($extension) }
+    $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509SubjectKeyIdentifierExtension]::new(
+        $request.PublicKey, $false))
+    $issued = $request.Create($ca,$now.AddMinutes(-1),$now.AddDays(60),[byte[]](3,1))
+    $old = $request.Create($ca,$now.AddDays(-5),$now.AddDays(-1),[byte[]](3,2))
+    $long = $request.Create($ca,$now.AddMinutes(-1),$now.AddDays(91),[byte[]](3,3))
+    $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509Extension]::new(
+        '1.3.6.1.4.1.311.21.1',[byte[]](2,1,1),$true))
+    $critical = $request.Create($ca,$now.AddMinutes(-1),$now.AddDays(60),[byte[]](3,4))
+    try {
+        Assert-LabCertificateProfile -Certificate $issued -Issuer $ca
+        Assert-LabCertificateProfile -Certificate $old -Issuer $ca -AllowExpired
+        Assert-CertFailure { Assert-LabCertificateProfile $issued } 'Unpinned CA' 'self-signed'
+        Assert-CertFailure { Assert-LabCertificateProfile $issued -Issuer $Template } 'Foreign CA' 'RSA-3072'
+        Assert-CertFailure { Assert-LabCertificateProfile $old -Issuer $ca } 'Expired v1' 'validity'
+        Assert-CertFailure { Assert-LabCertificateProfile $long -Issuer $ca } 'Too long validity' 'validity'
+        Assert-CertFailure { Assert-LabCertificateProfile $critical -Issuer $ca } 'Critical CA metadata' 'extension'
+
+        $store = @{ my = $true; root = $false; chain = 0; removed = 0; imported = 0; reject = $false }
+        $caPath = "Cert:\LocalMachine\Root\$($ca.Thumbprint)"
+        $oldRoot = "Cert:\LocalMachine\Root\$($old.Thumbprint)"
+        $oldMy = "Cert:\LocalMachine\My\$($old.Thumbprint)"
+        $newMy = "Cert:\LocalMachine\My\$($issued.Thumbprint)"
+        $newRoot = "Cert:\LocalMachine\Root\$($issued.Thumbprint)"
+        function Test-Path($LiteralPath) {
+            if ($LiteralPath -eq $oldRoot) { return $store.root }
+            if ($LiteralPath -eq $oldMy) { return $store.my }
+            if ($LiteralPath -eq $newMy -or $LiteralPath -eq $newRoot) { return $false }
+            throw 'Unexpected store path.'
+        }
+        function Get-Item($LiteralPath, $ErrorAction) {
+            if ($LiteralPath -eq $caPath) {
+                return [Security.Cryptography.X509Certificates.X509Certificate2]::new($ca.RawData)
+            }
+            $item = if ($LiteralPath -eq $oldMy) { $old } elseif ($LiteralPath -eq $newMy) { $issued }
+                    else { throw 'Unexpected store read.' }
+            $copy = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::CopyWithPrivateKey($item,$LeafKey)
+            $copy | Add-Member -NotePropertyName FriendlyName -NotePropertyValue "HPC8364-lab-$($item.Thumbprint)" -Force
+            return $copy
+        }
+        function Remove-Item($Path,[switch]$DeleteKey,[switch]$Confirm,$ErrorAction) {
+            Assert-CertTest ($DeleteKey -and $Path -eq $oldMy) 'Delete only old machine leaf and key'
+            $store.my = $false
+            $store.removed++
+        }
+        function Get-LabKeyFile($Key) { return 'lab-key' }
+        function Add-LabMachineKey($Source) { $store.imported++ }
+        function Add-LabStoreCertificate($Name, $Certificate) { throw 'Must not write Root.' }
+        function Assert-LabPkiChain($Certificate, $CaThumbprint) {
+            $store.chain++
+            if ($store.reject) { throw 'Simulated revocation failure.' }
+            Assert-CertTest ($CaThumbprint -eq $ca.Thumbprint) 'CA pin forwarded'
+            $builder = [Security.Cryptography.X509Certificates.X509Chain]::new()
+            try {
+                # Offline unit test only. The Windows guest requires a valid CRL.
+                $builder.ChainPolicy.TrustMode = 'CustomRootTrust'
+                $builder.ChainPolicy.RevocationMode = 'NoCheck'
+                $null = $builder.ChainPolicy.CustomTrustStore.Add($ca)
+                Assert-CertTest ($builder.Build($Certificate)) 'Signature and isolated trust chain'
+            } finally { $builder.Dispose() }
+        }
+        $payload = @{ pfx = [Convert]::ToBase64String((Export-LabPfx $issued $LeafKey $Password)); pfx_password = $Password }
+        Install-LabCertificate -Thumbprint $issued.Thumbprint -Secrets $payload -Issuer $ca
+        Assert-CertTest ($store.chain -eq 1 -and $store.imported -eq 1) 'Chain gating before private key import'
+        $store.reject = $true
+        function Get-CimInstance($ClassName, $ErrorAction) {
+            [pscustomobject]@{ Domain = 'hpc.test'; DomainRole = 3; PartOfDomain = $true }
+        }
+        $env:COMPUTERNAME = 'HN01'
+        $cfg = [pscustomobject]@{ thumbprint = $issued.Thumbprint; previous = $old.Thumbprint; ca_thumbprint = $ca.Thumbprint }
+        foreach ($action in 'Stage','Check','Switch','Retire') {
+            Assert-CertFailure { Invoke-LabCertificate $action $cfg $payload } "Chain check in $action" 'revocation failure'
+        }
+        Assert-CertTest ($store.imported -eq 1 -and $store.chain -eq 5) 'Never persist an unverified key'
+        $store.root = $true
+        Assert-CertFailure { Remove-LabPreviousCertificate $old.Thumbprint -Issuer $ca } 'Foreign trust anchor' 'in Root'
+        $store.root = $false
+        Assert-CertFailure { Remove-LabPreviousCertificate $ca.Thumbprint -Issuer $ca } 'CA deletion' 'retire a CA'
+        Remove-LabPreviousCertificate $old.Thumbprint -Issuer $ca
+        Remove-LabPreviousCertificate $old.Thumbprint -Issuer $ca
+        Assert-CertTest ($store.removed -eq 1 -and !$store.my) 'Safe leaf retirement and retry'
+    } finally {
+        foreach ($certificate in $issued,$old,$long,$critical,$ca) { $certificate.Dispose() }
+        $caKey.Dispose()
+    }
+}
+
 $oldComputer = $env:COMPUTERNAME
 $dir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $null = New-Item -ItemType Directory -Path $dir
@@ -52,6 +155,7 @@ try {
             $leaf.Extensions['2.5.29.17'].RawData, $false)
         $names = @($san.EnumerateDnsNames())
         Assert-CertTest (($names -join ',') -ceq 'HN01,CN01,CN02,hn01.hpc.test,cn01.hpc.test,cn02.hpc.test') 'Three short names and three FQDNs'
+        Test-LabIssuedCertificate $leaf $private $pw
         foreach ($variant in 'workgroup','foreign') {
             # Real signed certificates with the wrong SAN set must fail the PS 5.1 policy.
             $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
@@ -149,7 +253,7 @@ try {
     Assert-CertFailure { Invoke-LabCertificate -Action Retire -Config $config } 'Retiring current key' 'distinct'
     $config.previous = 'bad'
     Assert-CertFailure { Invoke-LabCertificate -Action Switch -Config $config } 'Malformed predecessor' 'distinct'
-    'PASS Certificates: two encrypted PFXs, possession, AD member and DNS checks, simulated transitions'
+    'PASS Certificates: self-signed PFX, CA-issued leaves, AD membership, SANs, chain gates and retirement'
 } finally {
     $env:COMPUTERNAME = $oldComputer
     Remove-Item -LiteralPath $dir -Recurse -Force

@@ -34,7 +34,7 @@ function Invoke-WebRequest {
         if ($sim.mode -eq 'lost') { throw $sentinel }
         $prop = ([Text.Encoding]::UTF8.GetString($Body) | ConvertFrom-Json).properties
         if ($sim.mode -eq 'system') {
-            if ($prop.PSObject.Properties['runAsUser'] -or $prop.PSObject.Properties['runAsPassword']) { throw 'User leaked to DC' }
+            if ($prop.PSObject.Properties['protectedParameters'] -or $prop.PSObject.Properties['runAsUser'] -or $prop.PSObject.Properties['runAsPassword']) { throw 'User leaked to DC' }
         } elseif (!$prop.asyncExecution -or $prop.runAsUser -ne 'HPCLAB\hpcsetup' -or
             $prop.runAsPassword -ne $sentinel -or $prop.source.script.Contains($sentinel)) {
             throw 'Invalid Run Command request.'
@@ -51,7 +51,7 @@ function Invoke-WebRequest {
         $sim.poll++
         $props = @{provisioningState='Succeeded'}
         $payload = @{node='HN01';action='Health';data=@{ok=$true}}
-        if ($sim.mode -eq 'system') { $payload.node='DC01'; $payload.action='DirectoryCheck' }
+        if ($sim.mode -eq 'system') { $payload.node=$sim.node; $payload.action=$sim.action }
         if ($sim.mode -eq 'wrong') { $payload.node='CN01' }
         $digest = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json)))
         $view = @{executionState='Succeeded';exitCode=0;output="LAB_RESULT:$digest"}
@@ -74,7 +74,15 @@ try {
     Expect-Failure { Invoke-GuestCommand $ctx DC01 @{action='Setup';node='DC01'} } '*Wrong VM*'
     Expect-Failure { Invoke-GuestCommand $ctx HN01 @{action='Promote';node='HN01'} } '*Wrong VM*'
     $sim.mode='system'
-    $null=Invoke-GuestCommand $ctx DC01 @{action='DirectoryCheck';node='DC01'}
+    foreach ($action in 'DirectoryCheck','CaInstall','CaCheck','CaCrl','CaIssue','CaRevoke','TrustCa','CheckIssued','CheckRevoked') {
+        $sim.action = $action
+        $member = $action -in 'TrustCa','CheckIssued','CheckRevoked'
+        $sim.node = if ($member) { 'HN01' } else { 'DC01' }
+        $wrong = if ($member) { 'DC01' } else { 'HN01' }
+        Expect-Failure { Invoke-GuestCommand $ctx $wrong @{action=$action;node=$wrong} } '*Wrong VM*'
+        $null = Invoke-GuestCommand $ctx $sim.node @{action=$action;node=$sim.node}
+    }
+    Expect-Failure { Invoke-GuestCommand $ctx DC01 @{action='CaIssue';node='DC01'} @{pfx=$sentinel} } '*public data*'
     foreach ($mode in 'ok','missing') {
         $sim.mode=$mode
         $data = Invoke-GuestCommand $ctx HN01 $cfg
@@ -90,7 +98,7 @@ try {
         }
         Expect-Failure { Invoke-GuestCommand $ctx HN01 $cfg } $pattern
     }
-    if ($sim.deleted -ne 7) { throw 'Missing ARM cleanup.' }
+    if ($sim.deleted -ne 15) { throw 'Missing ARM cleanup.' }
     foreach ($mode in 'denied','lost','timeout') {
         $sim.mode=$mode
         $pattern = switch ($mode) {

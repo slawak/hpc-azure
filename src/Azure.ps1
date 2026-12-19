@@ -100,7 +100,13 @@ function New-GuestSource {
         { $_ -in 'Promote','Directory','Seal','DirectoryCheck' } { 'Forest' }
         { $_ -in 'DomainJoin','Member' } { 'Member' }
         { $_ -in 'Prepare','Verify','Setup' } { 'Database' }
-        { $_ -in 'Stage','Check','Switch','Retire' } { 'Certificates' }
+        { $_ -in 'CaInstall','CaCheck','CaCrl' } { 'Authority' }
+        { $_ -in 'CaIssue','CaRevoke' } { 'Authority'; 'RequestPolicy'; 'Issuance' }
+        { $_ -in 'TrustCa','CheckIssued','CheckRevoked' } { 'Trust' }
+        { $_ -in 'Stage','Check','Switch','Retire' } {
+            if ($Config['ca_thumbprint']) { 'Trust' }
+            'Certificates'
+        }
         { $_ -in 'Configure','Join','Job','Drain','Resume' } { 'Cluster' }
         'Setup' { 'Setup' }
     }
@@ -132,10 +138,14 @@ function Invoke-GuestCommand {
     }
     # No DC administrator password leaves the Terraform state through this controller.
     # Forest, member provisioning, and transport identity run as the guest SYSTEM.
-    $systemActions = @('Bootstrap','Transport','Boot','Promote','Directory','Seal','DirectoryCheck','DomainJoin','Member')
-    $dcActions = @('Promote','Directory','Seal','DirectoryCheck')
+    $pkiActions = @('CaInstall','CaCheck','CaCrl','CaIssue','CaRevoke','TrustCa','CheckIssued','CheckRevoked')
+    $systemActions = @('Bootstrap','Transport','Boot','Promote','Directory','Seal','DirectoryCheck','DomainJoin','Member') + $pkiActions
+    $dcActions = @('Promote','Directory','Seal','DirectoryCheck','CaInstall','CaCheck','CaCrl','CaIssue','CaRevoke')
     if (($Node -eq 'DC01' -and $Config.action -notin ($dcActions + 'Transport' + 'Boot')) -or
         ($Node -ne 'DC01' -and $Config.action -in $dcActions)) { throw 'Wrong VM for this action.' }
+    if ($Values.Count -and $Config.action -in $pkiActions) {
+        throw 'PKI actions only accept public data.'
+    }
     if ($Config.action -notin $systemActions) {
         # https://learn.microsoft.com/en-us/powershell/high-performance-computing/step-1-prepare-for-your-deployment?view=hpc19-ps
         $properties.runAsUser = 'HPCLAB\hpcsetup'

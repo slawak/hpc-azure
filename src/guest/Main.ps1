@@ -213,7 +213,8 @@ function Get-GuestHealth {
 function Invoke-GuestPhase {
     param($Config, $Secrets)
     $action = $Config.action
-    $dcOnly = @('Promote','Directory','DirectoryCheck','Seal')
+    $forest = @('Promote','Directory','DirectoryCheck','Seal')
+    $dcOnly = $forest + @('CaInstall','CaCheck','CaCrl','CaIssue','CaRevoke')
     if (($env:COMPUTERNAME -eq 'DC01' -and $action -notin ($dcOnly + 'Transport' + 'Boot')) -or
         ($env:COMPUTERNAME -ne 'DC01' -and $action -in $dcOnly)) { throw 'Incorrect DC action.' }
     if ($action -in 'Prepare','Verify','Configure','Join','Job','Resume','Drain' -and
@@ -221,7 +222,10 @@ function Invoke-GuestPhase {
     switch ($action) {
         'Bootstrap' { return Initialize-Guest $Config }
         { $_ -in 'Transport','HpcTransport' } { return Get-GuestTransport $Config }
-        { $_ -in $dcOnly } { return Invoke-LabForest -Action $action -Config $Config -Secrets $Secrets }
+        { $_ -in 'CaInstall','CaCheck','CaCrl' } { return Invoke-LabAuthority -Action $action -Config $Config }
+        { $_ -in 'CaIssue','CaRevoke' } { return Invoke-LabIssue -Action $action -Config $Config }
+        { $_ -in 'TrustCa','CheckIssued','CheckRevoked' } { return Invoke-LabTrust -Action $action -Config $Config }
+        { $_ -in $forest } { return Invoke-LabForest -Action $action -Config $Config -Secrets $Secrets }
         { $_ -in 'DomainJoin','Member' } { return Invoke-LabMember -Action $action -Config $Config -Secrets $Secrets }
         'DomainCheck' { return Confirm-GuestDomain $Config }
         'Health' { return Get-GuestHealth $Config }
@@ -250,13 +254,17 @@ function Start-GuestRequest {
         if ($Config.domain_fqdn -ne 'hpc.test' -or $Config.domain_netbios -ne 'HPCLAB') {
             throw 'Unexpected domain configuration.'
         }
-        $systemActions = @('Bootstrap','Transport','Boot','Promote','Directory','Seal','DirectoryCheck','DomainJoin','Member')
+        $pkiActions = @('CaInstall','CaCheck','CaCrl','CaIssue','CaRevoke','TrustCa','CheckIssued','CheckRevoked')
+        $systemActions = @('Bootstrap','Transport','Boot','Promote','Directory','Seal','DirectoryCheck','DomainJoin','Member') + $pkiActions
         if ($Config.action -in $systemActions) {
             if (!$principal.Identity.IsSystem) { throw 'SYSTEM required for AD provisioning.' }
         } elseif ($principal.Identity.Name -ne 'HPCLAB\hpcsetup') {
             throw 'Elevated HPCLAB setup account required.'
         }
         if ($Config.action -eq 'Setup') { $null = Confirm-GuestDomain $Config }
+        if ($Envelope -and $Config.action -in $pkiActions) {
+            throw 'Unexpected PKI envelope.'
+        }
         $secrets = Read-GuestEnvelope $Envelope $Config.recipient
         try { $data = Invoke-GuestPhase -Config $Config -Secrets $secrets }
         finally {

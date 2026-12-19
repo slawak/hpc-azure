@@ -4,11 +4,19 @@
     Provision a private AD DS forest and three HPC members, rotate the lab certificate and test both nodes.
 .EXAMPLE
     ./Invoke-Lab.ps1 -Action All -LabId $lab.lab_id -AcceptHpcLicense
+.EXAMPLE
+    ./Invoke-Lab.ps1 -Action Domain -LabId $lab.lab_id
+    ./Invoke-Lab.ps1 -Action CaTest -LabId $lab.lab_id
+    ./Invoke-Lab.ps1 -Action Install -LabId $lab.lab_id -AcceptHpcLicense
+.PARAMETER CertificateMode
+    Select Adcs for the isolated standalone CA. CaTest also selects Adcs.
+    The persisted choice applies to every later generation. Default is SelfSigned.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Domain','Install','Test','Rotate','Rollback','Retire','All')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Domain','CaTest','Install','Test','Rotate','Rollback','Retire','All')][string]$Action,
     [Parameter(Mandatory)][ValidatePattern('^[a-z0-9-]{3,48}$')][string]$LabId,
+    [ValidateSet('SelfSigned','Adcs')][string]$CertificateMode,
     [switch]$AcceptHpcLicense
 )
 Set-StrictMode -Version Latest
@@ -16,6 +24,10 @@ $ErrorActionPreference = 'Stop'
 if ($Action -in 'All','Install' -and !$AcceptHpcLicense) {
     throw 'Review the HPC Pack 2019 terms first. Install and All require -AcceptHpcLicense.'
 }
+if ($CertificateMode -and $Action -notin 'Install','All','CaTest') {
+    throw 'Select the certificate mode with Install, All or CaTest.'
+}
+if ($Action -eq 'CaTest' -and $CertificateMode -eq 'SelfSigned') { throw 'CaTest requires AD CS.' }
 if ($env:TF_LOG -or $env:TF_LOG_PATH -or $env:AZURE_CORE_LOG_LEVEL -eq 'debug' -or
     $DebugPreference -ne 'SilentlyContinue') {
     throw 'Disable debug/trace logs before reading credentials.'
@@ -54,7 +66,7 @@ if (!$IsWindows) {
 $lock = [IO.File]::Open((Join-Path $dir 'controller.lock'),'OpenOrCreate','ReadWrite','None')
 try {
     $context = @{
-        Directory=$dir; Lab=$lab; Credentials=$tf.credentials.value; Transport=@{}; HeadClientId=''
+        Directory=$dir; Lab=$lab; RequestedMode=$CertificateMode; Credentials=$tf.credentials.value; Transport=@{}; HeadClientId=''
     }
     $journal = Join-Path $dir 'state.json'
     if (Test-Path -LiteralPath $journal) {
@@ -96,6 +108,7 @@ try {
     Write-Host "Completed $Action. State $($context.Journal.phase). Evidence in .lab/$LabId/evidence.jsonl."
 } finally {
     $lock.Dispose()
+    if ($context -and $context['Issuer']) { $context.Issuer.Dispose() }
     $tf = $null
     $context = $null
 }

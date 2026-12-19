@@ -58,6 +58,9 @@ function Invoke-LabWorkflow {
 '@
     $env:TF_LOG = $env:TF_LOG_PATH = $env:AZURE_CORE_LOG_LEVEL = $null
     $install = @{Action='Install';LabId='lab-1234';AcceptHpcLicense=$true}
+    Expect-Failure { & $entry -Action CaTest -LabId lab-1234 -CertificateMode SelfSigned } '*requires AD CS*'
+    Expect-Failure { & $entry -Action Domain -LabId lab-1234 -CertificateMode Adcs } '*Select the certificate mode*'
+    Expect-Failure { & $entry -Action CaTest -LabId lab-1234 } '*No journal*'
     Expect-Failure { & $entry -Action All -LabId lab-1234 } '*-AcceptHpcLicense*'
     Expect-Failure { & $entry -Action Test -LabId lab-1234 } '*No journal*'
     $env:TF_LOG='trace'

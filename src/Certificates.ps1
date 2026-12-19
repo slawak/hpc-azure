@@ -7,7 +7,8 @@ function Get-LabCertificateThumbprint {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string] $Path,
-        [Parameter(Mandatory)] [ValidateLength(20, 128)] [string] $Password
+        [Parameter(Mandatory)] [ValidateLength(20, 128)] [string] $Password,
+        [Security.Cryptography.X509Certificates.X509Certificate2] $Issuer
     )
 
     $bytes = [IO.File]::ReadAllBytes($PSCmdlet.GetUnresolvedProviderPathFromPSPath($Path))
@@ -15,7 +16,8 @@ function Get-LabCertificateThumbprint {
         $bytes, $Password, [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
     )
     try {
-        Assert-LabCertificateProfile -Certificate $certificate
+        if ($Issuer) { Assert-IssuedLabCertificate -Certificate $certificate -Issuer $Issuer }
+        else { Assert-LabCertificateProfile -Certificate $certificate }
         if (!$certificate.HasPrivateKey) { throw 'Expected a private key in the lab PFX.' }
         return $certificate.Thumbprint
     } finally { $certificate.Dispose() }
@@ -46,6 +48,45 @@ function Export-LabPfx {
     return ,$builder.Encode()
 }
 
+# Self-signed and CA-issued certificates use precisely the same signed profile.
+# https://learn.microsoft.com/dotnet/api/system.security.cryptography.x509certificates.certificaterequest.createsigningrequest
+function New-LabHpcRequest {
+    param([Security.Cryptography.RSA] $Rsa)
+    # DER PrintableString CN=HN01, deterministic on Windows and Linux.
+    $subject = [Security.Cryptography.X509Certificates.X500DistinguishedName]::new(
+        [Convert]::FromBase64String('MA8xDTALBgNVBAMTBEhOMDE='))
+    $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
+        $subject, $Rsa, [Security.Cryptography.HashAlgorithmName]::SHA256,
+        [Security.Cryptography.RSASignaturePadding]::Pkcs1
+    )
+    $extensions = $request.CertificateExtensions
+    $extensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new(
+        $false, $false, 0, $true))
+    $extensions.Add([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new(
+        'DigitalSignature, KeyEncipherment', $true))
+    $eku = [Security.Cryptography.OidCollection]::new()
+    $null = $eku.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.1'))
+    $null = $eku.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.2'))
+    $extensions.Add([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($eku, $false))
+    $san = [Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+    foreach ($name in Get-LabCertificateDnsName) { $san.AddDnsName($name) }
+    $extensions.Add($san.Build())
+    return $request
+}
+
+function Write-LabKeyFile {
+    param([string] $Destination, [byte[]] $Bytes)
+    # CreateNew rejects existing files and symlinks. On Windows use a private parent directory.
+    $options = [IO.FileStreamOptions]::new()
+    $options.Mode = [IO.FileMode]::CreateNew
+    $options.Access = [IO.FileAccess]::Write
+    $options.Share = [IO.FileShare]::None
+    if (!$IsWindows) { $options.UnixCreateMode = [IO.UnixFileMode]'UserRead, UserWrite' }
+    $stream = [IO.FileStream]::new($destination, $options)
+    try { $stream.Write($Bytes, 0, $Bytes.Length) }
+    finally { $stream.Dispose() }
+}
+
 function New-LabCertificate {
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact='Low')]
     param(
@@ -60,37 +101,13 @@ function New-LabCertificate {
     $rsa = [Security.Cryptography.RSA]::Create(2048)
     $certificate = $null
     try {
-        $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
-            'CN=HN01', $rsa, [Security.Cryptography.HashAlgorithmName]::SHA256,
-            [Security.Cryptography.RSASignaturePadding]::Pkcs1
-        )
-        $extensions = $request.CertificateExtensions
-        $extensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new(
-            $false, $false, 0, $true))
-        $extensions.Add([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new(
-            'DigitalSignature, KeyEncipherment', $true))
-        $eku = [Security.Cryptography.OidCollection]::new()
-        $null = $eku.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.1'))
-        $null = $eku.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.2'))
-        $extensions.Add([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($eku, $false))
-        $san = [Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
-        foreach ($name in Get-LabCertificateDnsName) { $san.AddDnsName($name) }
-        $extensions.Add($san.Build())
-
+        $request = New-LabHpcRequest -Rsa $rsa
         $start = [DateTimeOffset]::UtcNow.AddMinutes(-5)
         $certificate = $request.CreateSelfSigned($start, $start.AddDays(90))
         Assert-LabCertificateProfile -Certificate $certificate
         $pfx = Export-LabPfx -Certificate $certificate -Rsa $rsa -Password $Password
 
-        # CreateNew rejects existing files and symlinks. On Windows use a private parent directory.
-        $options = [IO.FileStreamOptions]::new()
-        $options.Mode = [IO.FileMode]::CreateNew
-        $options.Access = [IO.FileAccess]::Write
-        $options.Share = [IO.FileShare]::None
-        if (!$IsWindows) { $options.UnixCreateMode = [IO.UnixFileMode]'UserRead, UserWrite' }
-        $stream = [IO.FileStream]::new($destination, $options)
-        try { $stream.Write($pfx, 0, $pfx.Length) }
-        finally { $stream.Dispose() }
+        Write-LabKeyFile -Destination $destination -Bytes $pfx
         return $certificate.Thumbprint
     } finally {
         if ($certificate) { $certificate.Dispose() }

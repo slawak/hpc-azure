@@ -23,3 +23,10 @@ crash.*
 .vscode/
 .idea/
 __pycache__/
+
+# Local CA material and signed requests
+*.crl
+*.csr
+*.req
+*.crt
+*.p7b

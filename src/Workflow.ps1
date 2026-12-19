@@ -1,4 +1,5 @@
-# Local state holds only public inventory bindings and successful phase IDs.
+. "$PSScriptRoot/Pki.ps1"
+# Journal includes public inventory bindings, CA/leaf receipts and phase IDs.
 # The separate PFX files are encrypted. Protect the entire directory and TF state.
 function Save-LabJournal {
     param($Context)
@@ -17,6 +18,9 @@ function Set-LabPhase {
 
 function Get-LabGeneration {
     param($Context,[ValidateSet('v1','v2')]$Generation,[switch]$Create)
+    if ($Context.Journal['certificate_mode'] -eq 'Adcs') {
+        return Get-AdcsLabGeneration -Context $Context -Generation $Generation -Create:$Create
+    }
     $file = Join-Path $Context.Directory "$Generation.pfx"
     $known = $Context.Journal.certs[$Generation]
     $password = $Context.Credentials.pfx_password
@@ -47,6 +51,7 @@ function Get-PhaseConfig {
     foreach ($name in 'lab_id','sql_fqdn','sql_admin','sql_private_ip','head_principal_id','admin_user','private_ips','domain_fqdn','domain_netbios') {
         $config[$name] = $Context.Lab.$name
     }
+    if ($Context.Journal['pki']) { $config.ca_thumbprint = $Context.Journal.pki.pin }
     $config.head_client_id = $Context.HeadClientId
     $config.node = $Node
     $config.action = $Action
@@ -99,7 +104,7 @@ function Invoke-LabStep {
             'Stage' {
                 $values.pfx_password = $Context.Credentials.pfx_password
                 $file = Join-Path $Context.Directory "$Generation.pfx"
-                if ((Get-LabCertificateThumbprint -Path $file -Password $values.pfx_password) -ne $config.thumbprint) {
+                if ((Get-LabCertificateThumbprint -Path $file -Password $values.pfx_password -Issuer $Context['Issuer']) -ne $config.thumbprint) {
                     throw 'Mismatched lab key.'
                 }
                 $values.pfx = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file))
@@ -260,7 +265,7 @@ function Switch-LabGeneration {
 }
 
 function Invoke-LabWorkflow {
-    param($Context,[ValidateSet('Domain','All','Install','Test','Rotate','Rollback','Retire')][string]$Action)
+    param($Context,[ValidateSet('Domain','CaTest','All','Install','Test','Rotate','Rollback','Retire')][string]$Action)
     $state = $Context.Journal
     if ($Action -in 'Domain','Install','All' -and $state.phase -eq 'joining') {
         Initialize-LabDomain $Context
@@ -271,6 +276,12 @@ function Invoke-LabWorkflow {
     } elseif ($Action -in 'Install','All' -and $state.phase -in 'domain','installing') {
         Confirm-LabDomain $Context
     }
+    if ($Action -eq 'CaTest') {
+        if ($state.phase -ne 'domain') { throw 'Run CaTest after Domain and before Install.' }
+        Confirm-LabDomain $Context
+    }
+    Initialize-LabCertificateMode -Context $Context -Action $Action
+    if ($Action -eq 'CaTest') { Invoke-LabCaProbe $Context; return }
     if ($Action -in 'Install','All' -and $state.phase -eq 'domain') { Set-LabPhase $Context 'installing' }
     if ($Action -eq 'All') {
         if ($state.phase -eq 'rollback') { throw 'Finish Rollback explicitly before continuing.' }
@@ -309,6 +320,7 @@ function Invoke-LabWorkflow {
             }
             if ($state.phase -ne 'retiring') { throw 'Retire requires successful v2 testing.' }
             foreach ($node in 'CN01','CN02','HN01') { Invoke-LabStep $Context $node Retire v2 v1 -Once }
+            if ($state['certificate_mode'] -eq 'Adcs') { Revoke-LabGeneration $Context v1 }
             Test-LabDeployment $Context v2
             $file = Join-Path $Context.Directory 'v1.pfx'
             if (Test-Path -LiteralPath $file) {
