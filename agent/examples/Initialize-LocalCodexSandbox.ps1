@@ -5,7 +5,7 @@
 .DESCRIPTION
     Run from a regular WSL PowerShell terminal. Commit .codex/config.toml.template
     and this generator. The generated .codex/config.toml is local to this checkout.
-    Rerun after changing an installed Codex or Node version, then start a new session.
+    Rerun after changing Codex, Node, PowerShell or Terraform, then start a new session.
 .EXAMPLE
     ./agent/examples/Initialize-LocalCodexSandbox.ps1
 #>
@@ -87,8 +87,16 @@ $azureLiteral = ConvertTo-Json -InputObject $azureDirectory -Compress
 $template = [IO.File]::ReadAllText($templatePath)
 $labProfile = ''
 if ($EnableLocalLab) {
-    if (!$TerraformPath) { throw 'Supply the path to the native Terraform 1.11.4 executable with -TerraformPath.' }
-    $terraform = Get-OperatorPath $TerraformPath -OutsideGit
+    if (!$TerraformPath) { $TerraformPath = (Get-Command terraform -CommandType Application).Source }
+    $terraformEntry = [IO.Path]::GetFullPath($TerraformPath, $PWD.ProviderPath)
+    if ($terraformEntry -ceq '/snap/bin/terraform') {
+        # The Snap command dispatches through snapd. Mount the package's native
+        # executable for this revision so the sandbox can run it directly.
+        $terraformEntry = '/snap/terraform/current/terraform'
+    }
+    $resolvedTerraform = & /usr/bin/realpath -e -- $terraformEntry
+    if ($LASTEXITCODE -or !$resolvedTerraform) { throw "Cannot resolve Terraform executable at $terraformEntry." }
+    $terraform = Get-OperatorPath $resolvedTerraform -OutsideGit
     if ([IO.Path]::GetFileName($terraform) -cne 'terraform' -or ![IO.File]::Exists($terraform)) {
         throw 'Use an installed Terraform executable named terraform.'
     }
@@ -176,6 +184,7 @@ if (![IO.File]::Exists($configPath) -or [IO.File]::ReadAllText($configPath) -cne
     ConfigPath = $configPath
     AzureConfigDirectory = $azureDirectory
     RuntimeExecutables = $runtimePaths.Count
+    TerraformExecutable = if ($EnableLocalLab) { $terraform }
     LocalLabLauncher = if ($EnableLocalLab) { $lab.Launcher }
     ProviderMirror = if ($EnableLocalLab) { $lab.Mirror }
 }

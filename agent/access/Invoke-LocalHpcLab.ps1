@@ -41,7 +41,10 @@ $env:PATH = (Split-Path -Parent $terraform) + ':/usr/bin:/bin'
 $env:TF_CLI_CONFIG_FILE = Get-OperatorPath $paths.TerraformConfig
 $env:TF_IN_AUTOMATION = '1'
 $version = (& $terraform version -json | ConvertFrom-Json).terraform_version
-if ($version -cne '1.11.4') { throw 'Use the reviewed Terraform 1.11.4 executable.' }
+if ($version -cnotmatch '\A\d+\.\d+\.\d+\z' -or [version]$version -lt [version]'1.11.4' -or
+    [version]$version -ge [version]'2.0.0') {
+    throw "Terraform $version is outside the local lab module's supported range (>= 1.11.4, < 2.0.0)."
+}
 
 if ($Action -eq 'Probe') {
     if (!$PSCmdlet.ShouldProcess($paths.Scratch, 'Probe local tooling and a private Unix socket')) { return }

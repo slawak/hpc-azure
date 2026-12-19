@@ -10,16 +10,15 @@ Nach dem einmaligen `Prepare` führt der Agent Plan, Apply, Installation, Rotati
 
 ## 1. Werkzeuge und Sandbox vorbereiten
 
-Verwende PowerShell ab 7.4, Codex in WSL, die Linux-Paketinstallation der Azure CLI unter `/opt/az` und eine native Installation von Terraform 1.11.4. Für PowerShell als Snap benötigt der Initialisierer zusätzlich `readelf` aus `binutils`. Halte eine geprüfte Betreiberkopie und eine separate, entbehrliche Codex-Kopie des Repositorys auf dem privaten WSL-Dateisystem bereit. Beginne die folgenden Befehle im Stamm der Betreiberkopie und ersetze die zwei Beispielpfade. Vermeide zusätzliche `--add-dir`-Freigaben in der Codex-Sitzung.
+Verwende PowerShell ab 7.4, Codex in WSL, die Linux-Paketinstallation der Azure CLI unter `/opt/az` und die installierte Terraform-Version im Bereich ab 1.11.4 bis unter 2.0.0. Der Initialisierer findet Terraform über `PATH` und löst bei Snap den Pfad zur nativen Binärdatei der installierten Revision auf. Mit `-TerraformPath` kannst du eine andere Installation auswählen. Für PowerShell als Snap braucht der Initialisierer `readelf` aus `binutils`. Halte eine geprüfte Betreiberkopie und eine separate, entbehrliche Codex-Kopie des Repositorys auf dem privaten WSL-Dateisystem bereit. Beginne die folgenden Befehle im Stamm der Betreiberkopie. Vermeide zusätzliche `--add-dir`-Freigaben in der Codex-Sitzung. [Terraform-Versionsanforderung](../infra/versions.tf)
 
 ```powershell
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $agentRepo = "$HOME/CodeWSL/hpc-azure-agent"
-$tf = "$HOME/.local/opt/terraform-1.11.4/terraform"
-$sandbox = ./agent/examples/Initialize-LocalCodexSandbox.ps1 -Workspace $agentRepo -EnableLocalLab -TerraformPath $tf
+$sandbox = ./agent/examples/Initialize-LocalCodexSandbox.ps1 -Workspace $agentRepo -EnableLocalLab
 $sandbox
-& $tf "-chdir=$PWD/infra" providers mirror -platform=linux_amd64 $sandbox.ProviderMirror
+& $sandbox.TerraformExecutable "-chdir=$PWD/infra" providers mirror -platform=linux_amd64 $sandbox.ProviderMirror
 ```
 
 Lege die Programme und den Mirror aus der Betreiberkopie an. Terraform verwendet im Agentenprofil ausschließlich den Dateisystem-Mirror. Das Initialisieren des Moduls prüft die Pakete anhand der eingecheckten Lockdatei. Prüfe beim Herunterladen die Signaturen der offiziellen Provider in der Ausgabe. [HashiCorp Provider-Mirror und Lockdatei](https://developer.hashicorp.com/terraform/cli/commands/providers/lock)
