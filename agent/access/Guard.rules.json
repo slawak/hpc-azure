@@ -8,6 +8,13 @@
         ]
       },
       {
+        "allOf": [
+          { "field": "type", "equals": "Microsoft.Network/networkSecurityGroups" },
+          { "field": "name", "notEquals": "[concat('nsg-', parameters('labId'), '-nodes')]" },
+          { "field": "name", "notEquals": "[concat('nsg-', parameters('labId'), '-sql')]" }
+        ]
+      },
+      {
         "field": "type",
         "in": [
           "Microsoft.Compute/virtualMachines/extensions",
@@ -58,7 +65,7 @@
               { "field": "Microsoft.Compute/virtualMachines/hardwareProfile.vmSize", "notIn": "[parameters('vmSizes')]" },
               { "field": "Microsoft.Compute/virtualMachines/storageProfile.imageReference.publisher", "notEquals": "MicrosoftWindowsServer" },
               { "field": "Microsoft.Compute/virtualMachines/storageProfile.imageReference.offer", "notEquals": "WindowsServer" },
-              { "field": "Microsoft.Compute/virtualMachines/storageProfile.imageReference.sku", "notLike": "2025-*" },
+              { "field": "Microsoft.Compute/virtualMachines/storageProfile.imageReference.sku", "notEquals": "2025-datacenter-g2" },
               { "field": "Microsoft.Compute/virtualMachines/storageProfile.osDisk.diskSizeGB", "greater": 256 },
               { "field": "Microsoft.Compute/virtualMachines/storageProfile.osDisk.managedDisk.storageAccountType", "in": ["UltraSSD_LRS", "PremiumV2_LRS"] },
               {
@@ -152,7 +159,7 @@
           { "field": "type", "equals": "Microsoft.Network/natGateways" },
           {
             "anyOf": [
-              { "field": "name", "notEquals": "[concat('nat-', parameters('labId'), '-egress')]" },
+              { "field": "name", "notEquals": "[concat('nat-', parameters('labId'))]" },
               {
                 "count": {
                   "field": "Microsoft.Network/natGateways/publicIpAddresses[*]",
@@ -172,6 +179,7 @@
           { "field": "type", "equals": "Microsoft.Network/privateEndpoints" },
           {
             "anyOf": [
+              { "field": "name", "notEquals": "[concat('pe-', parameters('labId'), '-sql')]" },
               { "count": { "field": "Microsoft.Network/privateEndpoints/manualPrivateLinkServiceConnections[*]" }, "greater": 0 },
               { "count": { "field": "Microsoft.Network/privateEndpoints/privateLinkServiceConnections[*]" }, "notEquals": 1 },
               {
@@ -198,8 +206,13 @@
         "allOf": [
           { "field": "type", "equals": "Microsoft.Network/privateDnsZones/virtualNetworkLinks" },
           {
-            "field": "Microsoft.Network/privateDnsZones/virtualNetworkLinks/virtualNetwork.id",
-            "notEquals": "[concat(parameters('labScope'), '/providers/Microsoft.Network/virtualNetworks/vnet-', parameters('labId'))]"
+            "anyOf": [
+              { "field": "name", "notEquals": "[concat('link-', parameters('labId'))]" },
+              {
+                "field": "Microsoft.Network/privateDnsZones/virtualNetworkLinks/virtualNetwork.id",
+                "notEquals": "[concat(parameters('labScope'), '/providers/Microsoft.Network/virtualNetworks/vnet-', parameters('labId'))]"
+              }
+            ]
           }
         ]
       },
@@ -256,6 +269,24 @@
               },
               { "field": "location", "notEquals": "[parameters('location')]" },
               { "field": "Microsoft.Sql/servers/databases/sku.name", "notIn": "[parameters('sqlSkus')]" },
+              {
+                "allOf": [
+                  { "field": "name", "equals": "HPCScheduler" },
+                  { "field": "Microsoft.Sql/servers/databases/sku.name", "notEquals": "S3" }
+                ]
+              },
+              {
+                "allOf": [
+                  { "field": "name", "in": ["HPCManagement", "HPCReporting", "HPCMonitoring"] },
+                  { "field": "Microsoft.Sql/servers/databases/sku.name", "notEquals": "S1" }
+                ]
+              },
+              {
+                "allOf": [
+                  { "field": "name", "in": ["HPCDiagnostics", "HPCHAStorage", "HPCHAWitness"] },
+                  { "field": "Microsoft.Sql/servers/databases/sku.name", "notEquals": "S0" }
+                ]
+              },
               { "field": "identity.type", "contains": "UserAssigned" }
             ]
           }

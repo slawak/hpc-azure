@@ -1,45 +1,27 @@
 #requires -Version 7.4
 <#
 .SYNOPSIS
-    Creates an agent-only working copy from the pinned original lab archive.
+    Build an isolated agent-only copy from this repository or the pinned original ZIP.
 .DESCRIPTION
-    Run as the isolated agent. No cloud login, Azure request or Terraform apply.
-    Only the original ZIP is trusted. For a directory input also compare its runtime files.
-    The existing resource group remains outside the agent's Terraform state.
+    No Azure login, provider startup or Terraform apply. The admin owns the resource group.
+    Uses the original controller and the matching Terraform module, checked file by file.
 .EXAMPLE
-    ./access/Initialize-AgentWorkspace.ps1 -Source ./HPC8364-ADCS-Labor.zip -Manifest ./agent.json -Destination ./lab
+    ./access/Initialize-AgentWorkspace.ps1 -Manifest $manifestPath -Destination $runtime
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Destination,
     [Parameter(Mandatory)][string]$Manifest,
-    [string]$ReleaseArchive
+    [string]$Source = (Join-Path $PSScriptRoot '../..'),
+    [string]$VmSize
 )
-
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-# Archive from 2026-12-18, branch main at 6e97e41. A short commit ID alone is insufficient.
-$releaseHash = '476e7f1025f492549e188b48bf85abee354b0888068b0a763569cdc952cb8913'
-$root = Get-Item -LiteralPath $Source -Force
-$target = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($Destination)
+. "$PSScriptRoot/Operator.Common.ps1"
+. "$PSScriptRoot/Lab.Source.ps1"
+if (Get-ChildItem 'Env:TF_CLI_ARGS*') { throw 'Clear Terraform argument overrides.' }
+$target = Get-OperatorPath $Destination -New -OutsideGit
 $parent = [IO.Path]::GetDirectoryName($target)
-if (!$parent -or !(Test-Path -LiteralPath $parent -PathType Container) -or (Test-Path -LiteralPath $target)) {
-    throw 'Destination must be new with an existing private parent directory.'
-}
-if ($root.PSIsContainer) {
-    if (!$ReleaseArchive) { $ReleaseArchive = Join-Path $root.Parent.FullName 'HPC8364-ADCS-Labor.zip' }
-    $archive = Get-Item -LiteralPath $ReleaseArchive
-} else {
-    if ($ReleaseArchive) { throw 'Use -ReleaseArchive only with an extracted source directory.' }
-    $archive = $root
-}
-if ($archive.PSIsContainer -or $archive.Length -gt 2MB) { throw 'Expected the original lab ZIP.' }
-$bytes = [IO.File]::ReadAllBytes($archive.FullName)
-if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)) -ne $releaseHash) {
-    throw 'Unrecognized release. Use the original unmodified HPC8364-ADCS-Labor.zip.'
-}
-
 $config = Get-Content -Raw -LiteralPath $Manifest | ConvertFrom-Json -AsHashtable
 if ($config.profile -cne 'Infra') { throw 'This workspace requires the Infra profile.' }
 foreach ($field in 'subscriptionId','tenantId','principalId','clientId') {
@@ -57,35 +39,17 @@ if ($config.resourceGroup -cne "rg-$($config.labId)" -or $config.clientId -eq $c
     throw 'Unexpected resource group, location, prefix or lab name binding.'
 }
 
-function Read-AgentRuntime {
-    # Never run git against an unpacked tree or copy a local .git, .lab, backend or tfstate.
-    $files = @{}
-    $stream = [IO.MemoryStream]::new($bytes,$false)
-    $zip = [IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Read)
-    try {
-        foreach ($entry in $zip.Entries) {
-            if ($entry.FullName -cnotmatch '\Ahpc-azure-ad/(Invoke-Lab\.ps1|\.gitignore|src/(?:guest/)?[A-Za-z0-9_-]+\.ps1|infra/(?:[A-Za-z0-9_-]+\.tf|\.terraform\.lock\.hcl))\z') { continue }
-            $name = $Matches[1]
-            if ($files.ContainsKey($name)) { throw "Duplicate entry $name." }
-            $reader = [IO.StreamReader]::new($entry.Open(),[Text.UTF8Encoding]::new($false,$true))
-            try { $files[$name] = $reader.ReadToEnd() } finally { $reader.Dispose() }
-            if ($root.PSIsContainer) {
-                $extracted = Join-Path $root.FullName $name
-                if (!(Test-Path -LiteralPath $extracted -PathType Leaf) -or
-                    ![string]::Equals([IO.File]::ReadAllText($extracted),$files[$name],[StringComparison]::Ordinal)) {
-                    throw "Extracted release differs from ZIP at $name."
-                }
-            }
-        }
-        foreach ($name in 'Invoke-Lab.ps1','.gitignore','src/Workflow.ps1','src/Pki.ps1','src/guest/Main.ps1',
-            'infra/main.tf','infra/sql.tf','infra/outputs.tf','infra/variables.tf','infra/.terraform.lock.hcl') {
-            if (!$files.ContainsKey($name)) { throw "Missing release file $name." }
-        }
-        return $files
-    } finally { $zip.Dispose(); $stream.Dispose() }
+$sizes = $config['vmSizes']
+if ($sizes -isnot [array] -or $sizes.Count -notin 1..4 -or
+    @($sizes | Where-Object { $_ -isnot [string] -or $_ -cnotmatch '\AStandard_[A-Za-z0-9_]{2,48}\z' }).Count) {
+    throw 'Manifest must list one to four approved Standard VM sizes.'
 }
+if (!$VmSize) {
+    $VmSize = if ('Standard_D4s_v5' -cin $sizes) { 'Standard_D4s_v5' } else { $sizes[0] }
+}
+if ($VmSize -cnotin $sizes) { throw 'Unapproved VM size.' }
 
-# This converter targets one immutable archive. Require a single match for every change.
+# This converter targets one reviewed release. Require a single match for every change.
 function Set-AgentBlock {
     param([string]$Pattern,[scriptblock]$Rewrite)
     $matchesFound = @(foreach ($path in $tfPaths) {
@@ -100,7 +64,7 @@ function Set-AgentBlock {
     $runtime[$targetPath] = $runtime[$targetPath].Remove($item.Index,$item.Length).Insert($item.Index,$updated)
 }
 
-$runtime = Read-AgentRuntime
+$runtime = Read-LabSource $Source
 $tfPaths = @($runtime.Keys | Where-Object { $_ -clike 'infra/*.tf' })
 $hcl = ($runtime[$tfPaths] -join "`n")
 if ($hcl -match '(?m)^\s*(backend|cloud|resource_providers_to_register)\s' -or
@@ -113,6 +77,8 @@ $variables = [ordered]@{
     subscription_id = $config.subscriptionId
     location = $config.location
     prefix = $config.prefix
+    vm_size = $VmSize
+    sql_admin_name = $config.identityName
 }
 foreach ($name in $variables.Keys) {
     if ($hcl -notmatch ('variable\s+"' + $name + '"')) { throw "Missing lab variable $name." }
@@ -129,6 +95,8 @@ data "azurerm_resource_group" "lab" {
   lifecycle {
     precondition {
       condition = (
+        var.vm_size == "$VmSize" &&
+        var.sql_admin_name == "$($config.identityName)" &&
         var.prefix == "$($config.prefix)" &&
         var.location == "$($config.location)" &&
         lower(var.subscription_id) == lower("$($config.subscriptionId)") &&
@@ -137,7 +105,7 @@ data "azurerm_resource_group" "lab" {
         lower(data.azurerm_client_config.current.client_id) == lower("$($config.clientId)") &&
         lower(data.azurerm_client_config.current.object_id) == lower("$($config.principalId)")
       )
-      error_message = "Wrong deployment, tenant, subscription or agent identity."
+      error_message = "Wrong lab, VM size, subscription, tenant or agent identity."
     }
     postcondition {
       condition = (
@@ -156,35 +124,18 @@ foreach ($path in $tfPaths) {
 Set-AgentBlock '(?m)^[ \t]*lab_id[ \t]*=[ \t]*"\$\{var\.prefix\}-\$\{random_id\.lab\.hex\}"[^\r\n]*' {
     '  lab_id = "' + $config.labId + '"'
 }
-# https://registry.terraform.io/providers/hashicorp/azurerm/4.50.0/docs#resource_provider_registrations
-Set-AgentBlock '(?ms)^provider\s+"azurerm"\s*\{.*?^\}' {
-    param($block)
-    $block = $block -creplace '(?m)^[ \t]*(?:resource_provider_registrations|skip_provider_registration)[ \t]*=[^\r\n]*\r?\n',''
-    return $block.Insert($block.IndexOf('{') + 1,"`n  resource_provider_registrations = `"none`"")
-}
-# The SQL administrator object ID still comes from data.azurerm_client_config.current.
-# https://registry.terraform.io/providers/hashicorp/azurerm/4.50.0/docs/resources/mssql_server
-Set-AgentBlock '(?ms)^resource\s+"azurerm_mssql_server"\s+"lab"\s*\{.*?^\}' {
-    param($block)
-    $namePattern = '(?m)^  name[ \t]*=[^\r\n]*'
-    $loginPattern = '(?m)^[ \t]+login_username[ \t]*=[^\r\n]+'
-    if ([regex]::Matches($block,$namePattern).Count -ne 1 -or [regex]::Matches($block,$loginPattern).Count -ne 1) {
-        throw 'Unexpected SQL declaration.'
-    }
-    $block = $block -creplace $namePattern,('  name = "' + $config.sqlServer + '"')
-    if ($block -cmatch 'login_username\s*=\s*var\.([A-Za-z0-9_]+)') {
-        $loginVariable = $Matches[1]
-        if ($variables.Contains($loginVariable)) { throw 'Conflicting SQL login variable.' }
-        $variables[$loginVariable] = $config.identityName
-    }
-    return $block -creplace $loginPattern,('    login_username = "' + $config.identityName + '"')
-}
+# No unused random suffix, no automatic ARM provider registration. SQL administration
+# already uses the identity from data.azurerm_client_config.current in the original HCL.
+Set-AgentBlock '(?ms)^resource\s+"random_id"\s+"lab"\s*\{.*?^\}' { '' }
+if ($hcl -notmatch 'resource_provider_registrations\s*=\s*"none"' -or
+    $hcl -notmatch 'login_username\s*=\s*var\.sql_admin_name\b' -or
+    $hcl -notmatch 'name\s*=\s*"sql-\$\{local\.lab_id\}"') { throw 'Unexpected provider or SQL name binding.' }
 
-if (!$PSCmdlet.ShouldProcess($target,'Create isolated Terraform runtime from verified HPC lab ZIP')) { return }
+if (!$PSCmdlet.ShouldProcess($target,'Create isolated Terraform runtime from verified HPC lab sources')) { return }
 $staging = Join-Path $parent ('.lab-init-' + [guid]::NewGuid().ToString('N'))
-$null = New-Item -ItemType Directory -Path $staging
+New-OperatorDirectory $staging
 try {
-    if (!$IsWindows) { [IO.File]::SetUnixFileMode($staging,[IO.UnixFileMode]'UserRead,UserWrite,UserExecute') }
+    Assert-OperatorPrivate $staging
     foreach ($path in $runtime.Keys) {
         $file = Join-Path $staging $path
         $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
@@ -196,7 +147,7 @@ try {
     & $terraform "-chdir=$staging/infra" fmt -no-color | Out-Null
     if ($LASTEXITCODE) { throw 'Terraform could not parse the generated module.' }
     [IO.Directory]::Move($staging,$target)
-    [pscustomobject]@{destination=$target; labId=$config.labId; group=$config.resourceGroup; releaseSha256=$releaseHash}
+    [pscustomobject]@{destination=$target; labId=$config.labId; group=$config.resourceGroup; vmSize=$VmSize; files=$runtime.Count}
 } finally {
     if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Force -Recurse }
 }

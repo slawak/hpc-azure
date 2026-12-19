@@ -51,8 +51,10 @@ function Invoke-AdminArm {
     }
     if ($status -eq 404 -and $Optional) { return }
     $json = @{}
-    if ($response.Content) {
-        try { $json = $response.Content | ConvertFrom-Json -AsHashtable -Depth 90 }
+    $content = $response.Content
+    if ($content -is [byte[]]) { $content = [Text.Encoding]::UTF8.GetString($content) }
+    if ($content) {
+        try { $json = $content | ConvertFrom-Json -AsHashtable -Depth 90 }
         catch { throw "Unexpected ARM response from $Method $Path ($status)." }
     }
     if ($ExpectDeny) {
@@ -60,8 +62,8 @@ function Invoke-AdminArm {
         # policy is never positive evidence. A successful PUT leaves an inert NSG for review.
         $id = [regex]::Escape($ExpectDeny)
         if ($status -eq 403 -and $json['error'] -and $json.error['code'] -eq 'RequestDisallowedByPolicy' -and
-            ($response.Content -match ('"policyAssignmentId"\s*:\s*"' + $id + '"') -or
-             $response.Content -match ('"policyAssignment"\s*:\s*\{[^{}]*?"id"\s*:\s*"' + $id + '"'))) { return }
+            ($content -match ('"policyAssignmentId"\s*:\s*"' + $id + '"') -or
+             $content -match ('"policyAssignment"\s*:\s*\{[^{}]*?"id"\s*:\s*"' + $id + '"'))) { return }
         throw "Expected deny by $ExpectDeny. Access blocked. Inspect the reserved probe NSG and policy propagation."
     }
     if ($status -lt 200 -or $status -ge 300) {

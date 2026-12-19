@@ -62,7 +62,6 @@ function Test-GuardCondition($Node, $Record) {
         'equals'    { return $actual -eq $expected }
         'notEquals' { return $actual -ne $expected }
         'contains'  { return [string]$actual -like "*$expected*" }
-        'notLike'   { return $actual -notlike $expected }
         'in'        { return $actual -in $expected }
         'notIn'     { return $actual -notin $expected }
         'greater'   { return $actual -gt $expected }
@@ -80,22 +79,40 @@ function Assert-Guard($Label,$Fixture,[bool]$Denied) {
 $lab = $parameters.labId
 $scope = $parameters.labScope
 $region = $parameters.location
+# Read the actual declarations for tests that would otherwise mirror a typo
+# in policy. Only consume fixed strings from this module, never execute HCL.
+function Get-FixtureLiteral($File,$Type,$Label,$Field='name') {
+    $hcl = Get-Content -Raw -LiteralPath "$PSScriptRoot/../../infra/$File.tf"
+    $pattern = '(?ms)^resource "' + $Type + '" "' + $Label + '"\s*\{(.*?)^\}'
+    $block = [regex]::Matches($hcl,$pattern)
+    if ($block.Count -ne 1) { throw "Missing or ambiguous fixture for $Type.$Label" }
+    $indent = if ($Field -eq 'name') { '  ' } else { '    ' }
+    $property = '(?m)^' + $indent + $Field + '[ \t]*=[ \t]*"([^"]+)"'
+    $values = [regex]::Matches($block[0].Groups[1].Value,$property)
+    if ($values.Count -ne 1) { throw "Expected a unique $Type.$Label.$Field declaration" }
+    return $values[0].Groups[1].Value.Replace('${local.lab_id}',$lab)
+}
+$serverName = Get-FixtureLiteral sql azurerm_mssql_server lab
+$vnetName = Get-FixtureLiteral network azurerm_virtual_network lab
+$pipName = Get-FixtureLiteral network azurerm_public_ip egress
+$diskName = Get-FixtureLiteral compute azurerm_managed_disk directory
+$vmName = Get-FixtureLiteral compute azurerm_windows_virtual_machine node
 $vmType = 'Microsoft.Compute/virtualMachines'
 $vm = @{
     type=$vmType; location=$region
     "$vmType/hardwareProfile.vmSize"='Standard_D2s_v5'
-    "$vmType/storageProfile.imageReference.publisher"='MicrosoftWindowsServer'
-    "$vmType/storageProfile.imageReference.offer"='WindowsServer'
-    "$vmType/storageProfile.imageReference.sku"='2025-datacenter-azure-edition'
+    "$vmType/storageProfile.imageReference.publisher"=Get-FixtureLiteral compute azurerm_windows_virtual_machine node publisher
+    "$vmType/storageProfile.imageReference.offer"=Get-FixtureLiteral compute azurerm_windows_virtual_machine node offer
+    "$vmType/storageProfile.imageReference.sku"=Get-FixtureLiteral compute azurerm_windows_virtual_machine node sku
 }
 foreach ($hostName in 'dc01','cn01','cn02','hn01') {
-    $vm.name = "$lab-$hostName"
+    $vm.name = $vmName.Replace('${lower(each.key)}',$hostName)
     Assert-Guard $hostName $vm $false
 }
 $diskAlias = "$vmType/storageProfile.dataDisks[*]"
 $vm[$diskAlias] = @(@{
     "$diskAlias.createOption"='Attach'
-    "$diskAlias.managedDisk.id"="$scope/providers/Microsoft.Compute/disks/disk-$lab-adds"
+    "$diskAlias.managedDisk.id"="$scope/providers/Microsoft.Compute/disks/$diskName"
 })
 Assert-Guard 'head must not attach AD disk' $vm $true
 $vm.name = "$lab-dc01"
@@ -137,38 +154,48 @@ Assert-Guard 'large disk' @{type='Microsoft.Compute/disks';location=$region;'Mic
 
 $nsg = @{type='Microsoft.Network/networkSecurityGroups';location=$region;name="deny-probe-$lab"}
 Assert-Guard 'admin deny probe' $nsg $true
-$nsg.name="nsg-$lab-nodes"
+$nsg.name=Get-FixtureLiteral security azurerm_network_security_group nodes
 Assert-Guard 'regular NSG' $nsg $false
+$nsg.name=Get-FixtureLiteral security azurerm_network_security_group sql
+Assert-Guard 'SQL NSG' $nsg $false
+$nsg.name="nsg-$lab-extra"
+Assert-Guard 'extra NSG' $nsg $true
 $nic = @{type='Microsoft.Network/networkInterfaces';location=$region}
 $ipAlias = "$($nic.type)/ipConfigurations[*]"
 $nic[$ipAlias] = @(@{},@{})
 Assert-Guard 'private NIC' $nic $false
 $nic[$ipAlias][1]["$ipAlias.publicIPAddress"] = @{id='pip'}
 Assert-Guard 'second NIC config with PIP' $nic $true
-$network = @{type='Microsoft.Network/virtualNetworks';location=$region;name="vnet-$lab"}
+$network = @{type='Microsoft.Network/virtualNetworks';location=$region;name=$vnetName}
 Assert-Guard 'vnet' $network $false
 $network["$($network.type)/virtualNetworkPeerings[*]"] = @(@{})
 Assert-Guard 'inline peering' $network $true
 Assert-Guard 'child peering' @{type='Microsoft.Network/virtualNetworks/virtualNetworkPeerings'} $true
 $pip = @{
-    type='Microsoft.Network/publicIPAddresses';location=$region;name="pip-$lab-egress"
+    type='Microsoft.Network/publicIPAddresses';location=$region;name=$pipName
     'Microsoft.Network/publicIPAddresses/sku.name'='Standard'
     'Microsoft.Network/publicIPAddresses/publicIPAllocationMethod'='Static'
 }
 Assert-Guard 'outbound IP' $pip $false
 $pip.name = "pip-$lab-extra"
 Assert-Guard 'extra public IP' $pip $true
-$nat = @{type='Microsoft.Network/natGateways';location=$region;name="nat-$lab-egress"}
+$nat = @{type='Microsoft.Network/natGateways';location=$region;name=Get-FixtureLiteral network azurerm_nat_gateway egress}
 Assert-Guard 'NAT before binding' $nat $false
+$otherNat=$nat.Clone()
+$otherNat.name="nat-$lab-egress"
+Assert-Guard 'incorrect NAT suffix' $otherNat $true
 $natAlias = "$($nat.type)/publicIpAddresses[*]"
-$nat[$natAlias] = @(@{"$natAlias.id"="$scope/providers/Microsoft.Network/publicIPAddresses/pip-$lab-egress"})
+$nat[$natAlias] = @(@{"$natAlias.id"="$scope/providers/Microsoft.Network/publicIPAddresses/$pipName"})
 Assert-Guard 'NAT explicit IP' $nat $false
 $nat[$natAlias][0]["$natAlias.id"] = 'foreign'
 Assert-Guard 'NAT other IP' $nat $true
-$pe = @{type='Microsoft.Network/privateEndpoints';location=$region}
+$pe = @{type='Microsoft.Network/privateEndpoints';location=$region;name=Get-FixtureLiteral sql azurerm_private_endpoint sql}
 $conn = "$($pe.type)/privateLinkServiceConnections[*]"
-$pe[$conn] = @(@{"$conn.privateLinkServiceId"="$scope/providers/Microsoft.Sql/servers/sql-$lab"})
+$pe[$conn] = @(@{"$conn.privateLinkServiceId"="$scope/providers/Microsoft.Sql/servers/$serverName"})
 Assert-Guard 'PE to lab SQL' $pe $false
+$otherPe=$pe.Clone()
+$otherPe.name="pe-$lab-extra"
+Assert-Guard 'additional private endpoint' $otherPe $true
 $pe["$($pe.type)/manualPrivateLinkServiceConnections[*]"] = @(@{})
 Assert-Guard 'manual private link' $pe $true
 $pe.Remove("$($pe.type)/manualPrivateLinkServiceConnections[*]")
@@ -178,18 +205,18 @@ $pe[$conn] = @($pe[$conn][1])
 Assert-Guard 'PE to different target' $pe $true
 $pe[$conn] = @()
 Assert-Guard 'no automatic target' $pe $true
-$dns = @{type='Microsoft.Network/privateDnsZones';location='global';name='privatelink.database.windows.net'}
+$dns = @{type='Microsoft.Network/privateDnsZones';location='global';name=Get-FixtureLiteral sql azurerm_private_dns_zone sql}
 Assert-Guard 'global private DNS' $dns $false
 $dns.name = 'external.example'
 Assert-Guard 'unrelated private DNS' $dns $true
-$link = @{type='Microsoft.Network/privateDnsZones/virtualNetworkLinks';location='global'}
-$link["$($link.type)/virtualNetwork.id"] = "$scope/providers/Microsoft.Network/virtualNetworks/vnet-$lab"
+$link = @{type='Microsoft.Network/privateDnsZones/virtualNetworkLinks';location='global';name=Get-FixtureLiteral sql azurerm_private_dns_zone_virtual_network_link sql}
+$link["$($link.type)/virtualNetwork.id"] = "$scope/providers/Microsoft.Network/virtualNetworks/$vnetName"
 Assert-Guard 'lab VNet link' $link $false
 $link["$($link.type)/virtualNetwork.id"] = 'external'
 Assert-Guard 'external VNet link' $link $true
 
 $server = @{
-    type='Microsoft.Sql/servers';name="sql-$lab";location=$region
+    type='Microsoft.Sql/servers';name=$serverName;location=$region
     'Microsoft.Sql/servers/publicNetworkAccess'='Disabled'
     'Microsoft.Sql/servers/administrators.azureADOnlyAuthentication'='true'
     'Microsoft.Sql/servers/administrators.sid'=$parameters.sqlAdminObjectId
@@ -209,10 +236,16 @@ Assert-Guard 'admin subresource' @{type='Microsoft.Sql/servers/administrators';'
 Assert-Guard 'SQL firewall rule' @{type='Microsoft.Sql/servers/firewallRules'} $true
 $db = @{type='Microsoft.Sql/servers/databases';location=$region;name='master'}
 Assert-Guard 'SQL master' $db $false
-foreach ($database in 'HPCManagement','HPCScheduler','HPCReporting','HPCDiagnostics','HPCMonitoring','HPCHAStorage','HPCHAWitness') {
-    $db.name=$database
-    $db['Microsoft.Sql/servers/databases/sku.name']='S1'
-    Assert-Guard $database $db $false
+$sqlText = Get-Content -Raw -LiteralPath "$PSScriptRoot/../../infra/sql.tf"
+$databases = [regex]::Matches($sqlText,'(?m)^    (HPC\w+)\s*=\s*"(S\d+)"')
+if ($databases.Count -ne 7) { throw 'Expected seven database SKU mappings in Terraform' }
+foreach ($database in $databases) {
+    $db.name=$database.Groups[1].Value
+    $sku=$database.Groups[2].Value
+    $db['Microsoft.Sql/servers/databases/sku.name']=$sku
+    Assert-Guard $db.name $db $false
+    $db['Microsoft.Sql/servers/databases/sku.name']=if ($sku -eq 'S3') { 'S0' } else { 'S3' }
+    Assert-Guard "$($db.name) wrong tier" $db $true
 }
 $db['Microsoft.Sql/servers/databases/sku.name']='P15'
 Assert-Guard 'expensive SQL' $db $true

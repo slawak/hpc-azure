@@ -49,6 +49,82 @@ function Expect-Failure([scriptblock]$Block,[string]$pattern) {
     }
     throw "Expected $pattern"
 }
+function Test-JoinedController {
+    # Untouched entry point and ARM client. Simulate an existing domain, a
+    # denied optional Graph lookup, the Terraform inventory and HTTP responses.
+    $src = (Resolve-Path "$PSScriptRoot/../..").Path
+    $temp = Join-Path $env:TEST_ROOT 'controller'
+    $id = $inputSpec.labId
+    $work = Join-Path $temp ".lab/$id"
+    $null = [IO.Directory]::CreateDirectory($work)
+    Copy-Item "$src/Invoke-Lab.ps1" $temp
+    Copy-Item "$src/src" $temp -Recurse
+    $inventory = @{
+        subscription_id=$inputSpec.subscriptionId;resource_group=$inputSpec.resourceGroup
+        lab_id=$id;location='westeurope';domain_fqdn='hpc.test';domain_netbios='HPCLAB'
+        admin_user='localAdmin';head_principal_id=[guid]::NewGuid().ToString()
+        sql_admin='lab';sql_private_ip='10.77.1.10';sql_fqdn='lab.database.windows.net'
+        private_ips=@{DC01='10.77.0.4';HN01='10.77.0.10';CN01='10.77.0.11';CN02='10.77.0.12'}
+        vm_ids=@{};vm_names=@{}
+    }
+    $machines = foreach ($node in 'DC01','HN01','CN01','CN02') {
+        $inventory.vm_ids[$node] = [guid]::NewGuid().ToString()
+        $inventory.vm_names[$node] = "$id-$($node.ToLowerInvariant())"
+        "$node=$($inventory.vm_ids[$node])"
+    }
+    @{
+        phase='domain';lab=$id;subscription=$inventory.subscription_id;group=$inventory.resource_group
+        identity=$inventory.head_principal_id;sql=$inventory.sql_fqdn;machines=$machines -join ','
+        done=@();certs=@{};restart=@{}
+    } | ConvertTo-Json | Set-Content -LiteralPath "$work/state.json"
+    function terraform {
+        if ($args.Count -ne 3 -or $args[0] -ne "-chdir=$temp/infra" -or $args[1] -ne 'output' -or
+            $args[2] -ne '-json') { throw 'Unexpected Terraform command' }
+        $global:LASTEXITCODE=0
+        @{lab=@{value=$inventory};credentials=@{sensitive=$true;value=@{setup_password='fixture-only'}}} |
+            ConvertTo-Json -Depth 6
+    }
+    $counts = @{inventory=0;commands=0;deleted=0}
+    function Start-Sleep { param($Seconds) }
+    function Invoke-WebRequest {
+        param($Method,$Uri,$Headers,$Body,$MaximumRedirection)
+        if ($Headers.Authorization -ne 'Bearer token-fixture' -or $MaximumRedirection -ne 0 -or
+            $Uri -notmatch '/virtualMachines/hpc-aaaa1111-(dc01|hn01|cn01|cn02)[/?]') {
+            throw 'Unexpected ARM operation.'
+        }
+        $name = $Matches[1].ToUpperInvariant()
+        $response = @{StatusCode=200; Content=''; Headers=@{}}
+        if ($Uri -notmatch '/runCommands/') {
+            if ($Method -ne 'GET') { throw 'Inventory must be read only' }
+            $counts.inventory++
+            $properties = @{vmId=$inventory.vm_ids[$name];osProfile=@{computerName=$name};provisioningState='Succeeded'}
+            $response.Content = @{properties=$properties} | ConvertTo-Json -Depth 5
+        } elseif ($Method -eq 'PUT') {
+            $counts.commands++
+            $response.StatusCode=202
+        } elseif ($Method -eq 'DELETE') {
+            $counts.deleted++
+            $response.StatusCode=204
+        } elseif ($Uri.EndsWith('&$expand=instanceView')) {
+            $actionName = if ($name -eq 'DC01') { 'DirectoryCheck' } else { 'DomainCheck' }
+            $payload = @{node=$name;action=$actionName;data=@{ready=$true}} | ConvertTo-Json
+            $blob = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($payload))
+            $view = @{executionState='Succeeded';exitCode=0;output="LAB_RESULT:$blob"}
+            $response.Content = @{properties=@{instanceView=$view;provisioningState='Succeeded'}} | ConvertTo-Json -Depth 6
+        } else { $response.StatusCode=404 }
+        return $response
+    }
+    $PSNativeCommandUseErrorActionPreference = $true
+    $captured = & "$temp/Invoke-Lab.ps1" -LabId $id -Action Domain *>&1
+    if ($counts.inventory -ne 4 -or $counts.commands -ne 4 -or $counts.deleted -ne 4 -or
+        "$captured" -match 'token-fixture|fixture-only' -or !(Test-Path "$env:TEST_ROOT/graph-denied")) {
+        throw 'Controller or token isolation failed.'
+    }
+    . "$temp/src/Azure.ps1"
+    $null = New-Item "$env:TEST_ROOT/fail" -ItemType File
+    $token = Get-OperatorToken $inventory.subscription_id 'https://database.windows.net/'
+    if ($token -cne 'token-fixture') { throw 'SQL token renewal failed in original ARM client.' }
+}
 $previous = @{}
 try {
     foreach ($k in $envFixture.Keys) {
@@ -83,6 +159,7 @@ case "$1" in
         echo 'token-fixture'
     else exit 8; fi
     ;;
+ ad) echo "unavailable" > "$TEST_ROOT/graph-denied"; exit 9;;
  *) exit 10;;
 esac
 '@ | Set-Content -LiteralPath "$dir/az"
@@ -109,6 +186,11 @@ if ($LASTEXITCODE -or $token -cne 'token-fixture') { throw 'Renewal failed' }
         if ($LASTEXITCODE) { throw 'Long-run renewal failed' }
     } *>&1
     if ($observed -or $fixture.requests -ne 3) { throw 'Unexpected output or retry count' }
+    if (Test-Path "$PSScriptRoot/../../Invoke-Lab.ps1") {
+        $observed = & $entry -Manifest $file -Run { Test-JoinedController } *>&1
+        if ($observed -or $fixture.requests -ne 5) { throw 'Unexpected joined controller output or retry count' }
+        Write-Host 'PASS original Domain controller, four VM reads and commands, Graph fallback and SQL token renewal (mock ARM/CLI)'
+    }
     if ((Test-Path (Get-Content "$dir/cache")) -or $env:AZURE_CONFIG_DIR -or $env:ARM_CLIENT_SECRET -ne 'preexisting-secret' -or
         $env:ARM_OIDC_TOKEN -ne 'old') { throw 'Session leaked' }
     foreach ($key in 'iss','sub','aud','exp','iat','run_id','repository_owner_id','repository_id','ref','environment','event_name','sha') {

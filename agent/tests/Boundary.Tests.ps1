@@ -21,6 +21,9 @@ function Invoke-WebRequest {
     if ($id.EndsWith($spec.controlResourceGroup)) {
         return @{StatusCode=$http;Content='{"error":{"code":"AuthorizationFailed"}}'}
     }
+    if ($id.EndsWith('/instanceView')) {
+        return @{StatusCode=$viewHttp;Content=[Text.Encoding]::UTF8.GetBytes('{"statuses":[{"code":"PowerState/running"}]}')}
+    }
     $body=@{id=$id;location=$spec.location}
     if ($id.Contains('/virtualMachines/')) {
         $node=$id.Split('-')[-1].ToUpperInvariant()
@@ -44,6 +47,9 @@ try {
     Test-Smoke
     $spec.profile='Operate'
     $principal=$spec.headId
+    $viewHttp=403
+    Test-Smoke '*Cannot read VM instanceView*'
+    $viewHttp=200
     Test-Smoke
     $principal=[guid]::NewGuid().ToString()
     Test-Smoke '*head identity changed*'

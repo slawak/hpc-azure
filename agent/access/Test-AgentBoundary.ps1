@@ -11,17 +11,23 @@ if ($target.subscriptionId -ne $env:ARM_SUBSCRIPTION_ID -or $target.tenantId -ne
     $target.resourceGroup -cne "rg-$($target.labId)" -or
     $target.controlResourceGroup -cnotmatch '\Arg-hpcctl-[0-9a-f]{8}\z') { throw 'Unexpected probe target.' }
 
-function Read-BoundaryObject([string]$Id,[string]$Version,[switch]$ExpectForbidden) {
+function Read-BoundaryObject([string]$Id,[string]$Version,[switch]$ExpectForbidden,[switch]$InstanceView) {
     $request = @{
         Uri="https://management.azure.com$($Id)?api-version=$Version"; Authentication='Bearer'; Token=$bearer
         Method='GET'; MaximumRedirection=0; SkipHttpErrorCheck=$true; TimeoutSec=60; Verbose=$false; Debug=$false
     }
     try { $response = Invoke-WebRequest @request }
     catch { throw 'Azure boundary probe interrupted.' }
-    $body = $response.Content | ConvertFrom-Json -AsHashtable
+    $content = $response.Content
+    if ($content -is [byte[]]) { $content = [Text.Encoding]::UTF8.GetString($content) }
+    $body = $content | ConvertFrom-Json -AsHashtable
     if ($ExpectForbidden) {
         if ($response.StatusCode -ne 403 -or $body.error.code -ne 'AuthorizationFailed') {
             throw 'Expected an explicit authorization denial on the control group.'
+        }
+    } elseif ($InstanceView) {
+        if ($response.StatusCode -ne 200 -or !$body['statuses']) {
+            throw 'Cannot read VM instanceView. Verify the Operate role before restarting a VM.'
         }
     } elseif ($response.StatusCode -ne 200 -or $body.id -ne $Id) {
         throw 'Expected permitted read on the target.'
@@ -40,6 +46,7 @@ try {
     if ($target.profile -eq 'Operate') {
         foreach ($node in 'DC01','HN01','CN01','CN02') {
             $id = "$lab/providers/Microsoft.Compute/virtualMachines/$($target.labId)-$($node.ToLowerInvariant())"
+            $null = Read-BoundaryObject "$id/instanceView" '2025-04-01' -InstanceView
             $vm = Read-BoundaryObject $id '2025-04-01'
             if ($vm.properties.vmId -ne $target.vmIds[$node] -or $vm.properties.osProfile.computerName -ne $node -or
                 ($node -eq 'HN01' -and $vm.identity.principalId -ne $target.headId)) {

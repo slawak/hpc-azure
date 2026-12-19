@@ -2,9 +2,6 @@
 [CmdletBinding()]
 param([string]$LabZip)
 
-# Synthetic contract test. No Azure credentials or original HPC release are needed.
-# The pinned production converter is never changed. Only a temporary test copy
-# is bound to the fixture ZIP, which cannot be used against the production copy.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if (!(Get-Command terraform -CommandType Application -ErrorAction SilentlyContinue)) {
@@ -12,12 +9,10 @@ if (!(Get-Command terraform -CommandType Application -ErrorAction SilentlyContin
 }
 $converter = Join-Path $PSScriptRoot '../access/Initialize-AgentWorkspace.ps1'
 $fixture = [IO.Directory]::CreateTempSubdirectory('hpc-workspace-').FullName
-$sample = Join-Path $fixture 'fixture/hpc-azure-ad'
-$zip = Join-Path $fixture 'fixture/HPC8364-ADCS-Labor.zip'
-$script = Join-Path $fixture 'synthetic-only.ps1'
 $target = Join-Path $fixture 'fresh lab'
 $json = Join-Path $fixture 'manifest.json'
 $manifest = @{
+    vmSizes=@('Standard_D2s_v5','Standard_D4s_v5')
     profile='Infra'; prefix='hpcad8364'; labId='hpcad8364-0123abcd'
     identityName='id-agent-hpcad8364-0123abcd'; sqlServer='sql-hpcad8364-0123abcd'
     subscriptionId=[guid]::NewGuid().ToString(); tenantId=[guid]::NewGuid().ToString()
@@ -29,103 +24,36 @@ function Expect-Error($Block,$Pattern) {
     try { & $Block } catch { if ($_.Exception.Message -like $Pattern) { return }; throw }
     throw "Expected $Pattern"
 }
-function Get-TestSnapshot {
-    if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip }
-    [IO.Compression.ZipFile]::CreateFromDirectory($sample,$zip,'Optimal',$true)
-    $fixtureHash = (Get-FileHash -LiteralPath $zip).Hash
-    $source = (Get-Content -Raw -LiteralPath $converter).Replace(
-        '476e7f1025f492549e188b48bf85abee354b0888068b0a763569cdc952cb8913',$fixtureHash)
-    [IO.File]::WriteAllText($script,$source)
-}
 try {
-    foreach ($directory in 'src/guest','infra','.lab','.git','.github') {
-        $null = [IO.Directory]::CreateDirectory((Join-Path $sample $directory))
-    }
-    foreach ($file in 'src/Workflow.ps1','src/Pki.ps1','src/guest/Main.ps1','Invoke-Lab.ps1','.gitignore',
-         'infra/.terraform.lock.hcl','.git/config','.lab/state.json','.github/workflow.yml',
-         'infra/terraform.tfstate','infra/foreign.auto.tfvars','infra/plan.tfplan') {
-        [IO.File]::WriteAllText((Join-Path $sample $file),'# synthetic fixture')
-    }
-    @'
-provider "azurerm" {
-  features {}
-  resource_provider_registrations = "core"
-  subscription_id = var.subscription_id
-}
-data "azurerm_client_config" "current" {}
-locals {
-  lab_id         = "${var.prefix}-${random_id.lab.hex}"
-}
-resource "azurerm_resource_group" "lab" {
-  name     = "rg-${local.lab_id}"
-  location = var.location
-}
-'@ | Set-Content "$sample/infra/main.tf"
-    @'
-variable "subscription_id" { type = string }
-variable "location" { type = string }
-variable "prefix" { type = string }
-variable "sql_admin" { type = string }
-'@ | Set-Content "$sample/infra/variables.tf"
-    @'
-resource "azurerm_mssql_server" "lab" {
-  name = "lab-${local.lab_id}"
-  resource_group_name = azurerm_resource_group.lab.name
-  azuread_administrator {
-    login_username = var.sql_admin
-    object_id = data.azurerm_client_config.current.object_id
-  }
-}
-'@ | Set-Content "$sample/infra/sql.tf"
-    @'
-output "lab" {
-  value = {
-    resource_group = azurerm_resource_group.lab.name
-    location = azurerm_resource_group.lab.location
-    lab_id = local.lab_id
-    sql_admin = var.sql_admin
-  }
-}
-'@ | Set-Content "$sample/infra/outputs.tf"
-    Get-TestSnapshot
     $manifest | ConvertTo-Json | Set-Content $json
-    $options = @{Manifest=$json;Source=$zip;Destination=$target}
-    Expect-Error { & $converter @options } '*Unrecognized release*'
-    Assert-Test (!(Test-Path -LiteralPath $target)) 'Untrusted input produced a workspace.'
-    if ($LabZip) {
-        # The real converter and the original archive. Only terraform fmt runs.
-        $copy = Join-Path $fixture 'verified-copy'
-        $null = & $converter -Source $LabZip -Manifest $json -Destination $copy
-        $actual = (Get-Content -Raw "$copy/infra/*.tf") -join "`n"
-        Assert-Test ($actual -notmatch 'resource\s+"azurerm_resource_group"' -and
-            $actual -notmatch '(?<![.\w])azurerm_resource_group\.lab' -and
-            $actual -match 'data\.azurerm_resource_group\.lab\.name' -and
-            $actual -match 'resource_provider_registrations\s*=\s*"none"' -and
-            $actual.Contains($manifest.sqlServer) -and $actual.Contains($manifest.identityName)) 'Unexpected actual module'
-        & terraform "-chdir=$copy/infra" fmt -check -no-color
-        Assert-Test ($LASTEXITCODE -eq 0) 'Invalid actual module formatting'
-        Write-Host 'PASS original pinned HPC ZIP conversion, HCL names and formatting'
-    } else { Write-Host 'SKIP actual lab conversion. Supply -LabZip with the original HPC8364-ADCS-Labor.zip.' }
-    $result = & $script @options
-    Assert-Test ($result.labId -eq $manifest.labId) 'Unexpected deployment'
-    foreach ($file in '.git','.lab','.github','infra/terraform.tfstate','infra/foreign.auto.tfvars','infra/plan.tfplan') {
-        Assert-Test (!(Test-Path -LiteralPath (Join-Path $target $file))) "Copied unexpected $file"
-    }
+    $options = @{Manifest=$json; Destination=$target}
+    $result = & $converter @options
+    Assert-Test ($result.labId -ceq $manifest.labId -and $result.files -eq 26) 'Unexpected deployment'
     $hcl = (Get-Content -Raw "$target/infra/*.tf") -join "`n"
     Assert-Test ($hcl -notmatch 'resource\s+"azurerm_resource_group"' -and
         $hcl -notmatch '(?<![.\w])azurerm_resource_group\.lab' -and
         $hcl -match 'data "azurerm_resource_group" "lab"' -and
         $hcl -match 'data\.azurerm_resource_group\.lab\.name' -and
         $hcl -match 'resource_provider_registrations\s*=\s*"none"' -and
-        $hcl -notmatch 'registrations\s*=\s*"core"') 'RG ownership or provider registration failed'
-    foreach ($name in 'subscriptionId','clientId','tenantId','principalId','labId','sqlServer','identityName','resourceGroup') {
+        $hcl -notmatch 'random_id' -and $hcl -match 'login_username\s*=\s*var.sql_admin_name') 'RG ownership or SQL registration failed'
+    foreach ($name in 'subscriptionId','clientId','tenantId','principalId','labId','identityName','resourceGroup') {
         Assert-Test ($hcl.Contains($manifest[$name])) "Missing binding $name"
     }
     $vars = Get-Content -Raw "$target/infra/agent.auto.tfvars.json" | ConvertFrom-Json
-    Assert-Test ($vars.sql_admin -eq $manifest.identityName -and $vars.prefix -eq $manifest.prefix -and
-        $vars.location -eq $manifest.location -and $vars.subscription_id -eq $manifest.subscriptionId) 'Missing variable'
+    Assert-Test ($vars.sql_admin_name -ceq $manifest.identityName -and $vars.prefix -ceq $manifest.prefix -and
+        $vars.vm_size -ceq 'Standard_D4s_v5' -and $vars.location -ceq $manifest.location -and
+        $vars.subscription_id -eq $manifest.subscriptionId) 'Missing variable'
     & terraform "-chdir=$target/infra" fmt -check -no-color
     Assert-Test ($LASTEXITCODE -eq 0) 'Invalid Terraform formatting'
+    if ($LabZip) {
+        $copy = Join-Path $fixture 'from-archive'
+        $null = & $converter -Source $LabZip -Manifest $json -Destination $copy
+        foreach ($file in Get-ChildItem -LiteralPath $target -Recurse -Force -File) {
+            $rel = [IO.Path]::GetRelativePath($target,$file.FullName)
+            Assert-Test ((Get-FileHash $file.FullName).Hash -eq (Get-FileHash (Join-Path $copy $rel)).Hash) "Diverging conversion $rel"
+        }
+        Write-Host 'PASS original archive and working tree generate byte-identical agent deployments.'
+    }
     # Evaluate the generated guards with Terraform's built-in resource. No Azure
     # provider, token or API. This tests HCL semantics without claiming cloud validation.
     $projection = Join-Path $fixture 'projection'
@@ -134,6 +62,7 @@ output "lab" {
     $guard = $guard.Replace('data.azurerm_client_config.current.','var.session_').Replace('self.','self.input.')
     $guard = $guard -creplace '(?m)^  name[^\r\n]*','  input = { id = var.rg_id, location = var.rg_location }'
     $inputs = [ordered]@{
+        vm_size=$vars.vm_size; sql_admin_name=$manifest.identityName
         prefix=$manifest.prefix; location=$manifest.location; subscription_id=$manifest.subscriptionId
         session_subscription_id=$manifest.subscriptionId; session_tenant_id=$manifest.tenantId
         session_client_id=$manifest.clientId; session_object_id=$manifest.principalId
@@ -156,32 +85,46 @@ run "reject_$($pair.Key)" {
     $runs | Set-Content "$projection/contract.tftest.hcl"
     & terraform "-chdir=$projection" test -no-color | Out-Null
     Assert-Test ($LASTEXITCODE -eq 0) 'Isolated Terraform identity test failed.'
-    Write-Host 'PASS isolated Terraform projection, one permitted and nine rejected identity/target combinations'
+    Write-Host 'PASS isolated Terraform projection, one permitted and eleven rejected identity/target combinations'
 
-    Expect-Error { & $script @options } '*Destination must be new*'
-    $options.Source = $sample
-    $options.Destination = Join-Path $fixture 'dir-test'
-    $null = & $script @options
+
+    Expect-Error { & $converter @options } '*new private*'
+    $options.Destination = Join-Path $fixture 'second'
+    $plain = Join-Path $fixture 'unknown.zip'
+    'synthetic' | Set-Content $plain
+    Expect-Error { & $converter @options -Source $plain } '*Unrecognized release*'
+    Expect-Error { & $converter @options -VmSize Standard_E64_v5 } '*Unapproved VM size*'
+    $sample = Join-Path $fixture 'copy'
+    $null = New-Item -ItemType Directory -Path $sample
+    $repo = (Resolve-Path "$PSScriptRoot/../..").Path
+    $pins = Get-Content -Raw "$PSScriptRoot/../access/Lab.files.json" | ConvertFrom-Json -AsHashtable
+    foreach ($name in $pins.Keys) {
+        $dest = Join-Path $sample $name
+        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+        Copy-Item -LiteralPath (Join-Path $repo $name) -Destination $dest
+    }
+    foreach ($file in 'infra/terraform.tfstate','infra/foreign.auto.tfvars','infra/plan.tfplan','infra/hidden.tf','src/rogue.ps1','agent.json') {
+        'not a deployment file' | Set-Content -LiteralPath (Join-Path $sample $file)
+    }
+    $manifest.vmSizes = @('Standard_D2s_v5')
+    $manifest | ConvertTo-Json | Set-Content $json
+    $other = & $converter @options -Source $sample
+    Assert-Test ($other.vmSize -ceq 'Standard_D2s_v5') 'Selected a non-approved SKU.'
+    Assert-Test (@(Get-ChildItem -LiteralPath $other.destination -File -Recurse -Force).Count -eq 27) 'Extra material copied'
     $options.Destination = Join-Path $fixture 'must-not-exist'
-    Add-Content "$sample/infra/main.tf" 'resource "azurerm_resource_group" "lab" {}'
-    Expect-Error { & $script @options } '*differs from ZIP*'
-    $options.Source = $zip
-    $manifest.profile = 'Runtime'
-    $manifest | ConvertTo-Json | Set-Content $json
-    Expect-Error { & $script @options } '*Infra profile*'
-    $manifest.profile = 'Infra'
-    $manifest.resourceGroup = 'rg-denied'
-    $manifest | ConvertTo-Json | Set-Content $json
-    Expect-Error { & $script @options } '*Unexpected resource group*'
-    $manifest.resourceGroup = "rg-$($manifest.labId)"
-    $manifest.location = 'westeurope" #'
-    $manifest | ConvertTo-Json | Set-Content $json
-    Expect-Error { & $script @options } '*Unexpected resource group*'
-    $manifest.location = 'westeurope'
-    $manifest | ConvertTo-Json | Set-Content $json
     Add-Content "$sample/infra/main.tf" '  backend "azurerm" {}'
-    Get-TestSnapshot
-    Expect-Error { & $script @options } '*Unexpected backend*'
+    Expect-Error { & $converter @options -Source $sample } '*differs from the reviewed*'
+    foreach ($bad in @(
+        @('profile','Operate','*Infra profile*'),
+        @('resourceGroup','rg-denied','*Unexpected resource group*'),
+        @('location','westeurope" #','*Unexpected resource group*'),
+        @('vmSizes',@('not-azure'),'*approved Standard VM sizes*')
+    )) {
+        $negative=$manifest.Clone()
+        $negative[$bad[0]]=$bad[1]
+        $negative | ConvertTo-Json | Set-Content $json
+        Expect-Error { & $converter @options } $bad[2]
+    }
     Assert-Test (!(Test-Path -LiteralPath $options.Destination)) 'Unsafe request created a workspace.'
-    Write-Host 'PASS synthetic Terraform conversion, registered identity, RG read-only, SHA-256, secret exclusion and drift guards'
+    Write-Host 'PASS real lab conversion, SKU selection, SQL binding, RG read-only, SHA-256, secret exclusion and drift guards.'
 } finally { Remove-Item -LiteralPath $fixture -Recurse -Force }

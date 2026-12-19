@@ -108,7 +108,7 @@ try {
         }
         $definition = Get-Content -Raw "$folder/role.preview.json" | ConvertFrom-Json -AsHashtable
         $actions = $definition.properties.permissions[0].actions
-        Assert-Test ($actions.Count -eq $(if ($building) {71} else {5})) 'Incorrect role count'
+        Assert-Test ($actions.Count -eq $(if ($building) {71} else {6})) 'Incorrect role count'
         $record = Read-Control
         . "$access/Access.Model.ps1"
         $paths = Get-AccessPaths $record

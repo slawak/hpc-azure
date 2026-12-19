@@ -13,7 +13,7 @@ $engine = (Get-Process -Id $PID).Path
 $suites = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.Tests.ps1' -File | Sort-Object Name)
 foreach ($suite in $suites) {
     $extra = @()
-    if ($LabZip -and $suite.Name -in 'Join.Tests.ps1','Workspace.Tests.ps1') {
+    if ($LabZip -and $suite.Name -in 'Source.Tests.ps1','Workspace.Tests.ps1') {
         $extra = @('-LabZip',(Resolve-Path -LiteralPath $LabZip).Path)
     }
     & $engine -NoLogo -NoProfile -File $suite.FullName @extra

@@ -1,5 +1,5 @@
 #requires -Version 7.4
-# Synthetic controller interface. Authoritative Windows and Azure tests need the lab.
+# Offline fixture and full controller integration. All Azure requests are mocked.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $exporter = "$PSScriptRoot/../access/Export-OperatorHandoff.ps1"
@@ -36,6 +36,11 @@ $tfFixture = @{lab=@{value=$labFixture}; credentials=@{sensitive=$true;value=@{
 $accountFixture = @{id=$settings.subscriptionId;tenantId=$settings.tenantId;environmentName='AzureCloud'
     user=@{type='servicePrincipal';name=$settings.clientId}}
 function az {
+    if ($args[0] -eq 'account' -and $args[1] -eq 'get-access-token' -and
+        $args[3] -eq $settings.subscriptionId -and $args[5] -eq 'https://management.azure.com/') {
+        $global:LASTEXITCODE=0
+        return 'dummy'
+    }
     if (($args -join ' ') -ne 'account show --only-show-errors --output json') { throw 'Unexpected Azure command.' }
     $global:LASTEXITCODE=0
     $accountFixture | ConvertTo-Json
@@ -133,6 +138,100 @@ if ($LASTEXITCODE -or $tf.lab.value.lab_id -ne $LabId -or
     [IO.File]::WriteAllText("$handoff/operator.json","$json ")
     Expect-Failure { & $runner @runArgs } '*another handoff*'
     Write-Host 'PASS Operate handoff reduced credentials, real PFX, VM binding, command shim, checkpoint move and rejection tests'
+    # Execute the unmodified controller and guest composer in a fresh directory.
+    # The mock CLI allows ARM tokens only. All HTTP requests terminate below.
+    $source = [IO.Path]::GetFullPath("$PSScriptRoot/../..")
+    $labRepo = "$root/full"
+    $null = [IO.Directory]::CreateDirectory("$labRepo/infra")
+    Copy-Item -LiteralPath "$source/Invoke-Lab.ps1" -Destination $labRepo
+    Copy-Item -LiteralPath "$source/src" -Destination $labRepo -Recurse
+    . "$labRepo/src/Certificates.ps1"
+    $simOp = @{transport=@{};boots=1;ready=0;jobRuns=0;reads=0;pending=@{}}
+    $journal.head_client_id = [guid]::NewGuid().ToString()
+    $journal.identity = $labFixture.head_principal_id
+    $journal.certificate_mode = 'SelfSigned'
+    $journal.Remove('pki')
+    Remove-Item -LiteralPath "$work/v1.pfx"
+    $journal.certs.v1 = New-LabCertificate -Path "$work/v1.pfx" -Password $credential
+    foreach ($member in 'HN01','CN01','CN02') {
+        $req = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
+            "CN=HpcTransport-$id-$member",$key,[Security.Cryptography.HashAlgorithmName]::SHA256,
+            [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $recipient = $req.CreateSelfSigned([datetimeoffset]::UtcNow.AddMinutes(-1),[datetimeoffset]::UtcNow.AddDays(1))
+        try {
+            $simOp.transport[$member] = [Convert]::ToBase64String($recipient.RawData)
+            $journal.recipients["$member/HpcTransport"] = $recipient.Thumbprint
+        } finally { $recipient.Dispose() }
+    }
+    Set-Content "$work/state.json" ($journal | ConvertTo-Json -Depth 10)
+    $exportArgs.Handoff = "$root/full-export"
+    $null = & $exporter @exportArgs 6>$null
+    $runArgs.Handoff = $exportArgs.Handoff
+    $runArgs.Repository = $labRepo
+    function Start-Sleep($Seconds) {
+        # The real restart loop waits for >=55s. Simulate elapsed time only.
+        if ($Seconds -eq 20) { Set-Variable -Name before -Scope 1 -Value ([datetimeoffset]::UtcNow.AddMinutes(-1)) }
+    }
+    function Invoke-WebRequest {
+        param($Method,$Uri,$MaximumRedirection,$TimeoutSec,$ErrorAction,$SkipHttpErrorCheck,$Verbose,$Debug,$Headers,$ContentType,$Body)
+        $prefix = "https://management.azure.com/subscriptions/$($settings.subscriptionId)/resourceGroups/$($settings.resourceGroup)/providers/Microsoft.Compute/virtualMachines/$($settings.labId)-"
+        if ($Headers.Authorization -ne 'Bearer dummy' -or !$Uri.StartsWith($prefix) -or
+            $Uri.Substring($prefix.Length) -notmatch '^(dc01|hn01|cn01|cn02)(/[^?]+)?\?api-version=2025-04-01') {
+            throw 'Unexpected target.'
+        }
+        $vm = $Matches[1].ToUpperInvariant()
+        $suffix = $Matches[2]
+        $res = @{StatusCode=200;Content='';Headers=@{}}
+        if (!$suffix -and $Method -eq 'GET') {
+            $simOp.reads++
+            $data = @{properties=@{vmId=$settings.vmIds[$vm];osProfile=@{computerName=$vm};provisioningState='Succeeded'}}
+        } elseif ($suffix -eq '/restart' -and $Method -eq 'POST') {
+            $simOp.boots++
+            return $res
+        } elseif ($suffix -eq '/instanceView' -and $Method -eq 'GET') {
+            $simOp.ready++
+            $data = @{vmAgent=@{statuses=@(@{code='ProvisioningState/succeeded'})}
+                statuses=@(@{code='PowerState/running'},@{code='ProvisioningState/succeeded'})}
+        } elseif ($suffix -match '^/runCommands/hpc-') {
+            if ($Method -eq 'DELETE') { $simOp.pending.Remove($suffix);return $res }
+            if ($Method -eq 'PUT') {
+                $prop = ([Text.Encoding]::UTF8.GetString($Body) | ConvertFrom-Json).properties
+                if ($prop.source.script -notmatch 'FromBase64String\("([a-z0-9+/=]+)"\)') { throw 'Missing request.' }
+                $cfg = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Matches[1])) | ConvertFrom-Json
+                if ($cfg.node -ne $vm -or $cfg.lab_id -ne $settings.labId) { throw 'Wrong VM.' }
+                $reply = @{ready=$true;boot="$($simOp.boots)"}
+                if ($cfg.action -eq 'HpcTransport') { $reply.der = $simOp.transport[$vm] }
+                if ($cfg.action -in 'Stage','Job' -and !$prop.protectedParameters[0].value) { throw 'No envelope.' }
+                if ($cfg.action -eq 'Job') {
+                    $simOp.jobRuns++
+                    $reply.jobs = foreach ($target in 'CN01','CN02') {
+                        @{target=$target;hostname=$target;allocated_nodes=$target;state='Finished';identity='HPCLAB\hpcjob'
+                          exit_code=0;job_id=($simOp.jobRuns*2 + [int]$target.Substring(2))}
+                    }
+                }
+                $jsonReply = @{action=$cfg.action;node=$vm;data=$reply} | ConvertTo-Json -Depth 6 -Compress
+                $simOp.pending[$suffix] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($jsonReply))
+                return $res
+            }
+            if ($Method -ne 'GET') { throw 'Unexpected HTTP method.' }
+            if (!$simOp.pending[$suffix]) { $res.StatusCode=404;return $res }
+            $data = @{properties=@{provisioningState='Succeeded';instanceView=@{
+                executionState='Succeeded';exitCode=0;output="LAB_RESULT:$($simOp.pending[$suffix])"}}}
+        } else { throw 'Unexpected request.' }
+        $res.Content = $data | ConvertTo-Json -Depth 8
+        return $res
+    }
+    foreach ($step in 'Test','Rotate','Rollback','Rotate','Retire','Test') {
+        $runArgs.Action = $step
+        $log = & $runner @runArgs *>&1
+        if ("$log".Contains($credential) -or "$log" -notlike "*Completed $step.*") { throw 'Bad controller completion.' }
+    }
+    $final = Get-Content -Raw "$labRepo/.lab/$id/state.json" | ConvertFrom-Json
+    if ($simOp.jobRuns -ne 7 -or $simOp.ready -ne 9 -or $simOp.reads -ne 24 -or $simOp.pending.Count -or
+        $final.phase -ne 'done' -or (Test-Path "$labRepo/.lab/$id/v1.pfx") -or !(Test-Path "$labRepo/.lab/$id/v2.pfx")) {
+        throw 'Controller sequence did not complete.'
+    }
+    Write-Host 'PASS real Invoke-Lab controller: Test, Rotate, Rollback, Rotate, Retire, Test with simulated HTTP and jobs'
 } finally {
     $key.Dispose()
     Remove-Item -LiteralPath $root -Recurse -Force
