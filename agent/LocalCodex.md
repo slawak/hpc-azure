@@ -64,6 +64,14 @@ $settings = @{
     AcceptHpcLicense = $true
 }
 az vm list-usage --subscription $account.id --location $settings.Location -o table
+$sqlUrl = "https://management.azure.com/subscriptions/$($account.id)/providers/Microsoft.Sql/locations/$($settings.Location)/capabilities?api-version=2025-01-01"
+$sqlQuery = "{region:name,status:status,reason:reason,versions:supportedServerVersions[].{version:name,status:status,standard:supportedEditions[?name=='Standard'].supportedServiceLevelObjectives[] | [?name=='S0'||name=='S1'||name=='S3'].[name,status]}}"
+az rest --method get --url $sqlUrl --query $sqlQuery -o json
+```
+
+Prüfe vor `Prepare` die [SQL-Verfügbarkeit für dieses Abonnement](https://learn.microsoft.com/en-us/rest/api/sql/capabilities/list-by-location?view=rest-sql-2025-01-01). Die Region, Serverversion `12.0` und alle drei Standard-Tarife `S0`, `S1` und `S3` sollten jeweils `Available` oder `Default` melden. Bei fehlenden Angaben oder `Visible` mit regionaler Sperre kläre den Zugriff zuerst mit dem Abonnementinhaber. Die Registrierung von `Microsoft.Sql` allein reichte bei [Versuch 03](../docs/experiment-logs/20261219-03/README.md#azure-sql-access-check) nicht aus.
+
+```powershell
 ./agent/tests/Infra.Tests.ps1 -CheckOperationsInSubscription $account.id -IncludeLocalLab
 ./agent/tests/Guard.Tests.ps1 -CheckAliasesInSubscription $account.id
 ./agent/examples/Initialize-LocalAzureLab.ps1 @azure @settings -Action Prepare -WhatIf

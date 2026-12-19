@@ -33,9 +33,34 @@ The run started on 2026-12-19 at 15:57:02 UTC in the assigned West Europe group 
 - **CA initialization and AD publication are separate failures.** The registry read rejected a valid Microsoft exit module. The typed-read fix passed local tests. The DC audit independently confirmed that the installed root and CRL had already reached the lab directory. A fresh run needs to demonstrate that the installation path meets criterion 04f before a probe is submitted. The audit established the affected containers and left the exact publication step unresolved.
 - **SQL is an independent Azure prerequisite.** The final plan contained only SQL-related creates, and Azure returned the same regional restriction at logical server creation. The next SQL test should establish that the assigned subscription can create the intended server in an approved region before provisioning another four-VM lab.
 
+## Azure SQL access check
+
+**2026-12-19, 17:49–17:54 UTC, read-only.** The active Azure CLI subscription matched the lab handoff. The Visual Studio Professional subscription was enabled and `az provider show` reported `Microsoft.Sql` registered with West Europe in its server catalog. The [subscription-specific SQL capabilities API](https://learn.microsoft.com/en-us/rest/api/sql/capabilities/list-by-location?view=rest-sql-2025-01-01) returned a regional provisioning restriction for West Europe. Both API versions `2023-08-01` and `2025-01-01` agreed.
+
+| Region | Region status | Logical server 12.0 | Standard S0 / S1 / S3 | Result |
+|---|---|---|---|---|
+| `westeurope` | Visible | Visible | Visible / Visible / Visible | Restricted |
+| `northeurope` | Visible | Visible | Visible / Visible / Visible | Restricted |
+| `germanywestcentral` | Visible | Visible | Visible / Visible / Visible | Restricted |
+| `swedencentral` | Available | Default | Default / Available / Available | Candidate |
+| `francecentral` | Available | Default | Default / Available / Available | Candidate |
+
+Azure explicitly reported that provisioning was restricted in the three regions marked `Visible`. This matches the [16:04:11 failure and 17:15:20 SQL-only retry](console.txt). The logical server failed before database creation or Private Endpoint approval. Changing DTU tiers or enabling public access would leave the regional restriction in place. The response did not explain whether the underlying constraint was temporary capacity or subscription eligibility.
+
+**Keep version `12.0`.** [HPC Pack 2019 Update 3](https://learn.microsoft.com/en-us/powershell/high-performance-computing/step-1-prepare-the-remote-database-servers?view=hpc19-ps) supports Azure SQL Database without prescribing a logical server version. Azure returned only `12.0` in all five regions. [Azure SQL and standalone SQL Server use different version numbers](https://learn.microsoft.com/en-us/sql/relational-databases/performance/cardinality-estimation-sql-server?view=azuresqldb-current#database-compatibility-level).
+
+Both candidates listed locally redundant SQL backups and the run 03 Gen2 Windows image `26100.34034.261209`. The Compute SKU API returned no restrictions on `Standard_D4s_v5` in either region. Each reported 0 of 20 regional vCPUs and 0 of 20 DSv5 vCPUs used. The four lab VMs need 16. These checks do not reserve capacity.
+
+**Evidence limits.** Activity Log queries returned no matching records and the SQL usage query returned no metrics. The current principal could not read the retained group's inventory. The cleanup result above comes from the original run. No Azure resource was created, modified or deleted during this follow-up. Owner approval, a live server test and its teardown remain pending.
+
+### Subscription owner decision
+
+- **Keep West Europe.** Request [SQL Database region access](https://learn.microsoft.com/en-us/azure/azure-sql/database/quota-increase-request?view=azuresql) under *Service and subscription limits (quotas)*. Include `ProvisioningDisabled`, both UTC timestamps and the [lab sizing](../../../infra/sql.tf) of one server and seven databases totaling 190 DTUs (3 × S0, 3 × S1, 1 × S3).
+- **Move the lab.** Approve a fresh allocation in Sweden Central or France Central. The existing group and [policy](../../../agent/access/Guard.rules.json) are tied to the assigned region.
+
 ## Suggested next steps
 
-1. **Confirm Azure SQL access.** Have the subscription owner confirm West Europe eligibility or approve a lab allocation in another eligible region. Run a small scoped test of the intended logical server, with public access disabled, and tear it down. Record the region and result before the next full run. [Azure SQL regional access](https://learn.microsoft.com/en-us/azure/azure-sql/capacity-errors-troubleshoot)
+1. **Confirm Azure SQL access.** Repeat the [read-only preflight](../../../agent/LocalCodex.md) in the approved region. Once authorized, test only the logical server with Entra-only authentication, TLS 1.2, Proxy and public access disabled. Verify the settings, remove the test server and confirm the inventory returns to baseline. Record the region, UTC time, result and cleanup before the full run.
 2. **Isolate the CA installation in a fresh lab.** Capture the AD PKI inventory before setup and after each installation stage to identify where publication starts. Verify the corrected registry read, an empty publication query, and the same CA pin on a repeat check. Confirm the probe request starts pending and is approved exactly once. Verify valid chains on all three members, then a higher CRL number and an explicit revoked result on each member. [Acceptance criteria 04f–04g](../../Abnahme.md#nur-bei-ad-cs-ausfüllen)
 3. **Run full HPC acceptance once both prerequisites pass.** Capture the exact checkout commit and image version. Verify private SQL DNS, the Private Endpoint, effective NSG rules, and managed-identity activity in SQL audit. Then run the media and setup checks, jobs on both compute nodes, rotation, rollback, v1 retirement and revocation, and the `All` rerun in phase `done`. [Azure acceptance checklist](../../Abnahme.md)
 4. **Close out the next run.** Reserve time for `Destroy`, repeat the fresh sign-in and zero-resource inventory checks, and have the subscription owner reconcile billing for the run. Keep the raw logs and Terraform state in the private work area.
