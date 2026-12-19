@@ -180,4 +180,3 @@ function Invoke-LabIssue {
         } finally { $leaf.Dispose() }
     } finally { $lock.Dispose() }
 }
-

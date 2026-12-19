@@ -14,7 +14,9 @@ Für jeden Lauf Region, Datum, Git-Commit, Betriebssystem-Imageversion, Terrafor
 | 04b | DNS | Alle Mitglieder fragen nur 10.77.0.4. SRV und vier A-Records korrekt. DC leitet an 168.63.129.16 weiter, privater SQL-Name bleibt privat | offen |
 | 04c | Domänenbeitritt | Genau drei passende Computerobjekte in OU=HPC. Auf jedem Mitglied neuer Windows-Start, `Test-ComputerSecureChannel` wahr und Kerberos-Anmeldung nachweisbar | offen |
 | 04d | Rollen | `hpcjoin` deaktiviert, keine Join-Delegation mehr, MachineAccountQuota 0. `hpcsetup` nur auf Mitgliedern lokaler Admin, keine privilegierten Domänengruppen | offen |
-| 04e | Getrennte Zertifikate | DC01 hält ausschließlich sein Transportzertifikat für diesen Ablauf. Das gemeinsame HPC-Zertifikat enthält die drei kurzen Namen und drei FQDNs der HPC-Server | offen |
+| 04e | Getrennte Zertifikate | DC01 erhält keinen privaten HPC-Schlüssel. Sein CA-Schlüssel bleibt bei gewählter AD CS auf dem DC. Das gemeinsame HPC-Zertifikat enthält die drei kurzen Namen und drei FQDNs der HPC-Server | offen |
+| 04f | Optional · CA | Auf DC01 nur die Rolle ADCS-Cert-Authority. Eigenständige Stamm-CA mit erwartetem Namen, RSA 3072, SHA-256, unveränderte Pinbindung und keine ungewollte Veröffentlichung im AD | offen |
+| 04g | Optional · Probe | CA-Antrag zuerst ausstehend und genau einmal freigegeben. Eine Probe, drei gültige Ketten. Nach Sperrung höhere CRL-Nummer, dreimal ausdrücklich Revoked, keine Probe als PFX | offen |
 | 05 | Netzwerk | HN01 löst den SQL-Namen ausschließlich privat auf. TLS und Token funktionieren auf HN01. CN01 und CN02 erreichen Port 1433 dort nicht. Effektive NSG-Regeln kontrollieren | offen |
 | 06 | Setup | Gültige Microsoft-Signaturen, 0 oder 3010, bei 3010 anderer Windows-Start, Dienstdateien 6.3.8364.0, kein lokaler SQL-Fallback | offen |
 | 07 | Datenbanken | Alle Tabellenproben und sieben gespeicherten Zuordnungen bestehen. Keine Anmeldedialoge. Aktivität der HPC-Dienste mit erwarteter Managed Identity per SQL-Audit belegen | offen |
@@ -22,8 +24,9 @@ Für jeden Lauf Region, Datum, Git-Commit, Betriebssystem-Imageversion, Terrafor
 | 09 | v1 | Genau zwei gesunde Computes, aktuelle Bindung und Schlüsselzugriff bestätigt. Zwei unterschiedliche fertige Jobs mit je korrekter Zuordnung, Ausgabe und Exit 0 | offen |
 | 10 | v2 | Offline vor Umschaltung. Unterschiedliche Fingerabdrücke. Drei Bootwechsel und konsistente Cluster-/Gastbindungen. Zwei neue erfolgreiche Jobs | offen |
 | 11 | Rückfallprobe | Vor Bereinigung auf v1 zurückwechseln, Jobs bestätigen, wieder auf v2 wechseln. v2 bleibt beim Rückfall vertrauenswürdig | offen |
-| 12 | Stilllegung | Vor und nach v1-Entfernung zwei erfolgreiche Jobs. v1 aus Root und My entfernt, Schlüsselcontainer und PFX-Reste kontrolliert | offen |
-| 13 | Erneuter Aufruf | `All` in Phase `done` startet nur Prüfungen und zwei Jobs. Keine neue Installation oder Rotation | offen |
+| 12 | Stilllegung | Vor und nach v1-Entfernung zwei erfolgreiche Jobs. v1 aus My entfernt, kein direktes Vertrauen in Root, Schlüsselcontainer und PFX-Reste kontrolliert | offen |
+| 12a | Optional · AD CS | Neue CRL für v1 mit korrekter Seriennummer und Sperrgrund auf allen drei Gästen. Nur die öffentliche CA in Root, v1 explizit gesperrt, v2 weiterhin gültig. Erfolgreicher Job je Compute danach | offen |
+| 13 | Erneuter Aufruf | `All` in Phase `done` startet Prüfungen und zwei Jobs, aktualisiert ggf. CA und CRL. Keine neue Installation oder Rotation | offen |
 | 14 | Abbau | Abrechnung und Ressourcenreste nach `destroy` kontrolliert. Aufbewahrungsvorgaben für sensible Dateien berücksichtigt | offen |
 
 ## Fehler eingrenzen
@@ -37,6 +40,9 @@ Für jeden Lauf Region, Datum, Git-Commit, Betriebssystem-Imageversion, Terrafor
 | `DomainJoin` oder `Member` | `%windir%\debug\NetSetup.log`, Zeit, DNS, LDAP, Join-Kontofenster und Computerobjekte abgleichen. Vorhandene Objekte nicht automatisch übernehmen. |
 | `Seal` oder `DirectoryCheck` | OU-Inhalt, Status des Join-Kontos und objektbezogene Delegation prüfen. Keine erweiterten Rechte erteilen. |
 | `DomainCheck` | RunAs-Anmeldung als `HPCLAB\hpcsetup`, lokales Admin-Token, DNS-Antworten und Secure Channel kontrollieren. |
+| `CaInstall` oder `CaCheck` | Rolle, effektive Rechte von SYSTEM, Dienst CertSvc, `CAPolicy.inf`, Schutz der CA-Ordner, AD-Veröffentlichung und CA-Fingerabdruck kontrollieren. Bei unvollständiger Ersteinrichtung keine fremde CA übernehmen. |
+| `CaIssue` oder `CaRevoke` | Auf DC01 `issue-<Generation>.json` im geschützten Ordner `C:\ProgramData\Hpc8364Lab\authority` mit CA-Datenbank abgleichen. Fehlt im Status `submitting` die sichere Zuordnung, keinen weiteren Antrag einreichen. [Statusmodell](../research/issuance.md) prüfen. |
+| `TrustCa` oder `CheckRevoked` | Zeit, Aussteller, CRL-Nummer, Seriennummer, lokalen Verteilungspunkt und Windows-Kettenstatus prüfen. Kein pauschales Löschen von Caches. Keine Abschaltung der Sperrprüfung. Bei `retiring` niemals zurückschalten. |
 | `Bootstrap` oder `Transport` | Gastname, Betriebssystem, lokale Gruppen, VM-Agent, Secondary Logon, erhöhte Rechte, Uhrzeit und Transportzertifikat prüfen. Geänderte Zertifikatspins nicht blind ersetzen. |
 | `Prepare` oder `Setup` | IMDS und Client-ID, Azure-SQL-Administrator, DNS, DTU-Bereitschaft, effektive Rechte und Fremdobjekte prüfen. [SQL-Diagnose](../research/database.md). |
 | Fehlgeschlagenes Setup oder Code `-1` | Auf der VM `C:\ProgramData\Hpc8364Lab\installation.json`, Prozesse und Microsoft-Setup-Logs abgleichen. `-1` markiert einen ungeklärten Versuch. Keine Marker oder Tabellen löschen, um Setup nochmals zu erzwingen. |
@@ -93,3 +99,42 @@ Resolve-DnsName _ldap._tcp.dc._msdcs.hpc.test -Type SRV -Server 10.77.0.4
 ```
 
 Zusätzlich Kerberos-Tickets oder Audit-Ereignisse aus der tatsächlichen Sitzung kontrollieren. `whoami` und ein erfolgreicher Secure-Channel-Test belegen für sich allein keinen bestimmten Anmeldeprovider.
+
+## Nur bei AD CS ausfüllen
+
+Auf DC01 im bereits autorisierten Verwaltungskontext den öffentlichen CA-Fingerabdruck mit dem [Controller](../src/Pki.ps1) vergleichen. Keine privaten Schlüssel exportieren. Die folgenden Kommandos lesen ausschließlich Status- und Zertifikatsdaten.
+
+```powershell
+Get-WindowsFeature ADCS-* | Where-Object Installed | Select-Object Name
+Get-Service CertSvc
+$dir = 'C:\ProgramData\Hpc8364Lab\authority'
+Get-FileHash "$dir\root.cer" -Algorithm SHA256
+Get-ChildItem "$dir\issue-*.json" | ForEach-Object {
+    Get-Content $_.FullName -Raw | ConvertFrom-Json |
+        Select-Object generation,id,stage,serial,thumbprint
+}
+Get-ADObject -SearchBase 'CN=Public Key Services,CN=Services,CN=Configuration,DC=hpc,DC=test' `
+    -LDAPFilter '(|(cACertificate=*)(certificateRevocationList=*)(objectClass=pKIEnrollmentService))' |
+    Select-Object Name,ObjectClass
+```
+
+Der SHA-256-Wert muss mit `ca_sha256` des Controllers übereinstimmen. Die letzte Abfrage soll in dieser dedizierten Domäne leer bleiben. Bei einem Treffer stoppen und Ursache sowie Reichweite dokumentieren. Eine eigenständige CA auf einem Domänenmitglied garantiert allein keine leere AD-PKI. Ein frischer Versuch ist bei ungeklärtem Zustand sicherer als die manuelle Reparatur von Vertrauensobjekten.
+
+Auf **jedem** Mitglied den SHA-256-Wert der vollständigen Sperrliste und die öffentlichen Zertifikate vergleichen. Der CA-Schlüssel gehört ausschließlich auf DC01. Ein Fingerabdruck des aktiven Endzertifikats muss zur aktuellen Generation im Journal und zum HPC-Clusterwert passen.
+
+```powershell
+Get-ChildItem C:\ProgramData\Hpc8364Lab\pki\*.crl | Get-FileHash -Algorithm SHA256
+Get-ChildItem Cert:\LocalMachine\Root,Cert:\LocalMachine\My |
+    Where-Object { $_.Subject -like 'CN=HN01' -or $_.Subject -like '*CN=HPC8364-*' } |
+    Select-Object PSParentPath,Subject,Issuer,SerialNumber,Thumbprint,HasPrivateKey,NotAfter
+```
+
+| Nachweis je Mitglied | HN01 | CN01 | CN02 |
+|---|---|---|---|
+| Öffentliche Stamm-CA identisch und ohne privaten Schlüssel | offen | offen | offen |
+| Optionales Testblatt vor und nach Sperrung überprüft | offen | offen | offen |
+| v1 und v2 mit unterschiedlichen Schlüsseln, korrekter Laufzeit und lokalem CDP | offen | offen | offen |
+| Nach `Retire` identische aktuelle CRL und nur noch v2 aktiv | offen | offen | offen |
+| Verhalten der echten HPC-Dienste nach Neustart und nach CRL-Aktualisierung | offen | offen | offen |
+
+Der [Windows-Kettentest](../research/trust.md) läuft in einem eigenen Prozess. Für eine Produktionsentscheidung fehlt zusätzlich der Nachweis, dass die tatsächlichen HPC-Verbindungen falsche Namen, fremde Aussteller und gesperrte Gegenstellen ablehnen. Dazu in einem separaten Wegwerflabor die negativen Fälle einzeln abnehmen. Erfolgreiche Jobs beweisen nur den Positivfall.

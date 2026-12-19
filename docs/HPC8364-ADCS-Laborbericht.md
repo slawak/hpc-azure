@@ -1,21 +1,22 @@
-# HPC Pack mit eigener AD-Domäne
+# HPC Pack mit AD DS und eigener CA
 
-**Azure-Labor · Technischer Prüfbericht · 18. Dezember 2026**
+**Azure-Labor · Prüfbericht mit optionalem AD-CS-Versuch · 18. Dezember 2026**
 
 Windows Server 2025 · HPC Pack 2019 Update 3 · 6.3.8364.0\
 Ein Domänencontroller, ein Head Node, zwei Compute Nodes und Azure SQL
 
 > **Empfehlung für die erste Ausführung**\
-> Zuerst ein neues, isoliertes Labor mit eigenem Terraform-State anlegen. Mit `-Action Domain` nur die Domäne und alle drei Beitritte prüfen. Dann HPC installieren und auf beiden Computes das Prozesskonto bestätigen. Die Rotation erst nach erfolgreichem Ausgangstest starten.
+> Im frischen Labor zuerst `Domain` ausführen. Für die eigene CA vor dem HPC-Setup zusätzlich `CaTest` wählen. Erst fortfahren, wenn alle drei Mitglieder die Probe akzeptieren und nach ihrer Sperrung ablehnen. Den Ablauf beschreiben Kapitel 11 bis 13.
 
 ## Was bereits belastbar ist
 
-Der Git-Zweig `main` enthält die Variante mit einer eigenen AD-DS-Gesamtstruktur. `workgroup` bewahrt die vorherige Fassung ohne AD. Terraform definiert alle Azure-Ressourcen. PowerShell richtet AD DS und HPC ein. Die lokalen Tests verwenden simulierte Azure- und Windows-Schnittstellen sowie echte Testschlüssel. Die produktive Freigabe bleibt offen.
+Der Git-Zweig `main` enthält die Variante mit einer eigenen AD-DS-Gesamtstruktur. `workgroup` bewahrt die vorherige Fassung ohne AD. Terraform definiert alle Azure-Ressourcen. PowerShell richtet AD DS, optional die Zertifizierungsstelle und HPC ein. Die lokalen Tests verwenden simulierte Azure- und Windows-Schnittstellen sowie echte Testschlüssel. Die produktive Freigabe bleibt offen.
 
 | Prüfbereich | Ergebnis zum Berichtsstand |
 |---|---|
 | Domäne | Schutz der AD-Datenplatte, Heraufstufung, DNS, Beitritte und Entzug der temporären Delegation lokal simuliert. |
-| PowerShell und SQL | Elf Testsuiten und 22 unterschiedliche SQL-Batches geprüft. Hashes des 8364-Vollmediums bestätigt. |
+| PowerShell und SQL | 16 Testsuiten unter Linux ausgeführt, 22 SQL-Batches geprüft. 8364-Medienhashes bestätigt. |
+| Eigene CA | Signierte Anträge, Zertifikate und Sperrlisten lokal geprüft. AD CS und Azure simuliert. Windows-Abnahme offen. |
 | Terraform | Format und Init erfolgreich. 242 AzureRM-Feldprüfungen und vier isolierte Tests bestanden. Provider-Sockets lokal gesperrt. |
 | Reale Ausführung | Kein Azure-Plan oder Deployment. Keine Domäne angelegt, keine echten HPC-Jobs, keine Azure-Kosten. |
 
@@ -31,7 +32,7 @@ Die isolierte Gesamtstruktur `hpc.test` hat den NetBIOS-Namen `HPCLAB`. AD DS ü
 
 | Bestandteil | Auslegung und Zweck |
 |---|---|
-| DC01 · 10.77.0.4 | DNS und AD DS mit eigener persistenter Datenplatte. Kein HPC Pack, kein gemeinsamer HPC-Schlüssel und keine SQL-Berechtigung. |
+| DC01 · 10.77.0.4 | AD DS mit Datenplatte, DNS und optional AD CS. Kein HPC Pack, kein privater HPC-Schlüssel und kein SQL-Zugriff. |
 | HN01 · 10.77.0.10 | Scheduler und Verwaltung. Einzige VM mit systemseitig zugewiesener Managed Identity. Für die Zuteilung von Nutzerjobs offline. |
 | CN01 und CN02 | 10.77.0.11 und 10.77.0.12. Zwei getrennt adressierbare Ziele zur Prüfung von Registrierung und Jobverteilung. |
 | SQL · 10.77.1.10 | Privater Endpunkt mit eigener DNS-Zone. TCP 1433 nur vom Head. Regulärer Server-FQDN für TLS, Verbindungspolitik Proxy. |
@@ -134,13 +135,13 @@ Eine erfolgreiche IMDS-Probe allein beweist keine Dienstanmeldung. Im ersten Lau
 
 ## 05 · Eigene Zertifikate und Rückfall
 
-Die [Microsoft-Änderungshinweise](https://github.com/Azure/hpcpack/blob/25374c26eadcbc6a206c5db89bee4aa3271a596b/CHANGELOG.md#L15-L33) empfehlen ein gemeinsames Kommunikationszertifikat. Das Labor erzeugt für jede Generation ein selbstsigniertes Endzertifikat mit eigenem RSA-Schlüssel. Der erste Fingerabdruck wird schon beim Setup benötigt. Die eigentliche Rotationsprobe beginnt erst nach erfolgreichen v1-Jobs.
+Die [Microsoft-Änderungshinweise](https://github.com/Azure/hpcpack/blob/25374c26eadcbc6a206c5db89bee4aa3271a596b/CHANGELOG.md#L15-L33) empfehlen ein gemeinsames Kommunikationszertifikat. Jede Generation erhält ein neues RSA-Schlüsselpaar. Standard ist die Selbstsignatur. Optional stellt DC01 das Blatt aus. Der erste Fingerabdruck wird schon beim Setup benötigt. Die eigentliche Rotationsprobe beginnt erst nach erfolgreichen v1-Jobs.
 
 | Merkmal | Umsetzung und Grenze |
 |---|---|
-| Profil | RSA 2048, SHA-256, 90 Tage. Alle drei HPC-Kurznamen und deren FQDNs unter `hpc.test` als SAN. DC01 bleibt ausgeschlossen. Client- und Server-EKU, kein CA-Schlüssel. |
+| Profil | RSA 2048, SHA-256. Selbstsigniert 90 Tage, CA-Sollwert 59 Tage. Alle drei HPC-Kurznamen und deren FQDNs unter `hpc.test` als SAN. DC01 bleibt ausgeschlossen. Client- und Server-EKU, kein CA-Schlüssel. |
 | Key Usage | DigitalSignature und KeyEncipherment entsprechen dem mitgelieferten Skript. Der [Learn-Text](https://learn.microsoft.com/en-us/powershell/high-performance-computing/manage-hpc-pack-certificates?view=hpc19-ps) nennt zusätzliche Verwendungen. Das Labor macht den gemeinsamen Schlüssel nicht zum CA-Schlüssel. |
-| Ablage | Verschlüsseltes PFX je Generation auf dem Bedienrechner. Auf jeder VM liegt der nicht exportierbare Maschinen-Schlüssel in My, das öffentliche Zertifikat als Vertrauensanker in Root. ACL nur SYSTEM und Administratoren. |
+| Ablage | Verschlüsseltes PFX je Generation auf dem Bedienrechner. Auf den drei Mitgliedern liegt der nicht exportierbare Schlüssel in My. In Root liegt die öffentliche CA oder das selbstsignierte Blatt. ACL nur SYSTEM und Administratoren. |
 | Prüfung | Fingerabdruck, Profil, ACL, Clusterwert und lokale Zuordnung. Beide Registry-Ansichten müssen `CertificateValidationType = 2` als DWORD enthalten. Abweichende Umgebungsvariable im prüfbaren Kontext führt zum Abbruch. |
 
 ### Ablauf mit geplanter Unterbrechung
@@ -149,9 +150,9 @@ Die [Microsoft-Änderungshinweise](https://github.com/Azure/hpcpack/blob/25374c2
 2. **Stilllegen.** Beide Computes aus dem Scheduling nehmen. Bei laufenden Jobs auf Offline warten. Kein erzwungener Abbruch fremder Aufträge.
 3. **Umschalten.** Erst CN01, dann CN02, dann HN01. Die Administration läuft unabhängig über Azure. Auf HN01 den Clusterwert vor der lokalen Bindung ändern. Jeden Neustart durch geänderte Windows-Startzeit belegen.
 4. **Prüfen.** Dienste, SQL, Schlüssel und Bindungen kontrollieren. Beide Computes müssen wieder online und gesund sein. Je ein Job auf jedem Ziel muss bestehen.
-5. **Entscheiden.** Solange v1 gültig und vertrauenswürdig ist, kann `Rollback` zurückschalten. v2 bleibt dann installiert. `Retire` prüft v2 nochmals, löscht v1 auf den Gästen, wiederholt die Jobs und entfernt zuletzt die lokale v1-PFX.
+5. **Entscheiden.** Solange v1 gültig und vertrauenswürdig ist, kann `Rollback` zurückschalten. v2 bleibt dann installiert. `Retire` prüft v2 nochmals, entfernt v1 auf den Gästen, sperrt v1 bei CA-Betrieb, wiederholt die Jobs und entfernt zuletzt die lokale v1-PFX.
 
-Der Schlüssel wird auf drei Rechner verteilt. Eine kompromittierte VM gefährdet deshalb die Identität des gesamten Verbunds. Das Labor bildet genau zwei Generationen ab. Eigene CA, Sperrlistenbetrieb, getrennte Knotenidentitäten und unterbrechungsfreie Rotation sind nicht abgedeckt.
+Der Schlüssel wird auf drei Rechner verteilt. Eine kompromittierte VM gefährdet deshalb die Identität des gesamten Verbunds. Das Labor bildet genau zwei Generationen ab. Die optionale CA ändert daran nichts. Getrennte Knotenidentitäten und unterbrechungsfreie Rotation bleiben offen.
 
 **Nachlesen** · `research/certificates.md`, `research/validation.md` und das [Azure-Originalskript](https://github.com/Azure/hpcpack-template/blob/dea762e0b8150a2fcf9788a8226a48e74f9cd366/Scripts/Update-HpcNodeCertificate.ps1#L317-L326).
 
@@ -213,10 +214,10 @@ Die Prüfung lief unter Linux mit PowerShell 7.6.9 und Terraform 1.11.4. Sie umf
 
 | Prüfung | Ergebnis | Reichweite |
 |---|---|---|
-| PowerShell-Parser | Bestanden | 23 PS1-Dateien und zusammengesetzte Gastskripte geprüft. Windows PowerShell 5.1 bleibt CI- und Gastprüfung. |
+| PowerShell-Parser | Bestanden | 34 PS1-Dateien und zusammengesetzte Gastskripte geprüft. Windows PowerShell 5.1 bleibt CI- und Gastprüfung. |
 | AD DS und DNS | Bestanden | Simulierte Heraufstufung, fremde Datenplatte, Benutzer, Delegation, Beitrittsabbruch, Entzug der Rechte und fehlerhafte Namensauflösung. |
 | ARM und Controller | Bestanden | HTTP-Doubles für Verzögerung, Drosselung, fehlende Antwort, Fehlerausgabe, Geheimnisschutz, falsche Subscription und geänderte Head-Identität. |
-| Zertifikate und Registry | Bestanden | Zwei reale verschlüsselte PFX, Schlüsselbesitz, CMS-Rundlauf, Manipulation, falscher Pin, Ablaufsteuerung und beide simulierten Registry-Ansichten. |
+| Zertifikate und Registry | Bestanden | Beide PFX-Modi, Schlüsselbesitz, CMS, Signatur, Pin und Registry-Ansichten geprüft. AD-CS-Details in Kapitel 13. |
 | Datenbank | Bestanden | Sieben Zuordnungen, Benutzer und Rechte, Leerheitskontrolle und Rücklesen simuliert. ScriptDom 180.154.0 akzeptiert 22 unterschiedliche SQL-Batches im Azure-Modus. |
 | Scheduler und Ablauf | Bestanden | Abbruch, 3010, fehlender Bootwechsel, Rückfall, Teil-Resume, falsche Ziel-IP und unerwartetes Prozesskonto simuliert. |
 | Vollmedium | Bestanden | ZIP und sieben Komponentenhashes, Argumente und Provider-Zuordnung geprüft. Windows-Authenticode steht aus. |
@@ -228,7 +229,7 @@ Die Prüfung lief unter Linux mit PowerShell 7.6.9 und Terraform 1.11.4. Sie umf
 
 Der reduzierte Terraform-Test ersetzt Ressourcenattribute durch feste Daten und prüft echte Variablen und Ausdrücke. Er kann keinen Fehler in Azure-Ressourcen oder Provider-Logik ausschließen. Die vollständige Suite liegt in `infra/tests/lab.tftest.hcl`. Die GitHub-Actions-Datei erteilt keine Azure-Anmeldung.
 
-PSScriptAnalyzer 1.24.0 meldete in `src` 18 Warnungen und 38 Hinweise, keine Befunde der Kategorie Error. Dazu gehören die PFX-Kennwörter im Arbeitsspeicher sowie Benennung und Positionsargumente. Eine vollständige Windows-Sicherheitsprüfung steht aus.
+PSScriptAnalyzer 1.24.0 meldete in `src` 19 Warnungen und 38 Hinweise, keine Befunde der Kategorie Error. Dazu gehören die PFX-Kennwörter im Arbeitsspeicher sowie Benennung und Positionsargumente. Eine vollständige Windows-Sicherheitsprüfung steht aus.
 
 **Reproduktion** · `tests/Run.ps1`, `tests/terraform_projection.py` und `research/pruefstand.md`.
 
@@ -252,6 +253,8 @@ Nach Login und geprüftem, kostenpflichtigem Terraform-Apply die Ausgabe `lab` l
 $lab = terraform -chdir=infra output -json lab | ConvertFrom-Json
 $id = $lab.lab_id
 ./Invoke-Lab.ps1 -LabId $id -Action Domain
+# Optional vor Install mit eigener CA ausführen
+# ./Invoke-Lab.ps1 -LabId $id -Action CaTest
 ./Invoke-Lab.ps1 -LabId $id -Action Install -AcceptHpcLicense
 ./Invoke-Lab.ps1 -LabId $id -Action Rotate
 ./Invoke-Lab.ps1 -LabId $id -Action Test
@@ -261,7 +264,7 @@ $id = $lab.lab_id
 
 | Journalzustand | Sicherer nächster Schritt |
 |---|---|
-| `joining` oder `domain` | Belege und Computerobjekte prüfen. `Domain` wiederholen. Erst nach `domain` zu `Install` übergehen. |
+| `joining` oder `domain` | Belege und Computerobjekte prüfen. `Domain` wiederholen. Begonnenen `CaTest` vor `Install` abschließen. |
 | `installing` | Gastbeleg und SQL-Zustand prüfen. Nur eindeutig wiederholbare Schritte mit `Install` fortsetzen. |
 | `v1` | Baseline prüfen. Bei zwei erfolgreichen Jobs und gesunden Diensten `Rotate` starten. |
 | `rotating` oder `rollback` | Bindungen, Windows-Startzeit und Offline-Zustand abgleichen. Begonnene Aktion fortsetzen oder bei noch verfügbarer v1 kontrolliert zurückschalten. |
@@ -286,12 +289,91 @@ Die Kombination kann als funktional für diesen Versuch gelten, wenn eine frisch
 
 ### Abbau und Nachweis
 
-Der Abbau löscht auch den einzigen DC und die AD-Daten. Bereinigte Nachweise sichern. Im zugehörigen Arbeitsverzeichnis `terraform -chdir=infra plan -destroy` prüfen und anschließend `terraform -chdir=infra destroy` bestätigen. Den leeren Ressourcenbestand und die entfernte Ressourcengruppe separat kontrollieren. Auch nach fehlgeschlagenem Apply auf Reste prüfen. Lokale PFX, State-Sicherungen und alte Pläne bis zur sicheren Löschung schützen.
+Der Abbau löscht auch den einzigen DC samt AD-Daten, CA und CA-Schlüssel. Bereinigte Nachweise sichern. Im zugehörigen Arbeitsverzeichnis `terraform -chdir=infra plan -destroy` prüfen und anschließend `terraform -chdir=infra destroy` bestätigen. Den leeren Ressourcenbestand und die entfernte Ressourcengruppe separat kontrollieren. Auch nach fehlgeschlagenem Apply auf Reste prüfen. Lokale PFX, State-Sicherungen und alte Pläne bis zur sicheren Löschung schützen.
 
 ### Übertragung auf den ursprünglichen Aufbau mit acht Computes
 
-Geprüfte Mechanismen für Beitritt, Konten, Setup-Argumente, Neustarts und Rotation können den späteren Entwurf unterstützen. Für acht Computes im Firmennetz sind AD-Delegation und Gruppenrichtlinien, redundantes DNS, die dedizierte SQL-Instanz mit eigenem TLS-Zertifikat sowie FQDNs und PKI separat zu prüfen. Das Labor enthält weder AD CS noch einen zweiten DC.
+Geprüfte Mechanismen für Beitritt, Konten, Setup-Argumente, Neustarts und Rotation können den späteren Entwurf unterstützen. Für acht Computes im Firmennetz sind AD-Delegation und Gruppenrichtlinien, redundantes DNS, die dedizierte SQL-Instanz mit eigenem TLS-Zertifikat sowie FQDNs und PKI separat zu prüfen. Die optionale CA auf DC01 ist kein Modell für eine produktive PKI. Ein zweiter DC fehlt.
 
 **Ergebnis.** Die öffentliche Dokumentation und die Beispiele reichen für einen begründeten Laborversuch. Eine vollständig gehärtete, unbeaufsichtigte Installation ist für die gewählte Kombination erst nach den offenen Windows- und Azure-Prüfungen belegt.
 
 **Arbeitsunterlagen** · `README.md`, `docs/Abnahme.md` und die technischen Einzelnachweise unter `research/`.
+
+## 11 · Eine eigene Stamm-CA auf DC01
+
+Das Labor kann seine HPC-Zertifikate über Active Directory Certificate Services ausstellen. Es benötigt dafür keine weitere Azure-Ressource. Die CA ist eine eigenständige Stammzertifizierungsstelle auf dem vorhandenen Domänencontroller. Die Auswahl erfolgt in PowerShell nach dem Aufbau von `hpc.test`. Eine Enterprise-CA mit Vorlagen und automatischer Registrierung ist ein anderer Testfall.
+
+> **Nur in der Wegwerfdomäne.** Eine Person mit administrativer Kontrolle über DC01 kann auch die ausstellende Stelle beeinflussen. Die Online-Stamm-CA konzentriert beide Risiken auf eine VM. Ihr Vertrauensanker darf das isolierte Labor nicht verlassen.
+
+### Was eingerichtet und geprüft wird
+
+| Bereich | Konfiguration im Repository |
+|---|---|
+| Rolle | [Install-AdcsCertificationAuthority](https://learn.microsoft.com/en-us/powershell/module/adcsdeployment/install-adcscertificationauthority?view=windowsserver2025-ps) mit `StandaloneRootCA`. Der Name enthält die eindeutige Labor-ID. Kein IIS und keine Webregistrierung. |
+| CA-Schlüssel | RSA 3072 im Microsoft Software Key Storage Provider, SHA-256, zwei Jahre. Die Automatisierung exportiert nur das öffentliche CA-Zertifikat. |
+| Zugriff | Lokale Antragsbearbeitung auf DC01. Das Skript beschränkt entfernte CA-Verwaltung und Antragsannahme. Die Freigabe erfolgt programmgesteuert erst nach Prüfung der eigenen Antrags-ID. |
+| Blätter | RSA 2048, Client- und Server-EKU, sechs feste DNS-Namen, keine CA-Berechtigung. 59 Tage Soll-Laufzeit. Der Controller prüft Signatur und Schlüsselbindung vor dem PFX-Export. |
+| Vertrauen | Beim Erstzugriff vertraut der Controller auf Azure-Anmeldung, VM-IDs und DC01. Anschließend bindet das Journal die gesamte öffentliche CA-Datei. Der CA-Schlüssel bleibt auf DC01. |
+| Verteilung | HN01, CN01 und CN02 erhalten die öffentliche CA in Root und die Vollsperrliste über Managed Run Command. Der verschlüsselte HPC-Schlüssel geht getrennt an diese drei Rechner. |
+
+### Zwei Gründe für einen Stopp vor dem ersten Antrag
+
+Microsoft nennt bei der [Installation in der Domäne](https://learn.microsoft.com/en-us/powershell/module/adcsdeployment/install-adcscertificationauthority?view=windowsserver2025-ps#-credential) Domänenadministratorrechte. Der Versuch verwendet den lokalen SYSTEM-Kontext von DC01. Ob dieser Kontext für Rolleninstallation und COM ausreicht, muss der reale Versuch zeigen. Das Skript wechselt bei einem Fehler nicht selbstständig auf ein privilegiertes Domänenkonto.
+
+Außerdem kontrolliert es die [PKI-Objekte in AD](https://learn.microsoft.com/en-us/windows-server/identity/ad-cs/monitor-ad-cs-health-enterprise-pki) vor und nach der Installation. Unerwartet veröffentlichte Zertifikate, Sperrlisten oder Registrierungsdienste führen zum Abbruch. Bereits angelegte Objekte verschwinden dadurch nicht. Vor einem weiteren Versuch den Zustand klären oder das Labor kontrolliert abbauen.
+
+**Nachlesen** · `src/guest/Authority.ps1` und `research/authority.md`.
+
+## 12 · Ausstellung, Rotation und Sperrung
+
+Der zusätzliche Test ist unabhängig vom HPC-Installer möglich. Nach erfolgreicher Bereitstellung durch Terraform den ersten Befehl für die Domäne ausführen. Erst nach erfolgreichem Beitritt aller drei Mitglieder die CA-Probe starten. Die Auswahl bleibt für diesen Versuch gespeichert.
+
+```powershell
+$id = (terraform -chdir=infra output -json lab | ConvertFrom-Json).lab_id
+./Invoke-Lab.ps1 -LabId $id -Action Domain
+./Invoke-Lab.ps1 -LabId $id -Action CaTest
+```
+
+| Phase | Freigabebedingung für den nächsten Schritt |
+|---|---|
+| `CaTest` | Eine eigene Probe wird ausgestellt. Alle drei Mitglieder müssen das öffentliche Blatt zuerst akzeptieren. Nach Sperrung und neuer Sperrliste müssen alle drei ausdrücklich `Revoked` feststellen. Das Journal zeigt `domain` und `probeState = complete`. |
+| `Install` | Nach Lizenzprüfung und `-AcceptHpcLicense` lässt der Controller v1 mit einem anderen Schlüssel ausstellen. Nur die drei HPC-Mitglieder erhalten die private PFX-Nutzlast. Beide Jobs müssen erfolgreich sein. |
+| `Rotate` | Neuer Schlüssel und neuer Antrag für v2. Nach Wechsel und Neustarts die Bindungen, die Windows-Kette und beide neuen Jobs prüfen. v1 bleibt gültig. |
+| `Rollback` | Optional vor der endgültigen Bereinigung zu v1 zurückkehren. Die Freigaben beider Generationen bleiben erhalten. Erneut auf v2 wechseln und mit `Test` prüfen. |
+| `Retire` | Nach erfolgreichen v2-Tests v1 auf den Mitgliedern entfernen, die bestätigte v1-Seriennummer sperren und eine neue CRL verteilen. Dreimal `Revoked` für v1 und weiter gültige v2 mit beiden Jobs verlangen. Erst danach die lokale v1-PFX entfernen. |
+
+### Direkter Einstieg und Wiederaufnahme
+
+Ohne getrennte Probe beim ersten `Install` den Parameter `-CertificateMode Adcs` ergänzen. `All` mit diesem Parameter umfasst auch die unwiderrufliche Bereinigung. Ohne Auswahl bleibt ein neues Labor selbstsigniert. Die CA selbst wird bei diesem Wechsel nicht erneuert.
+
+Der Bedienrechner speichert den privaten Antragsschlüssel bis zur Bestätigung verschlüsselt. Bei verlorener Antwort kann er denselben Antrag wiederholen. DC01 prüft die gespeicherte ID und den Originalantrag vor der [Freigabe](https://learn.microsoft.com/en-us/windows/win32/api/certadm/nf-certadm-icertadmin-resubmitrequest). Fehlt nach der Einreichung eine sichere ID, bleibt die Automatisierung stehen. Bei `pending.json` zuerst den ARM-Befehl und den Gastzustand abgleichen.
+
+> **Kein Rückfall ab `retiring`.** Einen fehlenden Sperrnachweis untersuchen und anschließend `Retire` fortsetzen. Die alte PFX kann dann noch auf dem Controller liegen, obwohl das Zertifikat bereits gesperrt ist.
+
+**Nachlesen** · `src/Pki.ps1`, `research/request-policy.md` und `research/issuance.md`.
+
+## 13 · Was der Sperrtest tatsächlich beweist
+
+Die Einzelprüfungen trennen den kryptografischen Nachweis von der Frage, wie Windows und die laufenden HPC-Dienste reagieren. Das lokale Ergebnis belegt den Ablauf mit einer temporären .NET-CA und simulierten Verwaltungsdiensten. Die Prüfung mit der echten Windows-Rolle steht aus.
+
+| Lokale Prüfung | Ergebnis und Grenze |
+|---|---|
+| PKCS#10 | Die Prüfung akzeptierte das vorgegebene Profil. Sie verwarf 756 einzelne Byteänderungen, eine fremde Signatur und korrekt signierte Abweichungen. |
+| Ausstellung | Simulierte COM-Antworten prüften Antrags-ID, Originaldaten und Wiederaufnahme. Eine sofortige ungeprüfte Ausstellung und ein unklarer Einreichungsstatus führten zum Stopp. |
+| Rotation | Echte RSA-Schlüssel, signierte Zertifikate und verschlüsselte PFX. Eine beschädigte Signatur sowie ein geänderter CA-Nachweis wurden abgewiesen. Rückfall vor der Sperre und Fortsetzung nach einem fehlenden Mitgliedsnachweis bestanden. |
+| Sperrliste | OpenSSL akzeptierte ein Testblatt mit der ersten signierten CRL. Nach der Sperrung wies es dasselbe Blatt mit Fehler 23 zurück. Tests für eine zurückgesetzte CRL-Nummer und widersprüchliche Listen bestanden. |
+| Windows | Der eingebettete CryptoAPI-Adapter kompilierte. Native Ausführung, Maschinenspeicher und PFX-Übernahme mit Windows PowerShell 5.1 wurden unter Linux übersprungen. |
+
+### Die Sperrliste muss auf allen Mitgliedern aktuell bleiben
+
+DC01 erzeugt vollständige, signierte Listen für sieben Tage. Bei Bedarf erneuert der Controller eine mehr als fünf Tage alte Liste. Eine Sperrung erzwingt die erneute Veröffentlichung. Die Mitglieder prüfen Signatur, Aussteller, Laufzeit, Nummer und Seriennummer. Der eine erlaubte Verteilungspunkt verweist auf eine lokale Datei. Die Liste wird zusätzlich im Windows-Maschinenspeicher abgelegt.
+
+`Test` verteilt den aktuellen Stand vor den Prüfungen und startet zwei Jobs. Bei mehrtägigen Versuchen täglich ausführen und kontrollieren. Für die Verteilung gibt es keinen automatischen Hintergrunddienst. Bei längerem Ausfall keine veralteten Listen zulassen.
+
+### Was im Azure-Versuch noch fehlt
+
+Auf jeder VM müssen die signierte lokale Liste und das Windows-Kettenurteil übereinstimmen. `OfflineRevocation` oder ein unbekannter Status gelten als Fehler. Der Bedienrechner prüft lokal nur Signatur, Profil und Aussteller. Der verbindliche Sperrtest läuft auf den drei Mitgliedern.
+
+[Windows kann Sperrinformationen zwischenspeichern](https://learn.microsoft.com/en-us/windows/win32/seccrypto/certificate-revocation-list-semantics). Ein erfolgreicher Kettentest im Prüfprozess garantiert keine sofortige Ablehnung durch alle laufenden HPC-Dienste. Dazu gehören eigene Negativtests im isolierten Labor. Bis dahin bleibt die Produktionsfreigabe offen.
+
+**Nachlesen** · `tests/Pki.Tests.ps1`, `tests/Trust.Tests.ps1`, `research/trust.md` und `docs/Abnahme.md`.

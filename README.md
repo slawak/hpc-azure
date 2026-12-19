@@ -1,16 +1,18 @@
-# HPC Pack 2019 mit eigener Active-Directory-Domäne
+# HPC Pack 2019 mit eigener AD-Domäne und optionaler AD CS
 
 **Windows Server 2025 · 6.3.8364.0 · DC01 · HN01 · CN01 und CN02 · Azure SQL Database**
 
 Der Git-Zweig `main` baut eine neue, isolierte AD-DS-Gesamtstruktur `hpc.test` mit NetBIOS-Namen `HPCLAB` auf. DC01 stellt Active Directory und DNS bereit. Die drei HPC-Maschinen treten der Domäne bei. Danach installiert der Controller HPC Pack, rotiert das gemeinsame Kommunikationszertifikat und prüft auf beiden Computes Hostname und Ausführungsidentität.
 
-**Stand 18.12.2026.** Lokale Tests mit simulierten Windows- und Azure-Schnittstellen. Kein Deployment. [Bericht als Markdown](docs/HPC8364-AD-Laborbericht.md) · [PDF](docs/HPC8364-AD-Laborbericht.pdf) · [Abnahmeprotokoll](docs/Abnahme.md) · [Microsoft-Beispiel mit neuer Domäne](https://github.com/Azure/hpcpack-template/blob/dea762e0b8150a2fcf9788a8226a48e74f9cd366/Bicep/new-1hn-wincn-ad.bicep).
+**Optionaler CA-Test** · Direkt nach `Domain` mit [Abschnitt 4a](#4a-optionaler-test-mit-eigener-ca-auf-dc01) fortfahren. Ohne diese Auswahl bleiben die HPC-Zertifikate selbstsigniert. Die vier VMs und das Terraform-Modul sind in beiden Fällen gleich.
+
+**Stand 18.12.2026.** Lokale Tests mit simulierten Windows- und Azure-Schnittstellen. Kein Deployment. [Bericht als Markdown](docs/HPC8364-ADCS-Laborbericht.md) · [PDF](docs/HPC8364-ADCS-Laborbericht.pdf) · [Abnahmeprotokoll](docs/Abnahme.md) · [Microsoft-Beispiel mit neuer Domäne](https://github.com/Azure/hpcpack-template/blob/dea762e0b8150a2fcf9788a8226a48e74f9cd366/Bicep/new-1hn-wincn-ad.bicep).
 
 **Mit neuem Verzeichnis und leerem Terraform-State beginnen.** Der Zweig `workgroup` enthält das unveränderte Labor ohne AD. Für einen Vergleich im Stamm `git worktree add ../hpc-workgroup workgroup` aufrufen. Vor einer Bereitstellung dort Umgebungsvariablen und Backend trennen. Beide Varianten haben überlappende Adressräume. Niemals einen bestehenden State oder ein Journal zwischen den Varianten übernehmen. Kein Peering, keine Vertrauensstellung und keine Synchronisierung mit einer vorhandenen Domäne.
 
 | Host | Private IP | Zweck |
 |---|---|---|
-| DC01 | 10.77.0.4 | AD DS und DNS. 32 GiB Datenplatte an LUN 0, Cache None, im Gast F:. Kein HPC Pack. |
+| DC01 | 10.77.0.4 | AD DS, DNS und optional die Labor-CA. 32 GiB Datenplatte an LUN 0, Cache None, im Gast F:. Kein HPC Pack. |
 | HN01 | 10.77.0.10 | HPC-Verwaltung und Scheduler. Einzige VM mit Managed Identity und erlaubtem Azure-SQL-Zugriff. |
 | CN01, CN02 | 10.77.0.11 und .12 | Vorinstallierte Domänenmitglieder mit gezielten Testjobs. |
 | SQL-Endpunkt | 10.77.1.10 | Sieben Azure-SQL-Datenbanken über Private Link. Anmeldung weiterhin über Entra ID. |
@@ -92,6 +94,29 @@ Get-Content ".lab/$id/evidence.jsonl" | ForEach-Object { $_ | ConvertFrom-Json }
 
 Bei der ersten Einrichtung das auf 24 Stunden begrenzte Beitrittsfenster beachten. Bei einer fehlgeschlagenen Heraufstufung die geschützte `forest.json` auf DC01 sowie den Zustand der Datenplatte prüfen. Keine alte Domäne übernehmen, kein Konto automatisch reaktivieren und keine vorhandenen Computerobjekte wiederverwenden. [Forest und DNS](research/forest.md) · [Domänenbeitritt](research/domain-join.md) · [HPC-Rollen und Jobs](research/domain-cluster.md).
 
+## 4a. Optionaler Test mit eigener CA auf DC01
+
+Nur für eine **neue Wegwerfdomäne**. `CaTest` installiert und konfiguriert die [AD-CS-Rolle](https://learn.microsoft.com/en-us/powershell/module/adcsdeployment/install-adcscertificationauthority?view=windowsserver2025-ps) als eigenständige Online-Stamm-CA auf dem einzigen DC. Domänen- und CA-Administration teilen damit dieselbe Sicherheitsgrenze. Kein Einsatz im Unternehmensforest, keine Replikation des Vertrauensankers in andere Systeme. Es werden weder zusätzliche VMs noch IIS, Webregistrierung, Autoenrollment oder Zertifikatvorlagen benötigt.
+
+```powershell
+# Nur nach erfolgreichem Domain und vor dem ersten Install
+./Invoke-Lab.ps1 -LabId $id -Action CaTest
+$state = Get-Content ".lab/$id/state.json" -Raw | ConvertFrom-Json
+$state.certificate_mode
+$state.pki.probeState
+Get-Content ".lab/$id/evidence.jsonl" | ForEach-Object { $_ | ConvertFrom-Json } |
+    Where-Object action -in 'CaInstall','CaCheck','TrustCa','CaIssue','CheckIssued','CaRevoke','CheckRevoked' |
+    Select-Object utc,node,action,@{n='Nachweis';e={$_.result | ConvertTo-Json -Compress}}
+```
+
+**Erfolgsbedingung.** Das Journal zeigt `domain`, `Adcs` und `complete`. Für dieselbe öffentliche Probe müssen HN01, CN01 und CN02 zunächst `CheckIssued` und nach der Sperrung jeweils `CheckRevoked` melden. Dazwischen liegt eine neue, signierte Vollsperrliste. Ein unbekannter Sperrstatus, eine abgelaufene Liste oder ein Zertifikatsfehler anderer Art zählen als Fehler. Das Testblatt wird nie als HPC-Schlüssel installiert. Ein erneuter Aufruf im Zustand `domain` prüft die bereits gesperrte Probe. Nach einem Abbruch das Journal und ggf. `pending.json` wie in Abschnitt 6 prüfen. Bei begonnenem Test muss dieser vor `Install` erfolgreich abgeschlossen werden.
+
+**Den Modus einmal auswählen.** Nach `CaTest` genügen die normalen Befehle in Abschnitt 5. Wer nur das Ausstellen und Rotieren ohne separate Probe testen möchte, führt als ersten Installationsschritt `./Invoke-Lab.ps1 -LabId $id -Action Install -CertificateMode Adcs -AcceptHpcLicense` aus. Auch `All` akzeptiert `-CertificateMode Adcs` und führt die endgültige Sperrung von v1 automatisch aus. Die Auswahl ist an das Labor gebunden. Ein laufendes selbstsigniertes Labor kann damit nicht nachträglich umgestellt werden.
+
+**Betrieb.** Der [Controller](src/Pki.ps1) legt den vollständigen öffentlichen CA-Nachweis beim ersten authentifizierten Zugriff auf DC01 im Journal fest. Der private CA-Schlüssel bleibt auf DC01. Private Antragsdateien `*.key` und `*.pfx` werden auf dem Bedienrechner verschlüsselt. Den gesamten Ordner vor Fremdzugriff schützen. Die Mitglieder erhalten nur die öffentliche CA als Vertrauensanker und eine lokale [Sperrliste](research/trust.md). `Test` erneuert und verteilt den Sperrlistenstand bei Bedarf und führt Jobs aus. Bei längeren Versuchen täglich, spätestens alle fünf Tage ausführen und kontrollieren. Es gibt keinen Hintergrunddienst für die Verteilung. Für die kurze Laborlaufzeit vor Ablauf der Blätter mit 59 Tagen Soll-Laufzeit abbauen.
+
+[CA-Konfiguration](research/authority.md) · [Antragsprofil](research/request-policy.md) · [Ausstellung und Sperrung](research/issuance.md) · [Nachweise und Abbruchkriterien](docs/Abnahme.md).
+
 ## 5. HPC installieren, rotieren und testen
 
 Erst die Microsoft-Lizenzbedingungen zum [Vollmedium](https://www.microsoft.com/en-us/download/details.aspx?id=108895) prüfen. `-AcceptHpcLicense` bestätigt die Entscheidung des Bedieners gegenüber diesem Controller. Das Skript erzeugt v1 bereits **vor** dem ersten Setup, weil das Setup den Fingerabdruck braucht. Jede der drei HPC-VMs lädt das geprüfte ZIP selbst. Für die erste Abnahme die Schritte einzeln ausführen und nach jedem Schritt die Ergebnisse kontrollieren.
@@ -112,7 +137,7 @@ $id = $lab.lab_id
 ./Invoke-Lab.ps1 -LabId $id -Action Rotate
 ```
 
-**Endgültige Freigabe zur Entfernung von v1.** Ab Beginn der Bereinigungsphase besteht kein automatischer Rückweg. `Retire` prüft v2, entfernt v1 auf den VMs und nach erneuten Tests die lokale v1-PFX. Sicherungskopien sind separat zu behandeln.
+**Endgültige Freigabe zur Entfernung von v1.** Ab Beginn der Bereinigungsphase besteht kein automatischer Rückweg. `Retire` prüft v2, entfernt v1 auf den VMs und nach erneuten Tests die lokale v1-PFX. Im AD-CS-Modus sperrt der Controller nach der Entfernung auf den drei Mitgliedern nur die Seriennummer von v1. Erst nach bestätigter Sperrung auf allen drei Rechnern und erneuten v2-Jobs löscht er die lokale v1-PFX. Sicherungskopien sind separat zu behandeln.
 
 ```powershell
 ./Invoke-Lab.ps1 -LabId $id -Action Retire
@@ -127,7 +152,7 @@ Für einen späteren Vollversuch einschließlich endgültigem Entfernen der alte
 ./Invoke-Lab.ps1 -LabId $lab.lab_id -Action All -AcceptHpcLicense
 ```
 
-Bei Status `done` prüft `All` nur noch die aktive Generation mit neuen Jobs. Das Labor modelliert **genau einen Wechsel v1 → v2** mit optionalen Rückfallproben. Neue VMs oder eine weitere Generation erfordern einen frischen Versuch. Ablauf, Zertifikatsnamen und Adressen sind bewusst auf vier feste VMs ausgelegt.
+Bei Status `done` prüft `All` die aktive Generation mit neuen Jobs und aktualisiert im CA-Modus das Vertrauen. Das Labor modelliert **genau einen Wechsel v1 → v2** mit optionalen Rückfallproben. Neue VMs oder eine weitere Generation erfordern einen frischen Versuch. Ablauf, Zertifikatsnamen und Adressen sind bewusst auf vier feste VMs ausgelegt.
 
 ## 6. Fehler und Wiederaufnahme
 
@@ -148,7 +173,7 @@ Erst nach Prüfung von ARM, Gastprozessen, Beleg und Bindungen einen eindeutig a
 
 ## 7. Ressourcen abbauen
 
-**Der Abbau löscht auch den einzigen DC, die AD-Datenplatte und die private Gesamtstruktur.** Nur den passenden State dieses Labors benutzen. Prüfnachweise vorher geschützt sichern. Den vollständigen Löschplan auf genau diese Laborressourcen prüfen. `terraform destroy` zeigt den Plan erneut an und verlangt eine Bestätigung.
+**Der Abbau löscht auch den einzigen DC, die AD-Datenplatte und die private Gesamtstruktur einschließlich einer gegebenenfalls eingerichteten CA und ihrer Datenbank.** Nur den passenden State dieses Labors benutzen. Prüfnachweise vorher geschützt sichern. Den vollständigen Löschplan auf genau diese Laborressourcen prüfen. `terraform destroy` zeigt den Plan erneut an und verlangt eine Bestätigung.
 
 ```powershell
 terraform -chdir=infra plan -destroy
@@ -167,6 +192,7 @@ Erwartet werden keine verbleibenden Ressourcen im State und `false` für die Gru
 | [Invoke-Lab.ps1](Invoke-Lab.ps1) · [Workflow](src/Workflow.ps1) | Eingangsprüfungen, Zustandswechsel und Rückfall |
 | [Azure](src/Azure.ps1) · [Gast](src/guest/Main.ps1) | ARM, CMS, Status, Neustarts und Systemprüfungen |
 | [Medium](research/medium.md) · [SQL](research/database.md) | Hashes, Signaturen, Installationsargumente und Datenbankrollen |
+| [CA](src/guest/Authority.ps1) · [PKCS#10](src/guest/RequestPolicy.ps1) · [Freigabe](src/guest/Issuance.ps1) · [Vertrauen](src/guest/Trust.ps1) | Optionale DC-Rolle, Antrag, Sperrung und Nachweise auf den drei Mitgliedern |
 | [Zertifikate](research/certificates.md) · [Validierung](research/validation.md) | Profil, Wechsel und Registry-Befunde |
 | [Domäne](research/forest.md) · [Beitritt](research/domain-join.md) · [Cluster](research/domain-cluster.md) | Konten, Mitgliedschaft, Vorlagen und Ausführungsnachweis |
 | [Tests](tests/Run.ps1) · [CI](.github/workflows/validate.yml) | Lokale Tests, optionale Zusatzprüfungen und GitHub Actions ohne Azure-Zugang |
