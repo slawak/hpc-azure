@@ -4,7 +4,7 @@ Dieses Protokoll ist zum Ausfüllen nach dem [Aufbau](../README.md) vorgesehen. 
 
 Für jeden Lauf Region, Datum, Git-Commit, Betriebssystem-Imageversion, Terraform- und Provider-Versionen, HPC-Dateiversionen, Start-/Endzeit und Ergebnis erfassen. Nur bereinigte Nachweise weitergeben. Kennwörter, OAuth-Tokens, PFX, vollständige Setup-Protokolle oder vollständige Run-Command-Antworten gehören nicht in Tickets.
 
-Für den lokalen WSL-Lauf dokumentiert der Agent dieselben Prüfschritte und das leere Azure-Inventar unter `docs/experiment-logs/YYYYMMDD-NN/`. Die [Codex-Anleitung](../agent/LocalCodex.md#3-gesamten-test-im-agenten-ausführen) beschreibt die Reihenfolge von Aufbau, Zertifikatssperrung und Abbau.
+Für den lokalen WSL-Lauf dokumentiert der Agent dieselben Prüfschritte und das leere Azure-Inventar unter `docs/experiment-logs/YYYYMMDD-NN/`. Die [Verifikation in Versuch 02](experiment-logs/20261219-02/README.md) belegt den Sandbox-Zugang zur leeren Laborgruppe. Die [Codex-Anleitung](../agent/LocalCodex.md#3-gesamten-test-im-agenten-ausführen) beschreibt die anschließende Reihenfolge von Aufbau, Zertifikatssperrung und Abbau.
 
 | Nr. | Prüfschritt | Erwarteter Befund | Status |
 |---|---|---|---|

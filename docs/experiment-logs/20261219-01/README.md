@@ -29,3 +29,5 @@ The [initializer](../../../agent/examples/Initialize-LocalAzureReader.ps1) now o
 - The operator record is at `~/.local/state/hpc-azure-reader-operator/<subscription-id>-rg-hpc-test.json`. Use it for the actual Azure identifiers and local setup marker. The transcript pseudonymizes identifiers and omits credentials.
 
 For a full deployment, use the [local Codex runbook](../../../agent/LocalCodex.md) and the [Azure acceptance checks](../../Abnahme.md). This experiment establishes the local Reader access baseline. The group was retained as the access-denial probe for the separate provisioning identity. The Reader role assignment requires separate cleanup after the experiment.
+
+[Run 02](../20261219-02/README.md) verified the separate provisioning identity and the sandbox's access to its empty lab group.
