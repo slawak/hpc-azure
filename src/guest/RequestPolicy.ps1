@@ -1,4 +1,4 @@
-# Windows PowerShell 5.1, DC01. Exact policy for the lab's own .NET PKCS#10 encoder.
+# Windows PowerShell 5.1, CA host. Exact policy for the lab's own .NET PKCS#10 encoder.
 # https://www.rfc-editor.org/rfc/rfc2986.html#section-4.2
 # https://www.rfc-editor.org/rfc/rfc8017.html#appendix-A.1.1
 function Assert-LabHpcCsr {

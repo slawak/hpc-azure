@@ -40,20 +40,23 @@ if ($LASTEXITCODE) { throw 'Cannot read Terraform output.' }
 $tf = ($raw -join [Environment]::NewLine) | ConvertFrom-Json
 $raw = $null
 $lab = $tf.lab.value
+$nodes = @('DC01','HN01','CN01','CN02')
+if ($lab.vm_names.PSObject.Properties['CA01']) { $nodes += 'CA01' }
 if (!$tf.credentials.sensitive -or $lab.lab_id -cne $LabId -or
     $lab.subscription_id -notmatch '^[0-9a-f-]{36}$' -or
     $lab.domain_fqdn -cne 'hpc.test' -or $lab.domain_netbios -cne 'HPCLAB' -or
-    (@($lab.vm_names.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'CN01,CN02,DC01,HN01') {
-    throw 'Expected the selected AD lab, four VMs and a sensitive credentials output.'
+    (@($lab.vm_names.PSObject.Properties.Name | Sort-Object) -join ',') -cne (($nodes | Sort-Object) -join ',')) {
+    throw 'Expected the selected AD lab, matching VM inventory and a sensitive credentials output.'
 }
 $expectedIP = @{DC01='10.77.0.4'; HN01='10.77.0.10'; CN01='10.77.0.11'; CN02='10.77.0.12'}
+if ('CA01' -in $nodes) { $expectedIP.CA01 = '10.77.0.5' }
 foreach ($node in $expectedIP.Keys) {
     if ($lab.vm_names.$node -ne "$LabId-$node" -or $lab.private_ips.$node -ne $expectedIP[$node] -or
         [guid]$lab.vm_ids.$node -eq [guid]::Empty) { throw 'Terraform inventory mismatch.' }
 }
 $vmIds = @($expectedIP.Keys | ForEach-Object { $lab.vm_ids.$_ } | Sort-Object -Unique)
-if ($vmIds.Count -ne 4) { throw 'Expected unique VM IDs.' }
-$binding = (@('DC01','HN01','CN01','CN02') | ForEach-Object { "$_=$($lab.vm_ids.$_)" }) -join ','
+if ($vmIds.Count -ne $nodes.Count) { throw 'Expected unique VM IDs.' }
+$binding = ($nodes | ForEach-Object { "$_=$($lab.vm_ids.$_)" }) -join ','
 $account = (az account show --only-show-errors --output json) -join [Environment]::NewLine | ConvertFrom-Json
 if ($LASTEXITCODE -or $account.id -ne $lab.subscription_id -or $account.environmentName -ne 'AzureCloud') {
     throw 'Select the Terraform subscription in the public Azure cloud first.'

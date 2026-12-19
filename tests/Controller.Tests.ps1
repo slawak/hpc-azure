@@ -10,9 +10,9 @@ $fixture = @{
     lab = @{value=@{lab_id='lab-1234';subscription_id=$sub;sql_fqdn='lab.database.windows.net'
         resource_group='rg-lab';head_principal_id=[guid]::NewGuid().ToString()
         domain_fqdn='hpc.test';domain_netbios='HPCLAB'
-        vm_ids=@{DC01=[guid]::NewGuid();HN01=[guid]::NewGuid();CN01=[guid]::NewGuid();CN02=[guid]::NewGuid()}
-        private_ips=@{DC01='10.77.0.4';HN01='10.77.0.10';CN01='10.77.0.11';CN02='10.77.0.12'}
-        vm_names=@{DC01='lab-1234-dc01';HN01='lab-1234-hn01';CN01='lab-1234-cn01';CN02='lab-1234-cn02'}}}
+        vm_ids=@{CA01=[guid]::NewGuid();DC01=[guid]::NewGuid();HN01=[guid]::NewGuid();CN01=[guid]::NewGuid();CN02=[guid]::NewGuid()}
+        private_ips=@{CA01='10.77.0.5';DC01='10.77.0.4';HN01='10.77.0.10';CN01='10.77.0.11';CN02='10.77.0.12'}
+        vm_names=@{CA01='lab-1234-ca01';DC01='lab-1234-dc01';HN01='lab-1234-hn01';CN01='lab-1234-cn01';CN02='lab-1234-cn02'}}}
     credentials = @{sensitive=$true;value=@{job_password=$secret}}
 }
 $cli = @{id=$sub;environmentName='AzureCloud'}
@@ -41,11 +41,11 @@ try {
     Add-Content -LiteralPath "$root/src/Workflow.ps1" -Value @'
 function Invoke-LabArm {
     param($Method,$Uri,$Subscription)
-    if ($Method -ne 'GET' -or $Uri -notmatch 'lab-1234-(dc01|hn01|cn01|cn02)\?' -or $Subscription -ne $sub) {
+    if ($Method -ne 'GET' -or $Uri -notmatch 'lab-1234-(ca01|dc01|hn01|cn01|cn02)\?' -or $Subscription -ne $sub) {
         throw 'Unexpected inventory request.'
     }
     $name = $Matches[1].ToUpperInvariant()
-    $guid = if ($replaceVm -and $name -eq 'DC01') { [guid]::NewGuid() } else { $fixture.lab.value.vm_ids.$name }
+    $guid = if ($replaceVm -and $name -eq 'CA01') { [guid]::NewGuid() } else { $fixture.lab.value.vm_ids.$name }
     return @{properties=@{vmId="$guid";osProfile=@{computerName=$name};provisioningState='Succeeded'}}
 }
 function Invoke-LabWorkflow {
@@ -91,10 +91,10 @@ function Invoke-LabWorkflow {
     Set-Content "$dir/pending.json" '{}'
     Expect-Failure { & $entry @install } '*Unresolved*'
     Remove-Item "$dir/pending.json"
-    $id = $fixture.lab.value.vm_ids.DC01
-    $fixture.lab.value.vm_ids.DC01 = [guid]::NewGuid()
+    $id = $fixture.lab.value.vm_ids.CA01
+    $fixture.lab.value.vm_ids.CA01 = [guid]::NewGuid()
     Expect-Failure { & $entry @install } '*Different resources*'
-    $fixture.lab.value.vm_ids.DC01 = $id
+    $fixture.lab.value.vm_ids.CA01 = $id
     $fixture.lab.value.domain_fqdn = 'foreign.test'
     Expect-Failure { & $entry @install } '*selected AD lab*'
     $fixture.lab.value.domain_fqdn = 'hpc.test'

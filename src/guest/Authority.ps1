@@ -1,9 +1,9 @@
-# Windows PowerShell 5.1, SYSTEM on DC01 only. A dedicated disposable standalone CA.
+# Windows PowerShell 5.1, SYSTEM on the assigned CA host. A dedicated disposable standalone CA.
 # Keep the issuer private key in the Windows KSP. Return public DER only.
 function Get-AuthorityPlan {
     param($Config)
     if ($Config.lab_id -cnotmatch '^[a-z][a-z0-9]{1,14}-[a-f0-9]{8}$' -or
-        $Config.node -ne 'DC01' -or $Config.domain_fqdn -ne 'hpc.test' -or
+        $Config.node -notin 'DC01','CA01' -or $Config.domain_fqdn -ne 'hpc.test' -or
         $Config.domain_netbios -ne 'HPCLAB') { throw 'Unexpected authority target.' }
     $name = "HPC8364-$($Config.lab_id)"
     $dir = 'C:\ProgramData\Hpc8364Lab\authority'
@@ -12,7 +12,7 @@ function Get-AuthorityPlan {
     # Windows SDK CertSrv.h, CSURL_SERVERPUBLISH (1) vs CSURL_ADDTOCERTCDP (2).
     # https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/CertSrv.h
     [pscustomobject]@{
-        Name=$name; ConfigString="DC01\$name"; Directory=$dir
+        Name=$name; ConfigString="$($Config.node)\$name"; Directory=$dir
         Receipt="$dir\authority.json"; RootPath="$dir\root.cer"
         CrlPath="$publish\$name.crl"; Cdp=$cdp
         CaSettings=@{
@@ -33,11 +33,25 @@ function Get-AuthorityPlan {
 # A standalone CA has no need for AD trust or web enrollment. Stop on any
 # publication in this disposable forest. Never remove an existing trust object.
 # https://learn.microsoft.com/windows-server/identity/ad-cs/monitor-ad-cs-health-enterprise-pki
+function Assert-WorkgroupCa($Machine,$Address) {
+    if ($Address -ne '10.77.0.5' -or $Machine.Name -ne 'CA01' -or
+        $Machine.PartOfDomain -ne $false -or $Machine.DomainRole -ne 2) {
+        throw 'Expected CA01 to be a standalone workgroup server.'
+    }
+}
+
 function Assert-AuthorityHost {
-    param($Config)
-    if ($env:COMPUTERNAME -ne 'DC01' -or $env:windir -ne 'C:\Windows' -or
+    param($Config,[string]$Stage='check')
+    if ($env:COMPUTERNAME -ne $Config.node -or $Config.node -notin 'CA01','DC01' -or $env:windir -ne 'C:\Windows' -or
         $env:ProgramData -ne 'C:\ProgramData' -or ![Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) {
-        throw 'Local SYSTEM on DC01 required.'
+        throw 'Local SYSTEM on the assigned host required.'
+    }
+    if ($Config.node -eq 'CA01') {
+        Assert-WorkgroupCa (Get-CimInstance Win32_ComputerSystem) $Config.private_ips.CA01
+        if (Get-WindowsFeature -Name 'ADCS-*','AD-Domain-Services','Web-Server' | Where-Object {
+            $_.Installed -and $_.Name -ne 'ADCS-Cert-Authority'
+        }) { throw 'Unexpected CA host roles.' }
+        return
     }
     $domain = Get-ADDomain -Server 'DC01.hpc.test'
     $record = Get-Content -Raw -LiteralPath 'C:\ProgramData\Hpc8364Lab\forest.json' | ConvertFrom-Json
@@ -48,8 +62,9 @@ function Assert-AuthorityHost {
     }
     $base = 'CN=Public Key Services,CN=Services,CN=Configuration,DC=hpc,DC=test'
     $filter = '(|(cACertificate=*)(certificateRevocationList=*)(objectClass=pKIEnrollmentService))'
-    if (Get-ADObject -Server 'DC01.hpc.test' -SearchBase $base -LDAPFilter $filter) {
-        throw 'Unexpected AD PKI publication. Review forest trust and stop.'
+    $objects = @(Get-ADObject -Server 'DC01.hpc.test' -SearchBase $base -LDAPFilter $filter -ErrorAction Stop)
+    if ($objects.Count) {
+        throw "Unexpected AD PKI publication. Stage=$Stage Count=$($objects.Count)"
     }
     if (Get-WindowsFeature -Name 'ADCS-*','Web-Server' | Where-Object {
         $_.Installed -and $_.Name -ne 'ADCS-Cert-Authority'
@@ -217,6 +232,7 @@ function Install-AuthorityRoot {
     $contents | Out-File -LiteralPath $inf -Encoding ascii -NoClobber
     $role = Install-WindowsFeature -Name ADCS-Cert-Authority -IncludeManagementTools
     if (!$role.Success -or $role.RestartNeeded -eq 'Yes') { throw 'Check AD CS role installation.' }
+    Assert-AuthorityHost $Config 'feature'
     Import-Module ADCSDeployment
     $params = @{
         CAType='StandaloneRootCA'; CACommonName=$Plan.Name
@@ -224,27 +240,34 @@ function Install-AuthorityRoot {
         KeyLength=3072; HashAlgorithmName='SHA256'; ValidityPeriod='Years'; ValidityPeriodUnits=2
         Force=$true
     }
-    $null = Install-AdcsCertificationAuthority @params -ErrorAction Stop
-    Stop-Service -Name CertSvc -Confirm:$false
-    $thumb = Confirm-AuthorityPolicy -Plan $Plan -Initialize
-    Assert-AuthorityHost $Config
-    $der = Get-AuthorityCertificate -Plan $Plan -Thumbprint $thumb
-    [IO.File]::WriteAllBytes($Plan.RootPath,[Convert]::FromBase64String($der))
-    Start-Service -Name CertSvc
-    (Get-Service CertSvc).WaitForStatus('Running',[timespan]::FromMinutes(2))
-    if ((Confirm-AuthorityPolicy -Plan $Plan) -ne $thumb) { throw 'CA changed on restart.' }
-    Publish-LabCaCrl -Info $Plan
-    Assert-AuthorityHost $Config
-    $receipt.thumbprint=$thumb
-    $receipt.completed=$true
-    $receipt | ConvertTo-Json | Set-Content -LiteralPath $Plan.Receipt -Encoding ASCII
+    try {
+        $null = Install-AdcsCertificationAuthority @params -ErrorAction Stop
+        Stop-Service -Name CertSvc -Confirm:$false
+        Assert-AuthorityHost $Config 'setup'
+        $thumb = Confirm-AuthorityPolicy -Plan $Plan -Initialize
+        Assert-AuthorityHost $Config 'policy'
+        $der = Get-AuthorityCertificate -Plan $Plan -Thumbprint $thumb
+        [IO.File]::WriteAllBytes($Plan.RootPath,[Convert]::FromBase64String($der))
+        Start-Service -Name CertSvc
+        (Get-Service CertSvc).WaitForStatus('Running',[timespan]::FromMinutes(2))
+        if ((Confirm-AuthorityPolicy -Plan $Plan) -ne $thumb) { throw 'CA changed on restart.' }
+        Assert-AuthorityHost $Config 'restart'
+        Publish-LabCaCrl -Info $Plan
+        Assert-AuthorityHost $Config 'crl'
+        $receipt.thumbprint=$thumb
+        $receipt.completed=$true
+        $receipt | ConvertTo-Json | Set-Content -LiteralPath $Plan.Receipt -Encoding ASCII
+    } catch {
+        if (Get-Service CertSvc -ErrorAction SilentlyContinue) { Stop-Service CertSvc -Confirm:$false }
+        throw
+    }
 }
 
 function Invoke-LabAuthority {
     param([ValidateSet('CaInstall','CaCheck','CaCrl')]$Action,$Config)
     $plan = Get-AuthorityPlan $Config
     if ($Action -eq 'CaInstall' -and !(Test-Path -LiteralPath $plan.Receipt)) {
-        Assert-AuthorityHost $Config
+        Assert-AuthorityHost $Config 'baseline'
         Install-AuthorityRoot -Config $Config -Plan $plan
     }
     $info = Get-LabCaInfo -Config $Config -Bootstrap:($Action -eq 'CaInstall')

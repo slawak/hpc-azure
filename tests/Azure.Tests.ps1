@@ -33,7 +33,7 @@ function Invoke-WebRequest {
     if ($Method -eq 'PUT') {
         if ($sim.mode -eq 'lost') { throw $sentinel }
         $prop = ([Text.Encoding]::UTF8.GetString($Body) | ConvertFrom-Json).properties
-        if ($sim.mode -eq 'system') {
+        if ($sim.mode -in 'system','publication') {
             if ($prop.PSObject.Properties['protectedParameters'] -or $prop.PSObject.Properties['runAsUser'] -or $prop.PSObject.Properties['runAsPassword']) { throw 'User leaked to DC' }
         } elseif (!$prop.asyncExecution -or $prop.runAsUser -ne 'HPCLAB\hpcsetup' -or
             $prop.runAsPassword -ne $sentinel -or $prop.source.script.Contains($sentinel)) {
@@ -53,13 +53,21 @@ function Invoke-WebRequest {
         $payload = @{node='HN01';action='Health';data=@{ok=$true}}
         if ($sim.mode -eq 'system') { $payload.node=$sim.node; $payload.action=$sim.action }
         if ($sim.mode -eq 'wrong') { $payload.node='CN01' }
+        if ($sim.mode -eq 'wrapped') { $payload.data.extra='a'*940 }
         $digest = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json)))
         $view = @{executionState='Succeeded';exitCode=0;output="LAB_RESULT:$digest"}
+        if ($sim.mode -eq 'wrapped') {
+            $view.output=$view.output.Insert(1024,"`n").Insert(256,"`r`n")
+        }
         if ($sim.mode -eq 'bad') { $view.output='no output' }
         if ($sim.mode -eq 'exit') { $view.exitCode=1; $view.output=$sentinel }
         if ($sim.mode -eq 'failure') {
             $view.executionState='Failed'
             $view.output="LAB_ERROR:Health line=1 type=TestException hresult=-3`n$sentinel"
+        }
+        if ($sim.mode -eq 'publication') {
+            $view.executionState='Failed'
+            $view.output="LAB_ERROR:CaInstall line=52 type=RuntimeException hresult=-3 publication=setup.4`n$sentinel"
         }
         if ($sim.mode -eq 'timeout') { $view.executionState='TimedOut' }
         if ($sim.poll -eq 2) { $view.executionState='Pending' }
@@ -83,7 +91,7 @@ try {
         $null = Invoke-GuestCommand $ctx $sim.node @{action=$action;node=$sim.node}
     }
     Expect-Failure { Invoke-GuestCommand $ctx DC01 @{action='CaIssue';node='DC01'} @{pfx=$sentinel} } '*public data*'
-    foreach ($mode in 'ok','missing') {
+    foreach ($mode in 'ok','missing','wrapped') {
         $sim.mode=$mode
         $data = Invoke-GuestCommand $ctx HN01 $cfg
         if (!$data.ok -or $sim.poll -lt 4) { throw 'Incomplete poll.' }
@@ -98,7 +106,13 @@ try {
         }
         Expect-Failure { Invoke-GuestCommand $ctx HN01 $cfg } $pattern
     }
-    if ($sim.deleted -ne 15) { throw 'Missing ARM cleanup.' }
+    $sim.mode='publication'
+    Expect-Failure { Invoke-GuestCommand $ctx DC01 @{action='CaInstall';node='DC01'} } '*publication=setup.4*'
+    $ctx.Lab.vm_names.CA01='lab-ca01'
+    Expect-Failure { Invoke-GuestCommand $ctx DC01 @{action='CaInstall';node='DC01'} } '*Wrong VM*'
+    Expect-Failure { Invoke-GuestCommand $ctx CA01 @{action='Directory';node='CA01'} } '*Wrong VM*'
+    Expect-Failure { Invoke-GuestCommand $ctx CA01 @{action='Stage';node='CA01'} } '*Wrong VM*'
+    if ($sim.deleted -ne 17) { throw 'Missing ARM cleanup.' }
     foreach ($mode in 'denied','lost','timeout') {
         $sim.mode=$mode
         $pattern = switch ($mode) {

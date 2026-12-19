@@ -100,7 +100,9 @@ function Get-AgentActions($Plan) {
         $list += @(Get-Content -Raw -LiteralPath "$PSScriptRoot/Infra.actions.json" | ConvertFrom-Json)
         if ($Plan['authentication'] -ceq 'LocalCertificate') {
             # List the contents of the scoped group to verify autonomous teardown.
-            $list += 'Microsoft.Resources/subscriptions/resourceGroups/resources/read'
+            $list += 'Microsoft.Resources/subscriptions/resourceGroups/resources/read',
+                'Microsoft.Sql/locations/connectionPoliciesAzureAsyncOperation/read',
+                'Microsoft.Network/networkInterfaces/effectiveNetworkSecurityGroups/action'
         }
     }
     foreach ($action in $list) {
@@ -137,6 +139,15 @@ function Get-PolicyBodies($Plan,$Paths) {
     if (Test-IsVS50 $Plan) {
         . "$PSScriptRoot/VS50.Guard.ps1"
         $rules = Get-VS50Guard $Plan $Paths $rules
+    } elseif ($Plan['authentication'] -ceq 'LocalCertificate') {
+        # Extend only the VM name gate. DC01 alone retains its data disk exception.
+        $vm = @($rules['if'].anyOf | Where-Object { $_['allOf'] -and $_.allOf[0]['equals'] -ceq 'Microsoft.Compute/virtualMachines' })
+        if ($vm.Count -ne 1) { throw 'Expected one VM policy.' }
+        $names = $vm[0].allOf[1].anyOf[0]
+        if ($names.allOf.Count -ne 4 -or $names.allOf[3].notEquals -cne "[concat(parameters('labId'), '-dc01')]") {
+            throw 'Unexpected VM name policy.'
+        }
+        $names.allOf += @{field='name';notEquals="[concat(parameters('labId'), '-ca01')]"}
     }
     $values = @{
         labId=$Plan.labId; location=$Plan.location; vmSizes=@($Plan.vmSizes); sqlSkus=@('S0','S1','S3')

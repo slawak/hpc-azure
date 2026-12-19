@@ -15,8 +15,8 @@ locals {
     CN01 = "10.77.0.11"
     CN02 = "10.77.0.12"
   }
-  nodes          = merge(local.hpc_nodes, { DC01 = "10.77.0.4" })
-  roles          = { HN01 = "head", CN01 = "compute", CN02 = "compute", DC01 = "domain-controller" }
+  nodes          = merge(local.hpc_nodes, { DC01 = "10.77.0.4" }, var.workgroup_ca ? { CA01 = "10.77.0.5" } : {})
+  roles          = { HN01 = "head", CN01 = "compute", CN02 = "compute", DC01 = "domain-controller", CA01 = "workgroup-ca" }
   sql_private_ip = "10.77.1.10"
 }
 

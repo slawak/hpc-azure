@@ -153,6 +153,10 @@ locals {
     }
     $variables.node_sizes = $nodeSizes
 } else { $variables.vm_size = $VmSize }
+if ($config['authentication'] -ceq 'LocalCertificate' -and !$limited) {
+    $variables.workgroup_ca = $true
+    $sizeCheck = "var.workgroup_ca && $sizeCheck"
+}
 $variables.sql_admin_name = $config.identityName
 $hcl = ($runtime[$tfPaths] -join "`n")
 foreach ($name in $variables.Keys) {

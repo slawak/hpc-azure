@@ -20,7 +20,7 @@ $folder = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $null = New-Item -ItemType Directory -Path $folder
 $lab = @{
     lab_id='hpc-12345678'; sql_admin='operator'; sql_private_ip='10.77.1.10'; head_principal_id='head'
-    domain_fqdn='hpc.test'; domain_netbios='HPCLAB'; admin_user='labadmin'; private_ips=@{}
+    domain_fqdn='hpc.test'; domain_netbios='HPCLAB'; admin_user='labadmin'; private_ips=@{CA01='10.77.0.5'}
     sql_fqdn='lab.database.windows.net'; subscription_id=[guid]::NewGuid().ToString()
 }
 $sentinel = [guid]::NewGuid().ToString()
@@ -53,7 +53,11 @@ function Invoke-GuestCommand($Context,$Node,$Config,$Values=@{}) {
     $null = [Management.Automation.Language.Parser]::ParseInput($source,[ref]$null,[ref]$errors)
     Assert-Test (!$errors) "Invalid composed $action script $errors"
     Assert-Test (!$source.Contains($sentinel) -and !$Values.Count) 'Secret in PKI action'
-    Assert-Test (($action -like 'Ca*') -eq ($Node -eq 'DC01')) 'PKI command on wrong VM'
+    if ($action -eq 'PkiAudit') {
+        Assert-Test ($Node -eq 'DC01') 'Directory check must stay on the DC'
+        return @{publications=$mock.publications}
+    }
+    Assert-Test (($action -like 'Ca*') -eq ($Node -eq 'CA01')) 'PKI command on wrong VM'
     if ($action -ne 'CaInstall') { Assert-Test ($Config.ca_thumbprint -eq $ca.Thumbprint) 'Wrong CA pin' }
     switch ($action) {
         { $_ -in 'CaInstall','CaCheck' } {
@@ -143,9 +147,18 @@ function Invoke-Reopened($Action,$Mode='') {
 
 try {
     Save-LabJournal $ctx
+    $mock.publications=1
+    Expect-Error { Invoke-Reopened CaTest } '*directory PKI inventory*'
+    Assert-Test ($events -notcontains 'CA01/CaInstall') 'CA installation after AD publication'
+    $mock.publications=0
     Expect-Error { Invoke-Reopened CaTest } '*Lost issue*'
+    Assert-Test ($events.IndexOf('HN01/SqlProbe/ad') -ge 0 -and
+        $events.IndexOf('HN01/SqlProbe/ad') -lt $events.IndexOf('DC01/PkiAudit')) 'SQL must precede CA'
+    Assert-Test ($events.IndexOf('DC01/PkiAudit') -ge 0 -and
+        $events.IndexOf('DC01/PkiAudit') -lt $events.IndexOf('CA01/CaInstall') -and
+        $events.LastIndexOf('DC01/PkiAudit') -gt $events.IndexOf('CA01/CaCrl')) 'Missing directory audit'
     Assert-Test ((Test-Path "$folder/probe.key") -and !(Test-Path "$folder/probe.pfx")) 'Missing retry key'
-    Expect-Error { Invoke-Reopened Install } '*Resume CaTest*'
+    Expect-Error { Invoke-Reopened Install } '*CaTest*'
     $mock.failedCheck = 'CN02/CheckRevoked'
     Expect-Error { Invoke-Reopened CaTest } '*verdict unavailable*'
     Assert-Test ($ctx.Journal.pki.probeState -eq 'revoking' -and $issued.probe.revoked) 'Unsafe retry checkpoint'
@@ -191,8 +204,8 @@ try {
     $ctx.RequestedMode = 'Adcs'
     $events.Clear()
     Initialize-LabCertificateMode $ctx All
-    Assert-Test ($ctx.Journal.pki.probeState -eq 'unused' -and $events -contains 'DC01/CaInstall' -and
-        $events -notcontains 'DC01/CaIssue') 'Unexpected mandatory probe'
+    Assert-Test ($ctx.Journal.pki.probeState -eq 'unused' -and $events -contains 'CA01/CaInstall' -and
+        $events -notcontains 'CA01/CaIssue') 'Unexpected mandatory probe'
     Write-Host 'PASS AD CS workflow, real signed PKCS#10, PFX, CRLs, probe, retry, CA pin, signature, rollback and retirement'
 } finally {
     if ($ctx['Issuer']) { $ctx.Issuer.Dispose() }

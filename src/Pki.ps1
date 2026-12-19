@@ -2,6 +2,21 @@
 # Calling these helpers does not install a CA or alter the operator trust store.
 . "$PSScriptRoot/guest/Trust.ps1"
 
+function Test-LabWorkgroupCa($Lab) {
+    if ($Lab.private_ips -is [Collections.IDictionary]) { return $Lab.private_ips.Contains('CA01') }
+    return $null -ne $Lab.private_ips.PSObject.Properties['CA01']
+}
+
+function Confirm-LabPkiDirectory($Context) {
+    if ($Context.CaNode -ne 'CA01') { return }
+    $config = Get-PhaseConfig $Context DC01 PkiAudit ad
+    $result = Invoke-GuestCommand $Context DC01 $config
+    if ($result.publications -isnot [long] -and $result.publications -isnot [int] -or $result.publications -ne 0) {
+        throw 'Unexpected directory PKI inventory.'
+    }
+    Write-LabEvent $Context DC01 PkiAudit @{publications=0}
+}
+
 function Initialize-LabCertificateMode {
     param($Context,[string]$Action)
     $state = $Context.Journal
@@ -31,6 +46,7 @@ function Initialize-LabCertificateMode {
         if ($state['pki']) { throw 'Unexpected PKI journal.' }
         return
     }
+    $Context.CaNode = if (Test-LabWorkgroupCa $Context.Lab) { 'CA01' } else { 'DC01' }
     $pki = $state.pki
     if ($Action -eq 'CaTest' -and $pki.probeState -eq 'unused') {
         # Reserve the probe before the first CA side effect or trust deployment.
@@ -44,9 +60,11 @@ function Initialize-LabCertificateMode {
     if (!$pki.pin -and ($pki.root_der -or $state.phase -ne 'domain' -or $pki.issued.Count)) {
         throw 'Missing CA binding. Do not initialize a replacement CA.'
     }
+    if (!$pki.pin) { Confirm-LabPkiDirectory $Context }
     $operation = if ($pki.pin) { 'CaCheck' } else { 'CaInstall' }
-    $config = Get-PhaseConfig $Context DC01 $operation ad
-    $result = Invoke-GuestCommand $Context DC01 $config
+    $config = Get-PhaseConfig $Context $Context.CaNode $operation ad
+    $result = Invoke-GuestCommand $Context $Context.CaNode $config
+    Confirm-LabPkiDirectory $Context
     $issuer = ConvertFrom-LabPublicDer $result.der
     try {
         Assert-LabAnchorProfile -Root $issuer -Pin $result.thumbprint -ExpectedName "HPC8364-$($Context.Lab.lab_id)"
@@ -58,16 +76,22 @@ function Initialize-LabCertificateMode {
         $pki.pin = $issuer.Thumbprint
         $pki.root_der = $result.der
         Save-LabJournal $Context
-        Write-LabEvent $Context DC01 $operation @{ca_sha256=$issuer.GetCertHashString('SHA256')}
+        Write-LabEvent $Context $Context.CaNode $operation @{ca_sha256=$issuer.GetCertHashString('SHA256')}
         $Context.Issuer = $issuer
     } catch { $issuer.Dispose(); throw }
+    if ($operation -eq 'CaInstall' -and $Context.CaNode -eq 'CA01') {
+        $check = Invoke-GuestCommand $Context CA01 (Get-PhaseConfig $Context CA01 CaCheck ad)
+        if ($check.thumbprint -cne $pki.pin -or $check.der -cne $pki.root_der) { throw 'CA pin readback failed.' }
+        Write-LabEvent $Context CA01 CaCheck @{ca_sha256=$issuer.GetCertHashString('SHA256')}
+    }
     Sync-LabTrust $Context
 }
 
 function Sync-LabTrust {
     param($Context)
     $pki = $Context.Journal.pki
-    $crl = Invoke-GuestCommand $Context DC01 (Get-PhaseConfig $Context DC01 CaCrl ad)
+    $crl = Invoke-GuestCommand $Context $Context.CaNode (Get-PhaseConfig $Context $Context.CaNode CaCrl ad)
+    Confirm-LabPkiDirectory $Context
     if (!$crl.der -or $crl.thumbprint -ne $pki.pin) { throw 'Incorrect CRL source.' }
     $number = $null
     foreach ($node in 'HN01','CN01','CN02') {
@@ -160,10 +184,10 @@ function Get-AdcsLabGeneration {
         if ($digest -in $pki.requests.Values -and !$pki.requests[$Generation]) { throw 'Reused key.' }
         $pki.requests[$Generation] = $digest
         Save-LabJournal $Context
-        $config = Get-PhaseConfig $Context DC01 CaIssue $Generation
+        $config = Get-PhaseConfig $Context $Context.CaNode CaIssue $Generation
         $config.generation = $Generation
         $config.csr = [Convert]::ToBase64String($csr)
-        $reply = Invoke-GuestCommand $Context DC01 $config
+        $reply = Invoke-GuestCommand $Context $Context.CaNode $config
         $leaf = ConvertFrom-LabPublicDer $reply.der
         Assert-IssuedLabCertificate -Certificate $leaf -Issuer $issuer
         if ($reply.thumbprint -ne $leaf.Thumbprint -or [int]$reply.request_id -le 0 -or
@@ -187,7 +211,7 @@ function Get-AdcsLabGeneration {
         }
         Save-LabJournal $Context
         Remove-Item -LiteralPath $keyFile -Force
-        Write-LabEvent $Context DC01 CaIssue @{
+        Write-LabEvent $Context $Context.CaNode CaIssue @{
             generation=$Generation; request_id=$reply.request_id; thumbprint=$leaf.Thumbprint; serial=$leaf.SerialNumber
         }
         return $leaf.Thumbprint
@@ -225,15 +249,15 @@ function Revoke-LabGeneration {
         ($Generation -eq 'probe' -and $state.pki.probeState -ne 'revoking')) { throw 'Unsafe revocation phase.' }
     $record = $state.pki.issued[$Generation]
     if (!$record.revoked) {
-        $config = Get-PhaseConfig $Context DC01 CaRevoke $Generation
+        $config = Get-PhaseConfig $Context $Context.CaNode CaRevoke $Generation
         $config.generation = $Generation
         $config.revoke_thumbprint = $record.thumbprint
-        $result = Invoke-GuestCommand $Context DC01 $config
+        $result = Invoke-GuestCommand $Context $Context.CaNode $config
         if ($result.revoked -isnot [bool] -or !$result.revoked -or $result.thumbprint -ne $record.thumbprint -or
             $result.request_id -ne $record.request_id) { throw 'CA revocation receipt mismatch.' }
         $record.revoked = $true
         Save-LabJournal $Context
-        Write-LabEvent $Context DC01 CaRevoke @{generation=$Generation; request_id=$record.request_id; thumbprint=$record.thumbprint}
+        Write-LabEvent $Context $Context.CaNode CaRevoke @{generation=$Generation; request_id=$record.request_id; thumbprint=$record.thumbprint}
     }
     Sync-LabTrust $Context
     Confirm-LabPublicLeaf $Context $Generation -Revoked

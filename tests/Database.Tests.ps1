@@ -139,6 +139,9 @@ try {
     Assert-DbTest (($trace -join '') -eq ('Guard' * 7)) 'Provision ran before all guards had passed.'
     $denyLast = $false
     $trace.Clear()
+    $probe = Invoke-LabDatabase SqlProbe $cfg $credentialMock
+    Assert-DbTest ($probe.empty -eq 7 -and $probe.imds -and ($trace -join '') -eq ('Guard' * 7)) 'SQL preflight must only read'
+    $trace.Clear()
     $prepared = Invoke-LabDatabase Prepare $cfg $credentialMock
     Assert-DbTest (($trace -join '') -eq ('Guard' * 7 + 'Provision' * 7 + 'Probe' * 7)) 'Bad prepare order.'
     Assert-DbTest (!$prepared.persisted -and $prepared.databases -eq 7) 'Unexpected prepare result.'

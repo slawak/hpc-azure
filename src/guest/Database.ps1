@@ -193,7 +193,7 @@ function Test-LabEmptyDatabases {
 function Invoke-LabDatabase {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][ValidateSet('Prepare','PreSetup','Verify')][string]$Action,
+        [Parameter(Mandatory)][ValidateSet('SqlProbe','Prepare','PreSetup','Verify')][string]$Action,
         [Parameter(Mandatory)]$Config,
         $Secrets
     )
@@ -214,7 +214,7 @@ IF EXISTS (SELECT 1 FROM sys.objects WHERE is_ms_shipped = 0)
     THROW 51001, 'Existing schema. Installation blocked.', 1;
 "@
 
-    if ($Action -eq 'Prepare') {
+    if ($Action -in 'SqlProbe','Prepare') {
         # The SQL admin is the deploying Entra principal, never the head identity.
         # Preflight ALL catalogs before the first change. Recheck inside each transaction.
         $guard = @"
@@ -244,6 +244,9 @@ SELECT 1;
         $admin = @{ ServerName = $server; Token = $Secrets.sql_token }
         foreach ($db in $plan) {
             $null = Invoke-LabSqlScalar @admin -Database $db.Name -Query "$guard`nSELECT 1;" -Phase Guard
+        }
+        if ($Action -eq 'SqlProbe') {
+            return [pscustomobject]@{empty=$plan.Count;sql_ip=$ips[0];imds=[bool]$identity.access_token}
         }
         foreach ($db in $plan) {
             $null = Invoke-LabSqlScalar @admin -Database $db.Name -Query $provision -Phase Provision

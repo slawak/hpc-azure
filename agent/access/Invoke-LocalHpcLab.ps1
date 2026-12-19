@@ -104,6 +104,9 @@ if ($manifest.authentication -cne 'LocalCertificate' -or $manifest.profile -cne 
     $manifest['hpcLicenseAccepted'] -isnot [bool] -or !$manifest.hpcLicenseAccepted) {
     throw 'Expected an operator-issued local lab manifest.'
 }
+if ($Action -notin 'Check','Destroy' -and $manifest['caNode'] -cne 'CA01') {
+    throw 'The operator must prepare the five-VM workgroup CA allocation first.'
+}
 if ([datetimeoffset]$manifest.localExpiresUtc -le [datetimeoffset]::UtcNow) { throw 'Local lab access expired.' }
 if (!$PSCmdlet.ShouldProcess($manifest.labId, "Run local HPC $Action")) { return }
 
@@ -169,6 +172,12 @@ try {
     }
     $runtime = Get-OperatorPath $paths.Runtime -OutsideGit
     $module = Get-OperatorPath "$runtime/infra" -OutsideGit
+    if ($Action -ne 'Destroy') {
+        $runtimeVars = Read-OperatorJson (Join-Path $module 'agent.auto.tfvars.json')
+        if ($runtimeVars['workgroup_ca'] -ne $true -or $runtimeVars.prefix -cne $manifest.prefix) {
+            throw 'Expected a fresh five-VM runtime for this allocation.'
+        }
+    }
     $plan = Join-Path $module 'lab.tfplan'
     $manifestHash = (Get-FileHash -LiteralPath $paths.Manifest -Algorithm SHA256).Hash
     $diagnostics = Join-Path $paths.Work 'terraform.log'

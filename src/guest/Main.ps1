@@ -214,12 +214,19 @@ function Invoke-GuestPhase {
     param($Config, $Secrets)
     $action = $Config.action
     $forest = @('Promote','Directory','DirectoryCheck','Seal')
-    $dcOnly = $forest + @('CaInstall','CaCheck','CaCrl','CaIssue','CaRevoke')
-    if (($env:COMPUTERNAME -eq 'DC01' -and $action -notin ($dcOnly + 'Transport' + 'Boot')) -or
+    $dcOnly = $forest + 'PkiAudit'
+    if ($action -in 'CaInstall','CaCheck','CaCrl','CaIssue','CaRevoke') {
+        $issuer = if ($Config.private_ips.PSObject.Properties['CA01']) { 'CA01' } else { 'DC01' }
+        if ($env:COMPUTERNAME -ne $issuer) { throw 'Incorrect CA target.' }
+    } elseif ($env:COMPUTERNAME -eq 'CA01' -or ($env:COMPUTERNAME -eq 'DC01' -and $action -notin ($dcOnly + 'Transport' + 'Boot')) -or
         ($env:COMPUTERNAME -ne 'DC01' -and $action -in $dcOnly)) { throw 'Incorrect DC action.' }
-    if ($action -in 'Prepare','Verify','Configure','Join','Job','Resume','Drain' -and
+    if ($action -in 'SqlProbe','Prepare','Verify','Configure','Join','Job','Resume','Drain' -and
         $env:COMPUTERNAME -ne 'HN01') { throw 'Head-only action.' }
     switch ($action) {
+        'PkiAudit' {
+            Assert-AuthorityHost $Config
+            return [pscustomobject]@{publications=0}
+        }
         'Bootstrap' { return Initialize-Guest $Config }
         { $_ -in 'Transport','HpcTransport' } { return Get-GuestTransport $Config }
         { $_ -in 'CaInstall','CaCheck','CaCrl' } { return Invoke-LabAuthority -Action $action -Config $Config }
@@ -236,7 +243,11 @@ function Invoke-GuestPhase {
             Confirm-GuestCertificateValidation -Initialize
             return $receipt
         }
-        { $_ -in 'Prepare','Verify' } { return Invoke-LabDatabase -Action $action -Config $Config -Secrets $Secrets }
+        'SqlIsolation' {
+            if ($env:COMPUTERNAME -notin 'CN01','CN02') { throw 'Expected a compute node.' }
+            return [pscustomobject]@{isolation=Test-GuestSqlIsolation $Config.sql_private_ip}
+        }
+        { $_ -in 'SqlProbe','Prepare','Verify' } { return Invoke-LabDatabase -Action $action -Config $Config -Secrets $Secrets }
         { $_ -in 'Stage','Check','Switch','Retire' } { return Invoke-LabCertificate -Action $action -Config $Config -Secrets $Secrets }
         { $_ -in 'Configure','Join','Job','Drain','Resume' } { return Invoke-LabCluster -Action $action -Config $Config -Secrets $Secrets }
         default { throw 'Unknown guest action.' }
@@ -254,7 +265,7 @@ function Start-GuestRequest {
         if ($Config.domain_fqdn -ne 'hpc.test' -or $Config.domain_netbios -ne 'HPCLAB') {
             throw 'Unexpected domain configuration.'
         }
-        $pkiActions = @('CaInstall','CaCheck','CaCrl','CaIssue','CaRevoke','TrustCa','CheckIssued','CheckRevoked')
+        $pkiActions = @('PkiAudit','CaInstall','CaCheck','CaCrl','CaIssue','CaRevoke','TrustCa','CheckIssued','CheckRevoked')
         $systemActions = @('Bootstrap','Transport','Boot','Promote','Directory','Seal','DirectoryCheck','DomainJoin','Member') + $pkiActions
         if ($Config.action -in $systemActions) {
             if (!$principal.Identity.IsSystem) { throw 'SYSTEM required for AD provisioning.' }
@@ -288,6 +299,9 @@ function Start-GuestRequest {
         $detail = '{0} line={1} type={2} hresult={3}' -f $Config.action,$err.InvocationInfo.ScriptLineNumber,
             $err.Exception.GetType().Name,$err.Exception.HResult
         if ($err.Exception.Message -match '^HPC setup exit code ([0-9-]+)$') { $detail += " setup=$($Matches[1])" }
+        if ($err.Exception.Message -cmatch '^Unexpected AD PKI publication\. Stage=(baseline|feature|setup|policy|restart|crl|check) Count=(\d+)$') {
+            $detail += " publication=$($Matches[1]).$($Matches[2])"
+        }
         if ($err.Exception.Message -match '^Azure SQL (HPC[a-zA-Z]+) / (Guard|Provision|Probe|Readback) failed \(([-0-9]+|no-result)\)\.') {
             $detail += " sql=$($Matches[1]).$($Matches[2]).$($Matches[3])"
         }

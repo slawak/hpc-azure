@@ -275,7 +275,7 @@ try {
             boundaryResourceGroup=$record.boundaryResourceGroup; hpcLicenseAccepted=$record.hpcLicenseAccepted
             accessResourceIds=@($azure.Guard, $azure.Assignments.Group.id)
             sqlServer="sql-$($record.labId)"; identityName="id-agent-$($record.labId)"
-            localExpiresUtc=$record.expiresUtc; localLease=$record.lease
+            caNode='CA01'; localExpiresUtc=$record.expiresUtc; localLease=$record.lease
         }
         Write-LocalHpcFile $local.Manifest ($manifest | ConvertTo-Json -Depth 8)
         $record.phase = 'Active'

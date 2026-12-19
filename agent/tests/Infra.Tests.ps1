@@ -63,6 +63,8 @@ if ($actions.Count -ne 67 -or $operate.Count -ne 6 -or $wanted.Count -ne 71 -or
 }
 $link = 'Microsoft.Sql/servers/databases/replicationLinks/read'
 $inventory = 'Microsoft.Resources/subscriptions/resourceGroups/resources/read'
+$localActions = @($inventory, 'Microsoft.Sql/locations/connectionPoliciesAzureAsyncOperation/read',
+    'Microsoft.Network/networkInterfaces/effectiveNetworkSecurityGroups/action')
 if ($link -cnotin $actions -or $link -in $operate -or $inventory -in $wanted) {
     throw 'Only Infra reads SQL replication metadata. The GitHub agent role excludes group inventory.'
 }
@@ -70,9 +72,14 @@ if ($link -cnotin $actions -or $link -in $operate -or $inventory -in $wanted) {
 $localPlan = @{profile='Infra'; authentication='LocalCertificate'; labId='hpcwsl-1234abcd'
     subscriptionId='11111111-2222-3333-4444-555555555555'; lease='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
     role='eeeeeeee-dddd-cccc-bbbb-aaaaaaaaaaaa'; grants=@{Group='bbbbbbbb-cccc-dddd-eeee-aaaaaaaaaaaa'}}
+$localPlan.location='swedencentral'
+$localPlan.vmSizes=@('Standard_D4s_v5')
+$localPlan.principalId=[guid]::NewGuid().ToString()
 $localPaths = Get-AccessPaths $localPlan
+$policy = (Get-PolicyBodies $localPlan $localPaths).definition.properties.policyRule
+if ([regex]::Matches(($policy | ConvertTo-Json -Depth 80),'-ca01').Count -ne 1) { throw 'Expected CA01 in the local VM gate only.' }
 $localRole = (Get-RoleBody $localPlan $localPaths).properties
-Assert-InfraAction -Actual $localRole.permissions[0].actions -Expected ($wanted + $inventory)
+Assert-InfraAction -Actual $localRole.permissions[0].actions -Expected ($wanted + $localActions)
 if ($localRole.assignableScopes.Count -ne 1 -or $localRole.assignableScopes[0] -cne $localPaths.Lab -or
     $localRole.permissions.Count -ne 1 -or $localRole.permissions[0].dataActions.Count) {
     throw 'Local teardown must retain the single-group management role.'
@@ -134,7 +141,7 @@ if ($PSBoundParameters.ContainsKey('CheckOperationsInSubscription')) {
         $catalog = ($raw -join [Environment]::NewLine) | ConvertFrom-Json -AsHashtable
         Get-ManagementOperations $catalog
     }
-    $catalogActions = if ($IncludeLocalLab) { $wanted + $inventory } else { $wanted }
+    $catalogActions = if ($IncludeLocalLab) { $wanted + $localActions } else { $wanted }
     $unknown = @($catalogActions | Where-Object { $_ -notin $known })
     if ($unknown.Count) { throw "Unconfirmed management operations: $($unknown -join ', ')" }
     Write-Host "PASS catalog lists $($catalogActions.Count) lab operations. This is not a deployment or authorization check."
