@@ -60,7 +60,14 @@ if ($Action -eq 'Probe') {
         [Net.Sockets.AddressFamily]::Unix, [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Unspecified)
     try { $socket.Bind([Net.Sockets.UnixDomainSocketEndPoint]::new($socketPath)) }
     finally { $socket.Dispose(); [IO.File]::Delete($socketPath) }
-    & /usr/bin/az version --query '"azure-cli"' -o tsv
+    # Even "az version" writes CLI metadata into AZURE_CONFIG_DIR.
+    # Keep the provisioning cache empty until the operator prepares it.
+    $probeCache = Join-Path $paths.Scratch ("az-version-" + [guid]::NewGuid().ToString('N'))
+    New-OperatorDirectory $probeCache
+    try {
+        $env:AZURE_CONFIG_DIR = $probeCache
+        & /usr/bin/az version --query '"azure-cli"' -o tsv
+    } finally { Remove-Item -LiteralPath $probeCache -Recurse -Force }
     Write-Output "PowerShell $($PSVersionTable.PSVersion), Terraform $version, private Unix socket available."
     return
 }
@@ -86,6 +93,9 @@ if ($Action -eq 'TestProviders') {
     return
 }
 
+if (!(Test-Path -LiteralPath $paths.Manifest -PathType Leaf)) {
+    throw 'The local lab manifest is missing. Complete Prepare from the operator checkout first.'
+}
 $manifest = Read-OperatorJson $paths.Manifest
 foreach ($id in $manifest.subscriptionId, $manifest.tenantId, $manifest.principalId, $manifest.clientId) { Assert-AccessGuid $id }
 if ($manifest.authentication -cne 'LocalCertificate' -or $manifest.profile -cne 'Infra' -or

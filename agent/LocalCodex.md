@@ -23,7 +23,7 @@ $sandbox
 
 Lege die Programme und den Mirror aus der Betreiberkopie an. Terraform verwendet im Agentenprofil ausschließlich den Dateisystem-Mirror. Das Initialisieren des Moduls prüft die Pakete anhand der eingecheckten Lockdatei. Prüfe beim Herunterladen die Signaturen der offiziellen Provider in der Ausgabe. [HashiCorp Provider-Mirror und Lockdatei](https://developer.hashicorp.com/terraform/cli/commands/providers/lock)
 
-Prüfe die Sandbox vor der Azure-Freigabe. Der erste Aufruf testet das Starten der Werkzeuge und einen Unix-Socket im privaten temporären Verzeichnis. Der zweite startet die offiziellen Provider und führt die vier bestehenden Terraform-Tests mit simulierten Ressourcen und leerem Azure-CLI-Cache aus.
+Prüfe die Sandbox vor der Azure-Freigabe. Der erste Aufruf testet das Starten der Werkzeuge und einen Unix-Socket im privaten temporären Verzeichnis. Der zweite startet die offiziellen Provider und führt die vier bestehenden Terraform-Tests mit simulierten Ressourcen aus. Beide Prüfungen verwenden jeweils einen separaten temporären Azure-CLI-Cache, damit der Cache für die Laboranmeldung bis zur Einrichtung leer bleibt.
 
 ```powershell
 codex sandbox -C $agentRepo -P hpc-lab -- $sandbox.LocalLabLauncher -Action Probe

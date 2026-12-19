@@ -141,9 +141,11 @@ try {
             }
         } elseif ($ConfirmLab -cne $record.labId) { throw "Supply -ConfirmLab $($record.labId)." }
     } elseif ($Action -eq 'Prepare') {
-        if ((Get-ChildItem -LiteralPath $local.Auth -Force) -or
-            (Test-Path -LiteralPath $local.Runtime) -or (Test-Path -LiteralPath $local.Manifest)) {
-            throw 'Use fresh local lab directories and an empty agent CLI cache.'
+        if ((Test-Path -LiteralPath $local.Runtime) -or (Test-Path -LiteralPath $local.Manifest)) {
+            throw 'A local runtime or handoff exists without its operator record. Reconcile the previous setup first.'
+        }
+        if (Get-ChildItem -LiteralPath $local.Auth -Force) {
+            throw 'The agent CLI cache is nonempty and has no operator record. Review and archive the cache before preparing a fresh lab.'
         }
         $record = @{
             format=1; profile='Infra'; authentication='LocalCertificate'; phase='Preparing'
