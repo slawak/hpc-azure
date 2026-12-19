@@ -4,6 +4,12 @@
 
 Dieses kurzlebige Labor untersucht, ob ein unbeaufsichtigtes Setup, ein Schlüsselwechsel mit geplantem Ausfall und zwei gezielte HPC-Jobs zusammen funktionieren. Terraform erzeugt die Infrastruktur. PowerShell steuert die Gäste über [Azure Managed Run Command](https://learn.microsoft.com/azure/virtual-machines/windows/run-command-managed). Die öffentliche [Vorlage ohne Domäne](https://github.com/Azure/hpcpack-template/blob/dea762e0b8150a2fcf9788a8226a48e74f9cd366/Bicep/new-1hn-wincn-no-ad.bicep) dient als Orientierung.
 
+## AzureRM 5.16.0 · Vergleichszweig ohne AD
+
+[Provider](infra/versions.tf) und [Lockdatei](infra/.terraform.lock.hcl) verwenden AzureRM 5.16.0. Der [Private-DNS-Link](infra/sql.tf) bezieht die vollständige Zonen-ID. Vor dem Start die frühere Umgebungsvariable `ARM_PROVIDER_ENHANCED_VALIDATION` entfernen, etwa mit `Remove-Item Env:ARM_PROVIDER_ENHANCED_VALIDATION -ErrorAction SilentlyContinue`. Für einen neuen Versuch ein eigenes Arbeitsverzeichnis mit leerem State verwenden. Ältere Pläne verwerfen. [Migrationsleitfaden von HashiCorp](https://github.com/hashicorp/terraform-provider-azurerm/blob/v5.16.0/website/docs/guides/5.0-upgrade-guide.html.markdown) · [Prüfstand](research/pruefstand.md).
+
+Dieser Zweig bleibt ein eigenständiges Vergleichslabor. [VisualStudio50 auf main](https://github.com/slawak/hpc-azure/blob/main/agent/VisualStudio50.md) enthält die Agentenrechte und den automatischen Abbau. In der Arbeitsgruppenvariante die Übernahme des flüchtigen PFX-Schlüssels unter Windows PowerShell 5.1 vorab separat prüfen. Bei der AD-Variante musste dafür der [Importweg](https://github.com/slawak/hpc-azure/blob/main/research/certificates.md) geändert werden.
+
 **Prüfstand 18.12.2026.** Lokale Tests und statische Prüfung des [Originalmediums](https://www.microsoft.com/en-us/download/details.aspx?id=108895) sind erfolgt. Ein vollständiger Azure-Lauf steht aus. Vor der Bereitstellung müssen `validate` und der vollständige Terraform-Test auf einem Host mit funktionierenden Provider-Prozessen bestehen. [Laborbericht als Markdown](docs/HPC8364-Azure-Laborbericht.md) · [PDF](docs/HPC8364-Azure-Laborbericht.pdf) · [Offene Prüfungen](docs/Abnahme.md).
 
 ## 1. Vor dem Start

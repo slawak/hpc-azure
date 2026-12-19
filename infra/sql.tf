@@ -56,13 +56,13 @@ resource "azurerm_private_dns_zone" "sql" {
   tags                = local.tags
 }
 
+# https://registry.terraform.io/providers/hashicorp/azurerm/5.16.0/docs/resources/private_dns_zone_virtual_network_link
 resource "azurerm_private_dns_zone_virtual_network_link" "sql" {
-  name                  = "link-${local.lab_id}"
-  resource_group_name   = azurerm_resource_group.lab.name
-  private_dns_zone_name = azurerm_private_dns_zone.sql.name
-  virtual_network_id    = azurerm_virtual_network.lab.id
-  registration_enabled  = false
-  tags                  = local.tags
+  name                 = "link-${local.lab_id}"
+  private_dns_zone_id  = azurerm_private_dns_zone.sql.id
+  virtual_network_id   = azurerm_virtual_network.lab.id
+  registration_enabled = false
+  tags                 = local.tags
 }
 
 resource "azurerm_private_endpoint" "sql" {

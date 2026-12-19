@@ -3,22 +3,76 @@
 mock_provider "azurerm" {
   mock_data "azurerm_client_config" {
     defaults = {
-      object_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-      tenant_id = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+      subscription_id = "11111111-2222-3333-4444-555555555555"
+      client_id       = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+      object_id       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+      tenant_id       = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
     }
   }
 
   mock_resource "azurerm_mssql_server" {
     defaults = {
+      id                          = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpc8364-1234abcd/providers/Microsoft.Sql/servers/sql-hpc8364-1234abcd"
       fully_qualified_domain_name = "sql-hpc8364-1234abcd.database.windows.net"
     }
   }
 }
 
 mock_provider "random" {
+  # Only the offline mock. AzureRM checks Windows complexity even for a test VM.
+  mock_resource "random_password" {
+    defaults = { result = "MockOnly-0123456789-abcdefgh-XYZ" }
+  }
+
   mock_resource "random_id" {
     defaults = { hex = "1234abcd" }
   }
+}
+
+# AzureRM parses linked IDs even under mocks. Supply valid, isolated fixture paths.
+override_resource {
+  target = azurerm_virtual_network.lab
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpc8364-1234abcd/providers/Microsoft.Network/virtualNetworks/vnet-test" }
+}
+override_resource {
+  target = azurerm_subnet.nodes
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpc8364-1234abcd/providers/Microsoft.Network/virtualNetworks/vnet-test/subnets/hpc" }
+}
+override_resource {
+  target = azurerm_subnet.sql
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpc8364-1234abcd/providers/Microsoft.Network/virtualNetworks/vnet-test/subnets/sql-endpoint" }
+}
+override_resource {
+  target = azurerm_network_security_group.nodes
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpc8364-1234abcd/providers/Microsoft.Network/networkSecurityGroups/nsg-nodes" }
+}
+override_resource {
+  target = azurerm_network_security_group.sql
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpc8364-1234abcd/providers/Microsoft.Network/networkSecurityGroups/nsg-sql" }
+}
+override_resource {
+  target = azurerm_public_ip.egress
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpc8364-1234abcd/providers/Microsoft.Network/publicIPAddresses/pip-test" }
+}
+override_resource {
+  target = azurerm_nat_gateway.egress
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpc8364-1234abcd/providers/Microsoft.Network/natGateways/nat-test" }
+}
+override_resource {
+  target = azurerm_private_dns_zone.sql
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpc8364-1234abcd/providers/Microsoft.Network/privateDnsZones/privatelink.database.windows.net" }
+}
+override_resource {
+  target = azurerm_network_interface.node["HN01"]
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpc8364-1234abcd/providers/Microsoft.Network/networkInterfaces/nic-hn01" }
+}
+override_resource {
+  target = azurerm_network_interface.node["CN01"]
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpc8364-1234abcd/providers/Microsoft.Network/networkInterfaces/nic-cn01" }
+}
+override_resource {
+  target = azurerm_network_interface.node["CN02"]
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpc8364-1234abcd/providers/Microsoft.Network/networkInterfaces/nic-cn02" }
 }
 
 variables {
@@ -80,6 +134,9 @@ run "lab_contract" {
       azurerm_mssql_server.lab.azuread_administrator[0].azuread_authentication_only &&
       azurerm_mssql_server.lab.azuread_administrator[0].object_id == output.lab.sql_admin &&
       azurerm_private_dns_zone.sql.name == "privatelink.database.windows.net" &&
+      azurerm_private_dns_zone_virtual_network_link.sql.private_dns_zone_id == azurerm_private_dns_zone.sql.id &&
+      azurerm_private_dns_zone_virtual_network_link.sql.virtual_network_id == azurerm_virtual_network.lab.id &&
+      !azurerm_private_dns_zone_virtual_network_link.sql.registration_enabled &&
       azurerm_private_endpoint.sql.ip_configuration[0].private_ip_address == output.lab.sql_private_ip &&
       azurerm_subnet.sql.private_endpoint_network_policies == "NetworkSecurityGroupEnabled"
     )

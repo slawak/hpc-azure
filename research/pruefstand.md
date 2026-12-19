@@ -2,7 +2,11 @@
 
 Stand 18.12.2026. Die Protokolle enthalten keine echten Azure-Ressourcen. Die erwarteten Cloud-Nachweise sind in [Abnahme.md](../docs/Abnahme.md) separat aufgeführt. Die Testskripte erzeugen nur temporäre Testdaten. Die vollständigen Befehle für Terraform und PowerShell stehen in der [README](../README.md).
 
-## Umfang und Grenzen
+## Stand der Migration vom 19. Dezember 2026
+
+Mit AzureRM 5.16.0 und Terraform 1.11.4 gelangen die schreibgeschützte Initialisierung über den lokalen Spiegel, Formatprüfung, Schemaabgleich, die vier isolierten Terraform-Tests und die Workflow-Prüfung mit actionlint. Die PowerShell-Suites unter Linux liefen mit ScriptDom und ohne das optionale Installationsmedium. Die Provider starteten in der lokalen Sandbox weder bei `validate` noch beim vollständigen Mock-Test. Den aktuellen [CI-Lauf des Workgroup-Zweigs](https://github.com/slawak/hpc-azure/actions/workflows/validate.yml?query=branch%3Aworkgroup) gesondert prüfen. Das historische Prüfprotokoll vom 18. Dezember bezieht sich auf den vorherigen Provider.
+
+## Umfang und Grenzen vom 18. Dezember 2026
 
 | Werkzeug | Durchgeführt | Einordnung |
 |---|---|---|
@@ -16,16 +20,16 @@ Stand 18.12.2026. Die Protokolle enthalten keine echten Azure-Ressourcen. Die er
 
 ## Statische Ergänzung für Terraform
 
-Die im Repository enthaltene [statische Prüfung](../tests/azurerm_schema.py) wertet keine Ressourcen aus. Sie vergleicht HCL-Feldnamen, verschachtelte Blöcke sowie Pflichtfelder und berechnete Felder mit dem [veröffentlichten Schema](https://github.com/hashicorp/terraform-provider-azurerm/blob/v4.50.0/.release/provider-schema.json). Das Skript kontrolliert dessen Bytes vor dem Parsen per SHA-256. Es erfordert ein lokales Python mit `python-hcl2==8.3.0`. Die [isolierte Prüfung](../tests/terraform_projection.py) benötigt nur Python 3 und Terraform. Beide sind optional.
+Die im Repository enthaltene [statische Prüfung](../tests/azurerm_schema.py) wertet keine Ressourcen aus. Sie vergleicht HCL-Feldnamen, verschachtelte Blöcke sowie Pflichtfelder und berechnete Felder mit dem [veröffentlichten Schema](https://github.com/hashicorp/terraform-provider-azurerm/blob/v5.16.0/.release/provider-schema.json). Das Skript kontrolliert dessen Bytes vor dem Parsen per SHA-256. Es erfordert ein lokales Python mit `python-hcl2==8.3.0`. Die [isolierte Prüfung](../tests/terraform_projection.py) benötigt nur Python 3 und Terraform. Beide sind optional.
 
 ```sh
 curl -fsSL -o /tmp/hpc-lab-azurerm.json \
-  https://raw.githubusercontent.com/hashicorp/terraform-provider-azurerm/v4.50.0/.release/provider-schema.json
+  https://raw.githubusercontent.com/hashicorp/terraform-provider-azurerm/v5.16.0/.release/provider-schema.json
 python3 tests/azurerm_schema.py /tmp/hpc-lab-azurerm.json
 python3 tests/terraform_projection.py
 ```
 
-Erwartet werden bei diesem Git-Stand acht TF-Dateien, 19 AzureRM-Ressourcendeklarationen, eine Datenquelle und 203 geprüfte Felder. `for_each` kann aus einer Deklaration mehrere Ressourcen erzeugen. Die beiden Random-Deklarationen wurden zusätzlich separat gegen die Dokumentation zu [random_id](https://github.com/hashicorp/terraform-provider-random/blob/v3.7.2/docs/resources/id.md) und [random_password](https://github.com/hashicorp/terraform-provider-random/blob/v3.7.2/docs/resources/password.md) abgeglichen. Der isolierte Test prüft die Ausgaben sowie die Ablehnung einer leeren Beispiel-GUID, eines ungültigen Präfixes und einer unzulässigen Imageversion.
+Erwartet werden bei diesem Git-Stand acht TF-Dateien, 19 AzureRM-Ressourcendeklarationen, eine Datenquelle und 206 geprüfte Felder. `for_each` kann aus einer Deklaration mehrere Ressourcen erzeugen. Die beiden Random-Deklarationen wurden zusätzlich separat gegen die Dokumentation zu [random_id](https://github.com/hashicorp/terraform-provider-random/blob/v3.7.2/docs/resources/id.md) und [random_password](https://github.com/hashicorp/terraform-provider-random/blob/v3.7.2/docs/resources/password.md) abgeglichen. Der isolierte Test prüft die Ausgaben sowie die Ablehnung einer leeren Beispiel-GUID, eines ungültigen Präfixes und einer unzulässigen Imageversion.
 
 ## Ausgewählte Negativtests
 

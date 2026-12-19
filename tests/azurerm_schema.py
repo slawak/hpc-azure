@@ -2,7 +2,7 @@
 
 Use only as an additional check for already parsed HCL. No expression evaluation,
 cloud access, resource type inference or replacement for terraform validate.
-Source https://github.com/hashicorp/terraform-provider-azurerm/blob/v4.50.0/.release/provider-schema.json
+Source https://github.com/hashicorp/terraform-provider-azurerm/blob/v5.16.0/.release/provider-schema.json
 Install python-hcl2==8.3.0. Pass the provider-schema.json from the release below.
 """
 
@@ -19,9 +19,9 @@ if len(sys.argv) != 2:
         "usage: python3 tests/azurerm_schema.py /path/to/provider-schema.json"
     )
 raw = Path(sys.argv[1]).read_bytes()
-expected = "6d16b7371ce7627700b98210efd5d8859906411cec892cecd7e62ba664555521"
+expected = "c9886afc3fcd7a267d3146b02d5b755e9c2d2d3e1eacf3ce95b1fab5620e5f8f"
 if hashlib.sha256(raw).hexdigest() != expected:
-    raise SystemExit("Schema bytes do not match the reviewed v4.50.0 download.")
+    raise SystemExit("Schema bytes do not match the reviewed v5.16.0 download.")
 provider = json.loads(raw)["providerSchema"]
 stats = collections.Counter()
 errors = []
@@ -95,7 +95,7 @@ for path in sorted(root.glob("*.tf")):
                     )
 if stats["resource"] == 0:
     errors.append("No AzureRM resources found")
-print(f"AzureRM v4.50.0 schema SHA256 {hashlib.sha256(raw).hexdigest()}")
+print(f"AzureRM v5.16.0 schema SHA256 {hashlib.sha256(raw).hexdigest()}")
 print(dict(stats))
 for error in errors:
     print("ERROR:", error)
