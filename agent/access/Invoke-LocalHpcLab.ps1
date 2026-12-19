@@ -21,9 +21,16 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 if (!$IsLinux) { throw 'The local HPC runner requires WSL or Linux.' }
 $paths = Get-LocalHpcPaths
-if ((Test-Path -LiteralPath $paths.Operator -ErrorAction SilentlyContinue) -or
-    $env:AZURE_CONFIG_DIR -cne $paths.Auth -or $env:TMPDIR -cne $paths.Scratch) {
-    throw 'Start the generated launcher inside hpc-lab. Operator files must be inaccessible.'
+if ($env:AZURE_CONFIG_DIR -cne $paths.Auth -or $env:TMPDIR -cne $paths.Scratch) {
+    throw 'Start the generated launcher inside hpc-lab with its dedicated Azure cache and temporary directory.'
+}
+# Bubblewrap can mask an existing directory with a mode-000 mount point.
+# Test whether the directory can be opened, rather than whether it has a path.
+$operatorBlocked = $false
+try { $null = [IO.Directory]::GetFileSystemEntries($paths.Operator) }
+catch [UnauthorizedAccessException] { $operatorBlocked = $true }
+if (!$operatorBlocked) {
+    throw 'Start the generated launcher inside hpc-lab. The operator directory must be inaccessible.'
 }
 foreach ($directory in $paths.Auth, $paths.Work, $paths.Scratch) {
     Assert-OperatorPrivate $directory
