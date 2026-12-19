@@ -13,6 +13,12 @@
 
 Die ursprüngliche Archivprüfung kontrollierte SHA-256, Git-Konfiguration, Objekttypen, beide Branches, sauberen Arbeitsbaum und Git-Objektintegrität. Die erste Zusammenführung lief erfolgreich mit dem tatsächlichen Archiv. Das alte Join-Skript ist nur noch in der Git-Historie vorhanden.
 
+## Veröffentlichung und Windows-Kompatibilität
+
+Die ursprünglichen Commit-IDs in dieser Tabelle gelten für das Git-ZIP. Die GitHub-Schnittstelle erstellt die Commits mit neuen Metadaten über einem Initialisierungscommit. Im [öffentlichen Repository](https://github.com/slawak/hpc-azure) verweisen die Fußzeilen `Original-Commit` auf den lokalen Stand. Die Dateiobjekte und Baum-IDs der korrespondierenden Stände werden abgeglichen. Für Pull Requests frisch von GitHub klonen. Das lokale Archiv enthält kein vorkonfiguriertes Remote. Den ursprünglichen Zweig `workgroup` nur zum Vergleich verwenden.
+
+Das Profil ergänzt die Laufzeitanpassung [Windows-PFX-Import](../../research/certificates.md). Der erste Windows-Server-2025-Test zeigte einen Fehler bei der Übernahme flüchtiger Schlüssel in Windows PowerShell 5.1. Diese Laufzeitdatei und ihre Prüfsumme sind aktualisiert. Auch bei Übergabe des alten Originalarchivs lädt das Werkzeug nach dessen vollständiger SHA-256-Prüfung genau **diese eine** Datei aus der aktuellen, geprüften Arbeitskopie und bestätigt deren Hash. Alle anderen 25 Dateien stammen beim Archivimport aus dem geprüften Original. Änderungen außerhalb der Laufzeit betreffen unter anderem die Testfälle und Dokumentation.
+
 ## Lokale Nachprüfung
 
 Im Stamm des ausgepackten Repositorys ausführen. Die Git-Prüfungen setzen die vollständige Historie voraus. Ein flacher CI-Checkout reicht für die übrigen Skripte und Tests.
@@ -25,8 +31,8 @@ git merge-base --is-ancestor 6e97e41 main
 if ($LASTEXITCODE) { throw 'Laborhistorie fehlt.' }
 git merge-base --is-ancestor 0f2af68 main
 if ($LASTEXITCODE) { throw 'Historie der Erweiterung fehlt.' }
-git diff --exit-code 6e97e41 HEAD -- Invoke-Lab.ps1 src infra tests
-if ($LASTEXITCODE) { throw 'Die ursprüngliche Laufzeit wurde geändert.' }
+git diff --exit-code 6e97e41 HEAD -- Invoke-Lab.ps1 src infra ':(exclude)src/guest/Certificates.ps1' ':(exclude)infra/tests/**'
+if ($LASTEXITCODE) { throw 'Weitere Änderungen an der Laufzeit.' }
 ./agent/tests/Run.ps1
 ```
 
@@ -34,7 +40,7 @@ Weitere Informationen zu [git fsck](https://git-scm.com/docs/git-fsck) und [git 
 
 ## Dateiauswahl für die Bereitstellung
 
-Die [SHA-256-Liste](../access/Lab.files.json) umfasst 26 Dateien aus dem ursprünglichen Archiv. Der [Lader](../access/Lab.Source.ps1) prüft die für den Neuaufbau benötigten Dateien vor der Verarbeitung im Speicher. Die Auswahl schließt Git-Dateien außer `.gitignore`, zusätzliche Terraform-Dateien, Secrets und den Zustand der Laborsteuerung aus. Ein geändertes `infra/main.tf` oder eine abweichende Lockdatei führt zum Abbruch. Die Hashliste erkennt Abweichungen zur geprüften Version. Administratoren müssen die Integrität der Skripte und der Liste selbst über den freigegebenen Git-Stand absichern.
+Die [SHA-256-Liste](../access/Lab.files.json) umfasst 26 Laufzeitdateien inklusive der Windows-Korrektur. Der [Lader](../access/Lab.Source.ps1) prüft die für den Neuaufbau benötigten Dateien vor der Verarbeitung im Speicher. Die Auswahl schließt Git-Dateien außer `.gitignore`, zusätzliche Terraform-Dateien, Secrets und den Zustand der Laborsteuerung aus. Ein geändertes `infra/main.tf` oder eine abweichende Lockdatei führt zum Abbruch. Die Hashliste erkennt Abweichungen zur geprüften Version. Administratoren müssen die Integrität der Skripte und der Liste selbst über den freigegebenen Git-Stand absichern.
 
 Optional kann auch das bisherige Originalarchiv geprüft werden. Der zweite Test vergleicht **alle 27 Dateien** beider erzeugter Arbeitskopien einschließlich der erzeugten Variablen. Beide Wege lieferten identische Bytes.
 

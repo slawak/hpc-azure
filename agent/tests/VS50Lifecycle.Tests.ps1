@@ -233,6 +233,40 @@ try {
         $actions.ExpireLab.actions.DeleteLab.inputs.uri -eq "https://management.azure.com$($paths.Lab)?api-version=2022-09-01" -and
         $actions.ExpireTrust.actions.DeleteTrust.inputs.method -eq 'DELETE' -and
         $actions.ExpireTrust.actions.DeleteTrust.inputs.uri -eq "https://management.azure.com$($paths.Fic)?api-version=2023-01-31") 'Unexpected expiry target'
+    # Inspect the serialized workflow actually sent to ARM, independently of its generator.
+    $triggers = $workflow.properties.definition.triggers
+    Assert-Test ($triggers.Count -eq 1 -and $triggers.Clock.type -eq 'Recurrence' -and
+        $triggers.Clock.recurrence.frequency -eq 'Minute' -and $triggers.Clock.recurrence.interval -eq 3 -and
+        $actions.Count -eq 4) 'Only a fixed Azure clock may start the expiry workflow'
+    foreach ($branch in 'Lab','Trust') {
+        $read = "Read$branch"
+        $get = $actions[$read]
+        $gate = $actions["Expire$branch"]
+        $delete = $gate.actions["Delete$branch"]
+        $source = if ($branch -eq 'Lab') { $paths.Lab } else { $paths.Identity }
+        Assert-Test ($get.inputs.method -eq 'GET' -and $get.runAfter.Count -eq 0 -and
+            $get.inputs.uri.StartsWith("https://management.azure.com$($source)?api-version=") -and
+            $gate.type -eq 'If' -and $gate.runAfter.Count -eq 1 -and $gate.runAfter[$read].Count -eq 1 -and
+            $gate.runAfter[$read][0] -eq 'Succeeded' -and $gate.actions.Count -eq 1 -and
+            !$gate.else.actions.Count -and $delete.operationOptions -eq 'DisableAsyncPattern') 'Unsafe dependency or expiry action'
+        foreach ($httpAction in $get,$delete) {
+            Assert-Test ($httpAction.inputs.retryPolicy.type -eq 'None' -and
+                $httpAction.inputs.authentication.type -eq 'ManagedServiceIdentity' -and
+                $httpAction.inputs.authentication.audience -ceq 'https://management.azure.com/') 'Unsafe workflow authentication or retry'
+        }
+        $stamp = $deadline.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+        $expr = $gate.expression
+        Assert-Test ($expr.StartsWith("@and(greaterOrEquals(ticks(utcNow()),ticks('$stamp')),") -and
+            $expr.Contains("equals(toLower(coalesce(body('$read')?['id'],'')),'$($source.ToLowerInvariant())')")) 'Wrong expiry time or resource condition'
+        foreach ($tag in 'hpcLab','hpcLease','hpcExpiry') {
+            $value = $fake.objects[$source].tags[$tag]
+            Assert-Test ($value -and $expr.Contains("equals(body('$read')?['tags']?['$tag'],'$value')")) "Missing marker $tag"
+        }
+        if ($branch -eq 'Trust') {
+            Assert-Test ($expr.Contains("equals(body('$read')?['properties']?['principalId'],'$($first.principalId)')")) 'Missing principal guard'
+        }
+    }
+
     Expect-Error { Invoke-TestAccess Grant } '*run*'
     Set-TestRun -Status Failed
     Expect-Error { Invoke-TestAccess Grant } '*run*'

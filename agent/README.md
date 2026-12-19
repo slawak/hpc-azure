@@ -2,6 +2,8 @@
 
 Stand 19. Dezember 2026 · HPC Pack 2019, Build 6.3.8364.0 · Windows Server 2025 · Azure Public Cloud
 
+**Persönlicher Visual-Studio-Test mit 50 USD.** Die [Anleitung für VisualStudio50](VisualStudio50.md) beschreibt die eingeschränkte Variante von `Infra` mit verbindlicher Frist, eigenem Azure-Workflow, engeren Ressourcenregeln und geprüftem Terraform-Erstplan. Bei diesem Profil gilt der [eigene Ablauf zum Entzug](research/vs50-expiry.md). Die beiden allgemeinen Profile weiter unten haben keinen unabhängigen Azure-Timer. [Bericht als Markdown](docs/HPC8364-VisualStudio50.md) · [PDF](docs/HPC8364-VisualStudio50.pdf).
+
 **Empfehlung für die erste Agentensitzung.** Wenn ein Administrator das Labor vorher installieren kann, `Operate` verwenden. Für eigenständige Entwicklung an Terraform, AD-Aufbau, CA-Installation oder SQL-Setup das Profil `Infra` in einer separaten, entbehrlichen Testsubscription wählen. Der einmalige Bootstrap nutzt eine **verwaltete Identität mit eigenem Entra-Dienstprinzipal**. Die Vertrauensstellung verbindet ihn per GitHub-OIDC mit einem geschützten Environment. Das erfordert kein langlebiges Client-Secret.
 
 > **Beide Profile erlauben die vollständige Kontrolle der Windows-Gäste.** Run Command auf DC01 bedeutet faktisch Kontrolle von `hpc.test` und einer dort installierten CA. HN01 kann seine SQL-Identität nutzen. Weder ein zusätzlicher AD-Benutzer noch der PowerShell-Wrapper würden einen böswilligen Agenten daran hindern. Keine Vertrauensbeziehung, kein erreichbares Produktionsnetz, keine gemeinsam genutzten Schlüssel. Ist diese Kontrolle unzulässig, **kein Profil freigeben**. Dann braucht es einen getrennten Dienst mit festem, geprüftem Funktionsumfang und ohne beliebige Agentenbefehle auf den Gästen.

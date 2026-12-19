@@ -2,6 +2,14 @@
 
 **Windows Server 2025 · 6.3.8364.0 · DC01 · HN01 · CN01 und CN02 · Azure SQL Database**
 
+## VisualStudio50 für das persönliche Azure-Testguthaben
+
+[Schrittfolge zum Start](agent/VisualStudio50.md) · [Prüfbericht](agent/docs/HPC8364-VisualStudio50.md) · [PDF](agent/docs/HPC8364-VisualStudio50.pdf) · [Abbau und Wiederherstellung](agent/research/vs50-expiry.md)
+
+Für einen eigenen Test mit 50 USD monatlichem Guthaben zuerst den einstündigen Löschversuch **ohne Agentenzugriff** durchführen. Das Profil begrenzt den Agenten auf eine frische Ressourcengruppe. Eine Azure Logic App in einer eigenen Kontrollgruppe beantragt spätestens beim ersten erfolgreichen Termin ab der festgelegten Frist die Löschung. Sie entfernt unabhängig davon die OIDC-Föderation. Der Administrator bestätigt den Abbau und räumt die Kontrollgruppe auf. Die Standardplanung für vier VMs und sieben Azure-SQL-Datenbanken ergibt 11,87 USD für sechs Stunden einschließlich Reserven. Kosten und Löschzeit sind nicht garantiert.
+
+Dieses öffentliche Repository aktiviert nur Tests ohne Cloudzugriff. Azure-Zugang über das private, geschützte Environment gemäß Anleitung einrichten. Keine fremden Dienste im selben Abonnement riskieren. Die folgenden älteren Anleitungen für die allgemeinen Profile und den manuellen Aufbau enthalten keinen automatischen Azure-Abbau.
+
 **Neu am 19.12.2026 · [Abgegrenzter Agentenzugriff](agent/README.md)**
 
 Für einen eigenständigen Aufbau durch einen Agenten mit dem Profil `Infra` beginnen. Der Administrator legt die Laborgruppe und die getrennte Kontrollgruppe an. Der Agent verwendet nur die daraus abgeleitete Terraform-Arbeitskopie. Wer den Agenten für den Betrieb eines fertig eingerichteten Labors einsetzt, verwendet `Operate` und die private Übergabe. In beiden Fällen erlaubt der Zugriff auf DC01 die Kontrolle über die Wegwerfdomäne und deren optionale CA. Der folgende manuelle Aufbau bleibt der Weg für den vertrauenswürdigen Betreiber.
