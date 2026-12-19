@@ -1,55 +1,62 @@
-# HPC Pack 2019 mit eigener AD-Domäne und optionaler AD CS
+# HPC Pack 2019 auf Azure testen
 
-**Windows Server 2025 · 6.3.8364.0 · DC01 · HN01 · CN01 und CN02 · Azure SQL Database**
+Mit diesem Labor installierst du **HPC Pack 2019 Update 3 (6.3.8364.0)** auf Windows Server 2025. Der Cluster besteht aus einem Head Node und zwei Compute-Knoten. Er nutzt eine eigene Active-Directory-Domäne und Azure SQL Database.
 
-## AzureRM 5.16.0 und automatische Updateprüfung
+Der Test zeigt, ob der Cluster nach einem Zertifikatswechsel weiter Jobs ausführt. Vor und nach dem Wechsel muss auf jedem Compute-Knoten ein Job unter `HPCLAB\hpcjob` mit Exitcode 0 enden. Mit einer eigenen Zertifizierungsstelle kannst du zusätzlich die Sperrung des alten Zertifikats prüfen.
 
-[Prüfbericht](agent/docs/HPC8364-AzureRM-5.16.0.md) · [PDF](agent/docs/HPC8364-AzureRM-5.16.0.pdf) · [Agentenrechte](agent/research/infra-actions.md) · [Azure Policy](agent/research/v5-policy.md) · [Dependabot und CI](agent/research/dependabot.md)
+## Ablauf
 
-Beide Laborzweige verwenden AzureRM **5.16.0**. Auf `main` ist [Random 3.9.1](https://github.com/hashicorp/terraform-provider-random/blob/v3.9.1/CHANGELOG.md) festgelegt. Der Vergleichszweig `workgroup` bleibt bei Random 3.7.2. Für einen neuen Versuch einen leeren State und eine neue Freigabe verwenden. Ein bestehendes Labor zuerst mit dem dazugehörigen alten Controller und Journal geordnet abbauen. Bei manueller Anmeldung die alte Umgebungsvariable `ARM_PROVIDER_ENHANCED_VALIDATION` vor Terraform entfernen. Auch `false` ist [in v5 unzulässig](https://github.com/hashicorp/terraform-provider-azurerm/blob/v5.16.0/internal/provider/provider.go#L483-L485). Die älteren Berichte dokumentieren den jeweiligen damaligen Stand.
+1. Wähle den Zugang, prüfe Kosten und Quoten und lege einen Löschtermin fest.
+2. Erstelle mit **Terraform** das Netzwerk, vier virtuelle Maschinen und sieben Datenbanken.
+3. Starte das **PowerShell**-Skript. Es richtet die Domäne und DNS ein, nimmt die drei HPC-Server in die Domäne auf und installiert auf Wunsch die Zertifizierungsstelle.
+4. Installiere HPC Pack ohne Benutzereingaben und prüfe die ersten Jobs.
+5. Wechsle das Zertifikat von v1 auf v2. Prüfe die Jobs erneut, bevor du v1 entfernst.
+6. Entziehe gegebenenfalls dem Agenten den Zugang. Lösche die Ressourcen und kontrolliere den Abbau.
 
-Dependabot prüft auf `main` wöchentlich Provider und GitHub Actions. Der Check **HPC CI** bewertet jeden PR ohne Azure-Anmeldung. Änderungen an den freigegebenen Laufzeitdateien vor dem Merge manuell prüfen. Die [optionale GitHub-Regel](agent/research/dependabot.md#den-check-für-main-verbindlich-machen) schränkt auch direkte Pushes ein und muss gesondert aktiviert werden.
+## Zugriffsmodell wählen
 
-## VisualStudio50 für das persönliche Azure-Testguthaben
-
-[Schrittfolge zum Start](agent/VisualStudio50.md) · [Prüfbericht](agent/docs/HPC8364-VisualStudio50.md) · [PDF](agent/docs/HPC8364-VisualStudio50.pdf) · [Abbau und Wiederherstellung](agent/research/vs50-expiry.md)
-
-Für einen eigenen Test mit 50 USD monatlichem Guthaben zuerst den einstündigen Löschversuch **ohne Agentenzugriff** durchführen. Das Profil begrenzt den Agenten auf eine frische Ressourcengruppe. Eine Azure Logic App in einer eigenen Kontrollgruppe beantragt spätestens beim ersten erfolgreichen Termin ab der festgelegten Frist die Löschung. Sie entfernt unabhängig davon die OIDC-Föderation. Der Administrator bestätigt den Abbau und räumt die Kontrollgruppe auf. Die Standardplanung für vier VMs und sieben Azure-SQL-Datenbanken ergibt 11,87 USD für sechs Stunden einschließlich Reserven. Kosten und Löschzeit sind nicht garantiert.
-
-Dieses öffentliche Repository aktiviert nur Tests ohne Cloudzugriff. Azure-Zugang über das private, geschützte Environment gemäß Anleitung einrichten. Keine fremden Dienste im selben Abonnement riskieren. Die folgenden älteren Anleitungen für die allgemeinen Profile und den manuellen Aufbau enthalten keinen automatischen Azure-Abbau.
-
-**Neu am 19.12.2026 · [Abgegrenzter Agentenzugriff](agent/README.md)**
-
-Für einen eigenständigen Aufbau durch einen Agenten mit dem Profil `Infra` beginnen. Der Administrator legt die Laborgruppe und die getrennte Kontrollgruppe an. Der Agent verwendet nur die daraus abgeleitete Terraform-Arbeitskopie. Wer den Agenten für den Betrieb eines fertig eingerichteten Labors einsetzt, verwendet `Operate` und die private Übergabe. In beiden Fällen erlaubt der Zugriff auf DC01 die Kontrolle über die Wegwerfdomäne und deren optionale CA. Der folgende manuelle Aufbau bleibt der Weg für den vertrauenswürdigen Betreiber.
-
-[Zugriffsbericht](agent/docs/HPC8364-ADCS-Agentenbericht.pdf) · [Prüfplan](agent/docs/Abnahme.md) · [Integration und Git-Historie](agent/research/integration.md)
-
-Der Git-Zweig `main` baut eine neue, isolierte AD-DS-Gesamtstruktur `hpc.test` mit NetBIOS-Namen `HPCLAB` auf. DC01 stellt Active Directory und DNS bereit. Die drei HPC-Maschinen treten der Domäne bei. Danach installiert der Controller HPC Pack, rotiert das gemeinsame Kommunikationszertifikat und prüft auf beiden Computes Hostname und Ausführungsidentität.
-
-**Optionaler CA-Test** · Direkt nach `Domain` mit [Abschnitt 4a](#4a-optionaler-test-mit-eigener-ca-auf-dc01) fortfahren. Ohne diese Auswahl bleiben die HPC-Zertifikate selbstsigniert. Die vier VMs und das Terraform-Modul sind in beiden Fällen gleich.
-
-**Stand 18.12.2026.** Lokale Tests mit simulierten Windows- und Azure-Schnittstellen. Kein Deployment. [Bericht als Markdown](docs/HPC8364-ADCS-Laborbericht.md) · [PDF](docs/HPC8364-ADCS-Laborbericht.pdf) · [Abnahmeprotokoll](docs/Abnahme.md) · [Microsoft-Beispiel mit neuer Domäne](https://github.com/Azure/hpcpack-template/blob/dea762e0b8150a2fcf9788a8226a48e74f9cd366/Bicep/new-1hn-wincn-ad.bicep).
-
-**Mit neuem Verzeichnis und leerem Terraform-State beginnen.** Der Zweig `workgroup` enthält das Vergleichslabor ohne AD, Agentenprofil oder Löschautomatik. Für einen Vergleich im Stamm `git worktree add ../hpc-workgroup workgroup` aufrufen. Vor einer Bereitstellung dort Umgebungsvariablen und Backend trennen. Beide Varianten haben überlappende Adressräume. Niemals einen bestehenden State oder ein Journal zwischen den Varianten übernehmen. Kein Peering, keine Vertrauensstellung und keine Synchronisierung mit einer vorhandenen Domäne.
-
-| Host | Private IP | Zweck |
+| Vorhaben | Anleitung | Wer löscht das Labor? |
 |---|---|---|
-| DC01 | 10.77.0.4 | AD DS, DNS und optional die Labor-CA. 32 GiB Datenplatte an LUN 0, Cache None, im Gast F:. Kein HPC Pack. |
-| HN01 | 10.77.0.10 | HPC-Verwaltung und Scheduler. Einzige VM mit Managed Identity und erlaubtem Azure-SQL-Zugriff. |
-| CN01, CN02 | 10.77.0.11 und .12 | Vorinstallierte Domänenmitglieder mit gezielten Testjobs. |
-| SQL-Endpunkt | 10.77.1.10 | Sieben Azure-SQL-Datenbanken über Private Link. Anmeldung weiterhin über Entra ID. |
+| Du baust das Labor selbst auf. | [Manueller Aufbau](#manueller-aufbau) | Du führst `terraform destroy` aus. |
+| Ein Agent baut das Labor mit deinem Visual-Studio-Guthaben auf. | [VisualStudio50](agent/VisualStudio50.md) | Eine Azure Logic App beantragt die Löschung bei Fristablauf. Der Administrator prüft den Abbau und entfernt die Kontrollgruppe. |
+| Ein Agent baut das Labor in einer freigegebenen Ressourcengruppe auf. | [Infra](agent/README.md) | Der Administrator löscht die Laborgruppe nach dem Entzug der Rechte. |
+| Ein Agent testet ein bereits installiertes Labor. | [Operate](agent/README.md) | Der Eigentümer löscht das Labor nach dem Entzug der Rechte. |
 
-## 1. Vor dem Start
+**Nur VisualStudio50 löst die Löschung automatisch aus.** Teste zuerst, ob Azure die leere Laborgruppe nach 60 Minuten ohne Agentenzugriff löscht. Alle Ressourcengruppen teilen sich Guthaben und Quoten. Plane Kosten für eine verzögerte Löschung ein.
 
-- Nur in einer isolierten Testsubscription der öffentlichen Azure-Cloud mit neuem State und leeren Katalogen einsetzen. Keine produktiven Daten, keine Peering-Verbindung. Microsoft plant das [Supportende am 27.08.2027](https://learn.microsoft.com/en-us/powershell/high-performance-computing/hpc-pack-2019-retirement-migration-guide?view=hpc19-ps).
-- Auf dem Bedienrechner Git, [Terraform](https://developer.hashicorp.com/terraform/install) ab 1.11.4 und unter 2.0, [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) und [PowerShell](https://learn.microsoft.com/powershell/scripting/install/installing-powershell) ab 7.4 installieren. Auf den VMs wird Windows PowerShell 5.1 x64 verwendet. Kein lokales HPC-Modul erforderlich.
-- In ein privates Verzeichnis auf verschlüsseltem Datenträger entpacken. Mit `git fsck --full` und `git status --short` die enthaltene Git-Kopie prüfen. Der Standard ist lokaler State. **Terraform-State, Sicherungen und Plan-Dateien enthalten neun Kennwörter, darunter DC-Admin und DSRM.** Vollständige JSON-Ausgaben, PFX und Diagnoselogs weder teilen noch einchecken. Keine Transkription oder Debug-Protokollierung. Unter Windows muss bereits der übergeordnete Ordner per ACL geschützt sein. Für mehrere Bediener ein gesichertes [Backend mit Sperren](https://developer.hashicorp.com/terraform/language/backend/azurerm) planen. Ein einzelner Controller verwaltet dieses Labor.
-- [Infrastruktur und Rechte](infra/README.md) prüfen. Vorgesehen sind vier `Standard_D4s_v5` in `westeurope`, 16 vCPUs der Familie, en-US Gen2, Secure Boot, vTPM. Die VMs haben ausschließlich private IPs. Ausgehende Downloads benötigen NAT. HN01 erhält eine systemseitig zugewiesene Identität.
-- **Kosten vorab prüfen.** Ein logischer [Azure-SQL-Server](infra/sql.tf) mit sieben separat abgerechneten Datenbanken, vier Windows-VMs, Datenträger, NAT mit öffentlicher IP, Private Endpoint und DNS fallen an. Azure SQL Managed Instance und eine eigene Zertifizierungsstelle sind außerhalb dieses Versuchs. Budget und Abbauzeitpunkt festlegen. Das Labor hat keine automatische Ablaufzeit.
+Jedes Agentenprofil erlaubt Befehle auf dem Domänencontroller. Damit kann der Agent die gesamte Labordomäne und ihre Zertifizierungsstelle kontrollieren. Verwende für den Agenten ein privates Repository mit geschütztem GitHub-Environment. Folge durchgehend der gewählten Profilanleitung.
 
-## 2. Lokal prüfen
+## Aufbau des Labors
 
-Alle Beispiele im Repository-Stamm in `pwsh` ausführen. Beim ersten Fehler stoppen. Die Terraform-Befehle unten benötigen Zugang zum Provider-Register oder einen passenden Spiegel. Für die Tests ist kein Azure-Login erforderlich.
+| Komponente | Private IP | Aufgabe |
+|---|---|---|
+| DC01 | `10.77.0.4` | Domänencontroller für `hpc.test` (NetBIOS `HPCLAB`), DNS und optional die Zertifizierungsstelle |
+| HN01 | `10.77.0.10` | Head Node. Verteilt Jobs und greift mit seiner verwalteten Identität auf SQL zu |
+| CN01 und CN02 | `10.77.0.11` und `10.77.0.12` | Compute Nodes. Jeder führt einen eigenen Testjob aus |
+| Azure SQL Database | `10.77.1.10` | Privater Endpunkt für einen logischen SQL-Server mit sieben Datenbanken |
+
+[Invoke-Lab.ps1](Invoke-Lab.ps1) steuert die VMs über Azure Run Command. Die VMs haben keine öffentlichen IP-Adressen. Für Downloads nutzen sie ein NAT-Gateway. Nur HN01 darf den SQL-Endpunkt erreichen. [Netzwerk und Rechte im Detail](infra/README.md)
+
+## Manueller Aufbau
+
+[Vorbereitung](#1-umgebung-vorbereiten) · [Terraform](#2-infrastruktur-planen-und-erstellen) · [Domäne und CA](#3-domäne-einrichten) · [HPC und Jobs](#4-hpc-pack-installieren-und-jobs-prüfen) · [Zertifikatswechsel](#5-zertifikat-wechseln-und-erneut-testen) · [Abbau](#6-azure-ressourcen-löschen) · [Fehler und Wiederaufnahme](#fehler-und-wiederaufnahme)
+
+Arbeite in einer PowerShell-Sitzung und stoppe beim ersten Fehler.
+
+### 1. Umgebung vorbereiten
+
+- Nutze ein isoliertes Testabonnement in Azure Public Cloud. Halte es von produktiven Netzen und bestehenden Domänen getrennt. Lege ein Budget und einen Löschtermin fest. Beachte das [Supportende von HPC Pack 2019](https://learn.microsoft.com/en-us/powershell/high-performance-computing/hpc-pack-2019-retirement-migration-guide?view=hpc19-ps).
+- Installiere Git, [PowerShell ab 7.4](https://learn.microsoft.com/powershell/scripting/install/installing-powershell), [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) und [Terraform](https://developer.hashicorp.com/terraform/install) ab 1.11.4 und unter 2.0. Die [Provider-Versionen](infra/versions.tf) sind festgelegt.
+- Beginne in einem neuen, privaten Verzeichnis auf einem verschlüsselten Laufwerk. **Der Terraform-State enthält neun Kennwörter.** Schütze auch Pläne, Sicherungen und das Verzeichnis `.lab` mit den privaten Schlüsseln. Deaktiviere Debug-Protokolle und PowerShell-Transkripte.
+
+Wenn du noch keine Arbeitskopie hast, klone das Repository im geschützten Verzeichnis.
+
+```powershell
+git clone https://github.com/slawak/hpc-azure.git
+Set-Location ./hpc-azure
+```
+
+Starte alle weiteren Befehle im Stamm des Repositorys. Diese Prüfungen benötigen keine Azure-Anmeldung. Terraform lädt die Provider beim ersten Start.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -58,152 +65,144 @@ $PSNativeCommandUseErrorActionPreference = $true
 terraform -chdir=infra fmt -check -recursive
 terraform -chdir=infra init -backend=false -input=false -lockfile=readonly
 terraform -chdir=infra validate
-terraform -chdir=infra test -filter=tests/lab.tftest.hcl
+terraform -chdir=infra test '-filter=tests/lab.tftest.hcl'
 ```
 
-**Optional bei gesperrten Unix-Sockets unter Linux** · [Loopback-Tests](research/loopback.md) laden geprüfte Community-Builds in ein temporäres Verzeichnis. Den folgenden Aufruf in einem isolierten Testsystem ohne Zugangsdaten verwenden. Für eine zusätzliche Validierung mit einer vorhandenen OpenTofu-CLI `-WithOpenTofu` ergänzen.
+Erwarte vier erfolgreiche Terraform-Tests. Die [CI](.github/workflows/validate.yml) verwendet simulierte Azure-Ressourcen. Die [Abnahme in Azure](docs/Abnahme.md) steht noch aus.
 
-```powershell
-./agent/tests/Test-ProviderModule.ps1 -LoopbackProviders
-```
+<details>
+<summary>Zusatztests für Installationsmedium, SQL und Linux mit gesperrten Unix-Sockets</summary>
 
-Auch `./tests/Run.ps1` und `./agent/tests/Run.ps1` akzeptieren diese Option. Für CI und die Bereitstellung weiterhin die regulären Provider mit der eingecheckten Lockdatei verwenden.
-
-[Prüfprotokoll und zusätzliche Schema-Prüfung](research/pruefstand.md) dokumentieren die lokal getesteten Grenzen. Die optionale Medienprüfung verwendet eine selbst geladene, unveränderte ZIP-Datei. `-CheckAuthenticode` nur unter Windows angeben. Für die zusätzliche SQL-Syntaxprüfung die passende .NET-8-DLL von [Microsoft ScriptDom](https://www.nuget.org/packages/Microsoft.SqlServer.TransactSql.ScriptDom/180.154.0) entpacken und den Pfad übergeben. Weder Medium noch DLL sind im Repository enthalten.
+Für die [Medienprüfung](research/medium.md) brauchst du das unveränderte Microsoft-ZIP, für die SQL-Syntaxprüfung die .NET-8-DLL von [ScriptDom](https://www.nuget.org/packages/Microsoft.SqlServer.TransactSql.ScriptDom/180.154.0). Passe die Pfade an. Unter Windows kannst du beim ersten Aufruf `-CheckAuthenticode` ergänzen.
 
 ```powershell
 ./tests/Run.ps1 -MediaPath '/path/HPCPack2019Update3-Full-v8364.zip'
 ./tests/Run.ps1 -ScriptDomDll '/path/lib/net8.0/Microsoft.SqlServer.TransactSql.ScriptDom.dll'
 ```
 
-## 3. Infrastruktur bereitstellen
+Bei gesperrten Unix-Sockets kannst du die [Loopback-Tests mit optionalem OpenTofu](research/loopback.md) auf einem isolierten Linux-System ohne Zugangsdaten ausführen. Die Community-Provider sind nur für diesen Test vorgesehen.
 
-Für Terraform und PowerShell dasselbe Konto verwenden. Abweichende `ARM_*`-Anmeldedaten aus anderen Projekten vorher ausschließen. [Registrierung der Ressourcenanbieter, Quoten und Image](infra/README.md) kontrollieren. Für reproduzierbare Wiederholungen `TF_VAR_image_version` auf eine konkret verfügbare Version setzen. Alternativ [terraform.tfvars.example](infra/terraform.tfvars.example) lokal als `infra/terraform.tfvars` mit korrekter Subscription-ID anlegen. Diese Datei hat Vorrang vor Umgebungsvariablen.
+```powershell
+./agent/tests/Test-ProviderModule.ps1 -LoopbackProviders
+```
+
+</details>
+
+### 2. Infrastruktur planen und erstellen
+
+Verwende für Terraform und PowerShell dasselbe Azure-Konto. Es wird Entra-Administrator des SQL-Servers. Starte ohne fremde `ARM_*`-Variablen und ohne lokale `.tfvars`-Dateien, die das gewählte Abonnement überschreiben könnten.
 
 ```powershell
 az login --output none
-$sub = Read-Host 'GUID der isolierten Testsubscription'
+$sub = Read-Host 'ID des Testabonnements'
 az account set --subscription $sub
 az account show --query '{name:name,id:id,tenant:tenantId}' -o table
 $env:TF_VAR_subscription_id = $sub
-terraform -chdir=infra init -input=false -lockfile=readonly
-terraform -chdir=infra plan -out=lab.tfplan
 ```
 
-Plan auf richtige Subscription, Region, fehlende Löschungen, SQL-Administrator und die erwarteten Ressourcen prüfen. Die nächste Zeile führt den gespeicherten Plan **ohne weitere Bestätigung kostenpflichtig** aus.
+Prüfe jetzt [Rechte, Ressourcenanbieter, Image und Quoten](infra/README.md#vor-dem-ersten-plan). Die [Standardwerte](infra/variables.tf) sehen vier `Standard_D4s_v5` in `westeurope` vor. Dafür brauchst du 16 freie vCPUs der Dsv5-Familie und 16 freie regionale vCPUs.
+
+```powershell
+terraform -chdir=infra init -input=false -lockfile=readonly
+terraform -chdir=infra plan '-out=lab.tfplan'
+```
+
+Kontrolliere Abonnement, Region, SQL-Administrator und Ressourcen im Plan. Er darf nur neue Laborressourcen enthalten. **Der nächste Befehl erzeugt Kosten und fragt beim gespeicherten Plan nicht erneut nach.**
 
 ```powershell
 terraform -chdir=infra apply lab.tfplan
 Remove-Item -LiteralPath ./infra/lab.tfplan
+```
+
+Lies nur die Ausgabe `lab` aus. Die VM-Namen enthalten die Labor-ID, zum Beispiel `<lab_id>-dc01`. Prüfe alle vier Namen und die private SQL-Adresse.
+
+```powershell
 $lab = terraform -chdir=infra output -json lab | ConvertFrom-Json
+$id = $lab.lab_id
 $lab | Format-List lab_id, resource_group, domain_fqdn, vm_names, sql_fqdn, sql_private_ip
 ```
 
-## 4. Eigene Domäne separat prüfen
+### 3. Domäne einrichten
 
 ```powershell
-$id = $lab.lab_id
 ./Invoke-Lab.ps1 -LabId $id -Action Domain
 ```
 
-Der Controller prüft die vier VM-IDs gegen ARM. Auf DC01 initialisiert er **ausschließlich die überprüfte leere Labor-Datenplatte**, legt einen Forest mit DNS an und veranlasst den Neustart. DC01 leitet unbekannte Namen an 168.63.129.16 weiter. Erst danach starten die Beitritte von HN01, CN01 und CN02 in `OU=HPC,DC=hpc,DC=test`. Der Controller erwartet einen neuen Windows-Start pro beigetretenem Server.
+DC01 richtet die [Domäne und DNS](research/forest.md) ein. Danach treten HN01, CN01 und CN02 der Domäne bei. Warte auf **`State domain`**. Dann sind die [Beitritte](research/domain-join.md) geprüft und das auf 24 Stunden begrenzte Konto `hpcjoin` ist deaktiviert. Für die Installation verwendet das Skript `hpcsetup`, für die Jobs `hpcjob`.
 
-| Identität | Berechtigungen |
-|---|---|
-| `HPCLAB\hpcjoin` | Zeitlich begrenztes Erstellen von Computerobjekten in der Labor-OU. Nach erfolgreicher Prüfung wird das Konto deaktiviert und die Delegation entfernt. |
-| `HPCLAB\hpcsetup` | Lokaler Administrator auf den drei HPC-Servern. Übernimmt HPC-Setup und Administration. Keine Mitgliedschaft in Domain Admins. |
-| `HPCLAB\hpcjob` | Reguläres Domänenkonto für die beiden Jobs. Als HPC User eingetragen. |
+#### Optionale Zertifizierungsstelle auf DC01
 
-**Erwarteter Zustand** ist `domain`. Erst nach `Seal` und erfolgreicher Kontrolle von DC, DNS, gesichertem Domänenkanal, SQL-Namensauflösung und erhöhtem Setup-Konto auf allen Mitgliedern fortsetzen. `Domain` installiert kein HPC Pack. Eine Wiederholung prüft bei abgeschlossener Domäneneinrichtung den Istzustand. Beim ersten Durchlauf übernimmt auch `Install` oder `All` automatisch die Domäneneinrichtung. Alle Aktionen benötigen denselben privaten Controller-Ordner.
+Für selbstsignierte Zertifikate gehe direkt zu Schritt 4. Für eine eigene Stamm-CA mit Active Directory Certificate Services (AD CS) führe **vor der ersten Installation** diesen Schritt aus. Die Auswahl gilt für das gesamte Labor.
 
 ```powershell
-Get-Content ".lab/$id/evidence.jsonl" | ForEach-Object { $_ | ConvertFrom-Json } |
-    Where-Object action -in 'DirectoryCheck','DomainCheck' |
-    Select-Object node, action, @{n='ready';e={$_.result.ready}}
-```
-
-Bei der ersten Einrichtung das auf 24 Stunden begrenzte Beitrittsfenster beachten. Bei einer fehlgeschlagenen Heraufstufung die geschützte `forest.json` auf DC01 sowie den Zustand der Datenplatte prüfen. Keine alte Domäne übernehmen, kein Konto automatisch reaktivieren und keine vorhandenen Computerobjekte wiederverwenden. [Forest und DNS](research/forest.md) · [Domänenbeitritt](research/domain-join.md) · [HPC-Rollen und Jobs](research/domain-cluster.md).
-
-## 4a. Optionaler Test mit eigener CA auf DC01
-
-Nur für eine **neue Wegwerfdomäne**. `CaTest` installiert und konfiguriert die [AD-CS-Rolle](https://learn.microsoft.com/en-us/powershell/module/adcsdeployment/install-adcscertificationauthority?view=windowsserver2025-ps) als eigenständige Online-Stamm-CA auf dem einzigen DC. Domänen- und CA-Administration teilen damit dieselbe Sicherheitsgrenze. Kein Einsatz im Unternehmensforest, keine Replikation des Vertrauensankers in andere Systeme. Es werden weder zusätzliche VMs noch IIS, Webregistrierung, Autoenrollment oder Zertifikatvorlagen benötigt.
-
-```powershell
-# Nur nach erfolgreichem Domain und vor dem ersten Install
 ./Invoke-Lab.ps1 -LabId $id -Action CaTest
 $state = Get-Content ".lab/$id/state.json" -Raw | ConvertFrom-Json
 $state.certificate_mode
 $state.pki.probeState
-Get-Content ".lab/$id/evidence.jsonl" | ForEach-Object { $_ | ConvertFrom-Json } |
-    Where-Object action -in 'CaInstall','CaCheck','TrustCa','CaIssue','CheckIssued','CaRevoke','CheckRevoked' |
-    Select-Object utc,node,action,@{n='Nachweis';e={$_.result | ConvertTo-Json -Compress}}
 ```
 
-**Erfolgsbedingung.** Das Journal zeigt `domain`, `Adcs` und `complete`. Für dieselbe öffentliche Probe müssen HN01, CN01 und CN02 zunächst `CheckIssued` und nach der Sperrung jeweils `CheckRevoked` melden. Dazwischen liegt eine neue, signierte Vollsperrliste. Ein unbekannter Sperrstatus, eine abgelaufene Liste oder ein Zertifikatsfehler anderer Art zählen als Fehler. Das Testblatt wird nie als HPC-Schlüssel installiert. Ein erneuter Aufruf im Zustand `domain` prüft die bereits gesperrte Probe. Nach einem Abbruch das Journal und ggf. `pending.json` wie in Abschnitt 6 prüfen. Bei begonnenem Test muss dieser vor `Install` erfolgreich abgeschlossen werden.
+Erwarte `Adcs` und `complete`. Alle drei HPC-Server müssen dasselbe Probezertifikat erst als gültig und nach der Sperrung als gesperrt erkennen. Die CA läuft auf DC01. Ihr privater Schlüssel bleibt dort. Für HPC wird ein separates Zertifikat ausgestellt.
 
-**Den Modus einmal auswählen.** Nach `CaTest` genügen die normalen Befehle in Abschnitt 5. Wer nur das Ausstellen und Rotieren ohne separate Probe testen möchte, führt als ersten Installationsschritt `./Invoke-Lab.ps1 -LabId $id -Action Install -CertificateMode Adcs -AcceptHpcLicense` aus. Auch `All` akzeptiert `-CertificateMode Adcs` und führt die endgültige Sperrung von v1 automatisch aus. Die Auswahl ist an das Labor gebunden. Ein laufendes selbstsigniertes Labor kann damit nicht nachträglich umgestellt werden.
+[CA-Konfiguration](research/authority.md) · [Ausstellung und Sperrung](research/issuance.md) · [Vertrauen und Sperrlisten](research/trust.md)
 
-**Betrieb.** Der [Controller](src/Pki.ps1) legt den vollständigen öffentlichen CA-Nachweis beim ersten authentifizierten Zugriff auf DC01 im Journal fest. Der private CA-Schlüssel bleibt auf DC01. Private Antragsdateien `*.key` und `*.pfx` werden auf dem Bedienrechner verschlüsselt. Den gesamten Ordner vor Fremdzugriff schützen. Die Mitglieder erhalten nur die öffentliche CA als Vertrauensanker und eine lokale [Sperrliste](research/trust.md). `Test` erneuert und verteilt den Sperrlistenstand bei Bedarf und führt Jobs aus. Bei längeren Versuchen täglich, spätestens alle fünf Tage ausführen und kontrollieren. Es gibt keinen Hintergrunddienst für die Verteilung. Für die kurze Laborlaufzeit vor Ablauf der Blätter mit 59 Tagen Soll-Laufzeit abbauen.
+### 4. HPC Pack installieren und Jobs prüfen
 
-[CA-Konfiguration](research/authority.md) · [Antragsprofil](research/request-policy.md) · [Ausstellung und Sperrung](research/issuance.md) · [Nachweise und Abbruchkriterien](docs/Abnahme.md).
-
-## 5. HPC installieren, rotieren und testen
-
-Erst die Microsoft-Lizenzbedingungen zum [Vollmedium](https://www.microsoft.com/en-us/download/details.aspx?id=108895) prüfen. `-AcceptHpcLicense` bestätigt die Entscheidung des Bedieners gegenüber diesem Controller. Das Skript erzeugt v1 bereits **vor** dem ersten Setup, weil das Setup den Fingerabdruck braucht. Jede der drei HPC-VMs lädt das geprüfte ZIP selbst. Für die erste Abnahme die Schritte einzeln ausführen und nach jedem Schritt die Ergebnisse kontrollieren.
+Prüfe die Lizenzbedingungen für das [Microsoft-Vollmedium](https://www.microsoft.com/en-us/download/details.aspx?id=108895). Verwende `-AcceptHpcLicense` nur, wenn du zustimmst.
 
 ```powershell
-$id = $lab.lab_id
 ./Invoke-Lab.ps1 -LabId $id -Action Install -AcceptHpcLicense
+```
+
+`Install` erzeugt zuerst das gemeinsame Zertifikat v1. Die drei HPC-Server laden das ZIP selbst herunter und prüfen es. Nach dem [SQL-Setup](research/database.md) und der Installation starten zwei Jobs mit `hostname.exe` und `whoami.exe`. Bei Erfolg meldet das Skript **`State v1`**.
+
+Lies nach jedem Test das letzte Jobpaar aus.
+
+```powershell
+$lastJob = Get-Content ".lab/$id/evidence.jsonl" | ForEach-Object { $_ | ConvertFrom-Json } |
+    Where-Object action -eq 'Job' | Select-Object -Last 1
+$lastJob.result.jobs | Format-Table job_id, target, hostname, allocated_nodes, identity, state, exit_code
+```
+
+Erwarte zwei verschiedene Job-IDs. Ziel, Hostname und zugewiesener Knoten müssen jeweils übereinstimmen, einmal für CN01 und einmal für CN02. Beide Jobs müssen unter `HPCLAB\hpcjob` mit `Finished` und Exitcode `0` enden.
+
+### 5. Zertifikat wechseln und erneut testen
+
+```powershell
 ./Invoke-Lab.ps1 -LabId $id -Action Rotate
 ./Invoke-Lab.ps1 -LabId $id -Action Test
 ```
 
-`Install` testet bereits beide Compute Nodes mit v1. `Rotate` erzeugt v2, verteilt und prüft das Zertifikat, nimmt die Computes für Jobs offline, schaltet CN01, CN02 und HN01 nacheinander um und startet sie neu. Danach folgen erneut SQL-, Dienst-, Zertifikats- und Jobtests. `Test` startet auf jedem Compute einen Job, der `hostname.exe` und `whoami.exe` nacheinander ausführt. Ein Test erzeugt also Jobhistorie.
+`Rotate` verteilt v2, sperrt die Compute-Knoten vorübergehend für Jobs und schaltet nacheinander CN01, CN02 und HN01 um. Nach den Neustarts und erfolgreichen Jobs meldet das Skript **`State v2`**. `Test` startet zwei weitere Jobs. Prüfe die neuen IDs und Ergebnisse wie in Schritt 4.
 
-**Optionaler Rückfallversuch** bei weiterhin vertrauenswürdiger v1 und v2. Bei Erfolg bleibt v2 für den erneuten Wechsel vorhanden. Bei Kompromittierung das isolierte Labor abbauen.
+Optional kannst du den Rückwechsel testen, solange du beiden Zertifikaten vertraust. Das Labor unterstützt genau diese beiden Generationen.
 
 ```powershell
 ./Invoke-Lab.ps1 -LabId $id -Action Rollback
 ./Invoke-Lab.ps1 -LabId $id -Action Rotate
 ```
 
-**Endgültige Freigabe zur Entfernung von v1.** Ab Beginn der Bereinigungsphase besteht kein automatischer Rückweg. `Retire` prüft v2, entfernt v1 auf den VMs und nach erneuten Tests die lokale v1-PFX. Im AD-CS-Modus sperrt der Controller nach der Entfernung auf den drei Mitgliedern nur die Seriennummer von v1. Erst nach bestätigter Sperrung auf allen drei Rechnern und erneuten v2-Jobs löscht er die lokale v1-PFX. Sicherungskopien sind separat zu behandeln.
+**Entferne v1 erst nach erfolgreicher Prüfung.** Ab der Phase `retiring` ist kein Rückwechsel mehr möglich.
 
 ```powershell
 ./Invoke-Lab.ps1 -LabId $id -Action Retire
-Get-Content ".lab/$id/evidence.jsonl" | ForEach-Object { $_ | ConvertFrom-Json } |
-    Where-Object action -eq Job | ForEach-Object { $_.result.jobs } |
-    Format-Table job_id, target, hostname, identity, allocated_nodes, state, exit_code
 ```
 
-Für einen späteren Vollversuch einschließlich endgültigem Entfernen der alten Generation kann statt der Einzelaktionen unmittelbar nach Terraform dieser Aufruf verwendet werden.
+Mit AD CS sperrt das Skript zusätzlich v1 und prüft die Sperrung auf allen drei HPC-Servern. Nach den letzten erfolgreichen Jobs mit v2 entfernt es die lokale Datei `v1.pfx`. **`State done` beendet den Zertifikatswechsel. Die Azure-Ressourcen laufen weiter.**
 
-```powershell
-./Invoke-Lab.ps1 -LabId $lab.lab_id -Action All -AcceptHpcLicense
-```
+<details>
+<summary>Weitere Optionen für Zertifikate und automatisierte Durchläufe</summary>
 
-Bei Status `done` prüft `All` die aktive Generation mit neuen Jobs und aktualisiert im CA-Modus das Vertrauen. Das Labor modelliert **genau einen Wechsel v1 → v2** mit optionalen Rückfallproben. Neue VMs oder eine weitere Generation erfordern einen frischen Versuch. Ablauf, Zertifikatsnamen und Adressen sind bewusst auf vier feste VMs ausgelegt.
+- Für AD CS ohne separate Probe ergänze beim ersten `Install` den Parameter `-CertificateMode Adcs`. Falls du `CaTest` gestartet hast, schließe die Probe zuerst ab.
+- Für längere Läufe mit AD CS führe `Test` täglich, spätestens alle fünf Tage aus. Damit aktualisierst du bei Bedarf die Sperrliste auf den drei Servern. Es gibt keinen Hintergrunddienst dafür.
+- Für einen vollständigen Lauf nach Terraform kannst du anstelle der Einzelschritte `./Invoke-Lab.ps1 -LabId $id -Action All -AcceptHpcLicense` verwenden. Das schließt die endgültige Entfernung von v1 ein. `All` unterstützt ebenfalls `-CertificateMode Adcs`. Im Zustand `done` startet ein erneuter Aufruf nur Prüfungen und Jobs.
 
-## 6. Fehler und Wiederaufnahme
+[Steuerung der einzelnen Phasen](src/Workflow.ps1) · [Zertifikatsprofil](research/certificates.md) · [Prüfung der Zertifikate](research/validation.md)
 
-[Diagnose und Abnahmeliste](docs/Abnahme.md) zuerst lesen. Unter `.lab/<lab_id>/` liegen die verschlüsselten PFX-Dateien, `state.json` mit Prüfpunkten, `evidence.jsonl` für erfolgreiche Schritte und die lokale Sperrdatei. Dasselbe Arbeitsverzeichnis benutzen. Keine parallelen Änderungen. `Domain`, `Install`, `Rotate`, `Rollback` und `Retire` jeweils mit derselben Aktion fortsetzen. Nach einem Rollback-Abbruch ausdrücklich `Rollback` wiederholen. Die Installation stoppt bei einem ungeklärten Gastbeleg, falscher Identität oder bereits befülltem Katalog.
+</details>
 
-**Wenn `pending.json` existiert**, hat der Controller keinen sicheren Endzustand bestätigt. In einer frischen Shell zuerst die richtige Subscription wählen und `$lab` und `$id` erneut aus der sicheren Ausgabe `lab` lesen. Diese Abfrage konstruiert die Azure-Adresse aus dem Terraform-Inventar und zeigt nur Statusfelder.
+### 6. Azure-Ressourcen löschen
 
-```powershell
-$pending = Get-Content ".lab/$id/pending.json" -Raw | ConvertFrom-Json
-if ($pending.node -notin 'DC01','HN01','CN01','CN02' -or
-    $pending.command -notmatch '^hpc-[a-z]+-[a-f0-9]{12}$') { throw 'Eintrag prüfen' }
-az vm run-command show --subscription $lab.subscription_id -g $lab.resource_group `
-    --vm-name $lab.vm_names.($pending.node) --run-command-name $pending.command --instance-view `
-    --query '{state:instanceView.executionState,exit:instanceView.exitCode,provisioning:provisioningState}'
-```
-
-Erst nach Prüfung von ARM, Gastprozessen, Beleg und Bindungen einen eindeutig abgeschlossenen Befehl über Azure entfernen und `pending.json` in eine private Nachweisdatei umbenennen. Bei unklarer Lage, Timeout oder fehlendem Beleg keine parallele Wiederholung starten. Ein 404 allein belegt keinen abgebrochenen Gastprozess. Keine Sicherheitsprüfung abschalten. Im Zweifel das Wegwerflabor nach geklärtem Prozessende kontrolliert abbauen.
-
-## 7. Ressourcen abbauen
-
-**Der Abbau löscht auch den einzigen DC, die AD-Datenplatte und die private Gesamtstruktur einschließlich einer gegebenenfalls eingerichteten CA und ihrer Datenbank.** Nur den passenden State dieses Labors benutzen. Prüfnachweise vorher geschützt sichern. Den vollständigen Löschplan auf genau diese Laborressourcen prüfen. `terraform destroy` zeigt den Plan erneut an und verlangt eine Bestätigung.
+Sichere die benötigten [Nachweise](docs/Abnahme.md) geschützt. Bestätige die Löschung erst, wenn der angezeigte Plan ausschließlich dieses Labor umfasst. Die Löschung entfernt auch alle Datenbanken, die Domäne und gegebenenfalls die CA.
 
 ```powershell
 terraform -chdir=infra plan -destroy
@@ -212,17 +211,30 @@ terraform -chdir=infra state list
 az group exists --subscription $lab.subscription_id --name $lab.resource_group
 ```
 
-Erwartet werden keine verbleibenden Ressourcen im State und `false` für die Gruppe. Auch bei abgebrochenem Aufbau den State und die Testsubscription auf Reste prüfen. Erst danach lokale Schlüssel, alte Pläne, State-Kopien und gegebenenfalls das geschützte Arbeitsverzeichnis nach Aufbewahrungsregeln entfernen. Eine VM zu stoppen beendet die SQL- und Netzkosten nicht.
+Die Ressourcenliste muss danach leer sein und `az group exists` muss `false` liefern. Prüfe auch nach einem abgebrochenen Aufbau die Ressourcen im Abonnement. Wenn du nur die VMs stoppst, zahlst du weiter für SQL, Datenträger und Netzwerk. Lösche die lokalen Schlüssel und State-Kopien erst nach der Kontrolle.
 
-## Orientierung im Repository
+## Fehler und Wiederaufnahme
 
-| Einstieg | Inhalt |
-|---|---|
-| [infra](infra/README.md) | Terraform, Provider-Lock, Netz, SQL und Tests |
-| [Invoke-Lab.ps1](Invoke-Lab.ps1) · [Workflow](src/Workflow.ps1) | Eingangsprüfungen, Zustandswechsel und Rückfall |
-| [Azure](src/Azure.ps1) · [Gast](src/guest/Main.ps1) | ARM, CMS, Status, Neustarts und Systemprüfungen |
-| [Medium](research/medium.md) · [SQL](research/database.md) | Hashes, Signaturen, Installationsargumente und Datenbankrollen |
-| [CA](src/guest/Authority.ps1) · [PKCS#10](src/guest/RequestPolicy.ps1) · [Freigabe](src/guest/Issuance.ps1) · [Vertrauen](src/guest/Trust.ps1) | Optionale DC-Rolle, Antrag, Sperrung und Nachweise auf den drei Mitgliedern |
-| [Zertifikate](research/certificates.md) · [Validierung](research/validation.md) | Profil, Wechsel und Registry-Befunde |
-| [Domäne](research/forest.md) · [Beitritt](research/domain-join.md) · [Cluster](research/domain-cluster.md) | Konten, Mitgliedschaft, Vorlagen und Ausführungsnachweis |
-| [Tests](tests/Run.ps1) · [CI](.github/workflows/validate.yml) | Lokale Tests, optionale Zusatzprüfungen und GitHub Actions ohne Azure-Zugang |
+Verwende dieselbe Arbeitskopie, denselben Terraform-State und das Journal `.lab/<lab_id>/state.json`. Starte keine parallelen Aktionen. Nach einem Shellwechsel gehst du so vor.
+
+1. Setze die beiden PowerShell-Variablen zur Fehlerbehandlung aus Schritt 1.
+2. Melde dich wie in Schritt 2 am selben Abonnement an. Überspringe `plan` und `apply`.
+3. Lies `$lab` und `$id` erneut aus und vergleiche die Labor-ID mit deinem Journal.
+
+**Bei `pending.json` ist unklar, ob noch ein Befehl in der VM läuft.** Prüfe zuerst seinen Status.
+
+```powershell
+$pending = Get-Content ".lab/$id/pending.json" -Raw | ConvertFrom-Json
+if ($pending.node -notin 'DC01','HN01','CN01','CN02' -or
+    $pending.command -notmatch '^hpc-[a-z]+-[a-f0-9]{12}$') { throw 'Eintrag prüfen' }
+. ./src/Azure.ps1
+$vm = Get-LabVmUri -Lab $lab -Node $pending.node
+$uri = "$vm/runCommands/$($pending.command)" + '?api-version=2025-04-01&$expand=instanceView'
+$status = Invoke-LabArm -Method GET -Subscription $lab.subscription_id -Uri $uri
+$status.properties.instanceView | Select-Object executionState, exitCode
+$status.properties.provisioningState
+```
+
+Auch nach einem Timeout oder HTTP 404 kann der Prozess noch laufen. Gleiche Azure-Status, Prozesse in der VM und [Nachweise der betroffenen Phase](docs/Abnahme.md#fehler-eingrenzen) ab. Erst nach eindeutigem Abschluss darfst du den Run Command in Azure entfernen und `pending.json` geschützt umbenennen.
+
+Setze eine unterbrochene PowerShell-Aktion nach der Klärung mit demselben Aufruf fort. Schließe eine angefangene CA-Probe mit `CaTest`, einen Rückwechsel mit `Rollback` und die Phase `retiring` mit `Retire` ab. Verwende nach einem VM-Austausch ein neues Labor.
