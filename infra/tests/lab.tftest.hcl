@@ -165,6 +165,9 @@ run "lab_contract" {
       azurerm_mssql_server.lab.azuread_administrator[0].azuread_authentication_only &&
       azurerm_mssql_server.lab.azuread_administrator[0].object_id == output.lab.sql_admin &&
       azurerm_private_dns_zone.sql.name == "privatelink.database.windows.net" &&
+      azurerm_private_dns_zone_virtual_network_link.sql.private_dns_zone_id == azurerm_private_dns_zone.sql.id &&
+      azurerm_private_dns_zone_virtual_network_link.sql.virtual_network_id == azurerm_virtual_network.lab.id &&
+      !azurerm_private_dns_zone_virtual_network_link.sql.registration_enabled &&
       azurerm_private_endpoint.sql.ip_configuration[0].private_ip_address == output.lab.sql_private_ip &&
       azurerm_subnet.sql.private_endpoint_network_policies == "NetworkSecurityGroupEnabled"
     )

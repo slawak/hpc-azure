@@ -16,6 +16,14 @@ $envFixture = @{
     AZURE_CONFIG_DIR=$null; AZURE_EXTENSION_DIR=$null; AZURE_CORE_LOG_LEVEL=$null
     TF_LOG=$null; TF_LOG_CORE=$null; TF_LOG_PROVIDER=$null; TF_LOG_PATH=$null
     ARM_CLIENT_SECRET='preexisting-secret'; ARM_OIDC_TOKEN='old'; ARM_SKIP_PROVIDER_REGISTRATION='true'; TEST_ROOT=$dir
+    ARM_PROVIDER_ENHANCED_VALIDATION='false'; ARM_RESOURCE_PROVIDER_REGISTRATIONS='all'
+    ARM_PROVIDER_ENHANCED_VALIDATION_LOCATIONS='true'
+    ARM_PROVIDER_ENHANCED_VALIDATION_RESOURCE_PROVIDERS='true'
+    ARM_PROVIDER_ENHANCED_VALIDATION_PREFLIGHT_ENABLED='true'
+    ARM_CLIENT_ID_FILE_PATH='/fixture'; ARM_ADO_PIPELINE_SERVICE_CONNECTION_ID='ado-fixture'
+    ARM_OIDC_AZURE_SERVICE_CONNECTION_ID='ado-fixture'; ARM_MSI_ENDPOINT='fixture'; ARM_MSI_API_VERSION='fixture'
+    ARM_OIDC_REQUEST_TOKEN='fixture'; ARM_OIDC_REQUEST_URL='fixture'
+    SYSTEM_ACCESSTOKEN='fixture'; SYSTEM_OIDCREQUESTURI='fixture'
 }
 $inputSpec = @{
     tenantId=[guid]::NewGuid().ToString(); subscriptionId=[guid]::NewGuid().ToString()
@@ -166,9 +174,18 @@ esac
     [IO.File]::SetUnixFileMode("$dir/az",[IO.UnixFileMode]'UserRead,UserWrite,UserExecute')
     # Represent a controller running in a separate script scope, but the same process.
     @'
-if ($env:ARM_PROVIDER_ENHANCED_VALIDATION -ne 'false' -or $env:ARM_USE_OIDC -ne 'true' -or
-    $env:ARM_USE_CLI -ne 'false' -or $env:ARM_RESOURCE_PROVIDER_REGISTRATIONS -ne 'none' -or
-    $env:ARM_SKIP_PROVIDER_REGISTRATION) {throw 'Bad provider options'}
+if ($env:ARM_PROVIDER_ENHANCED_VALIDATION_LOCATIONS -cne 'false' -or
+    $env:ARM_PROVIDER_ENHANCED_VALIDATION_RESOURCE_PROVIDERS -cne 'false' -or
+    $env:ARM_PROVIDER_ENHANCED_VALIDATION_PREFLIGHT_ENABLED -cne 'false' -or
+    $env:ARM_USE_OIDC -cne 'true' -or $env:ARM_USE_MSI -cne 'false' -or
+    $env:ARM_USE_CLI -cne 'false' -or $env:ARM_RESOURCE_PROVIDER_REGISTRATIONS -cne 'none' -or
+    $env:ARM_USE_AKS_WORKLOAD_IDENTITY -cne 'false' -or !$env:ACTIONS_ID_TOKEN_REQUEST_TOKEN -or
+    !$env:ACTIONS_ID_TOKEN_REQUEST_URL) {throw 'Bad provider options'}
+foreach ($key in 'ARM_PROVIDER_ENHANCED_VALIDATION','ARM_SKIP_PROVIDER_REGISTRATION','ARM_CLIENT_ID_FILE_PATH',
+    'ARM_ADO_PIPELINE_SERVICE_CONNECTION_ID','ARM_OIDC_AZURE_SERVICE_CONNECTION_ID','SYSTEM_ACCESSTOKEN',
+    'SYSTEM_OIDCREQUESTURI','ARM_OIDC_REQUEST_URL','ARM_OIDC_REQUEST_TOKEN','ARM_MSI_ENDPOINT','ARM_MSI_API_VERSION') {
+    if (Test-Path -LiteralPath "Env:$key") { throw "Competing authentication or legacy provider option $key" }
+}
 $null = az account show --only-show-errors --output json
 if ($LASTEXITCODE) { throw 'Azure CLI invocation failed' }
 $null = New-Item "$env:TEST_ROOT/fail" -ItemType File
@@ -186,6 +203,9 @@ if ($LASTEXITCODE -or $token -cne 'token-fixture') { throw 'Renewal failed' }
         if ($LASTEXITCODE) { throw 'Long-run renewal failed' }
     } *>&1
     if ($observed -or $fixture.requests -ne 3) { throw 'Unexpected output or retry count' }
+    foreach ($k in $envFixture.Keys | Where-Object { $_ -match '^(ARM_|SYSTEM_)' }) {
+        if ([Environment]::GetEnvironmentVariable($k) -cne $envFixture[$k]) { throw "Session changed $k" }
+    }
     if (Test-Path "$PSScriptRoot/../../Invoke-Lab.ps1") {
         $observed = & $entry -Manifest $file -Run { Test-JoinedController } *>&1
         if ($observed -or $fixture.requests -ne 5) { throw 'Unexpected joined controller output or retry count' }
@@ -221,6 +241,9 @@ if ($LASTEXITCODE -or $token -cne 'token-fixture') { throw 'Renewal failed' }
     $inputSpec | ConvertTo-Json | Set-Content -LiteralPath $file
     Expect-Failure { & $entry -Manifest $file -Run { throw 'Injected controller interruption' } } '*Injected*'
     if (Test-Path (Get-Content "$dir/cache")) { throw 'Cache left after controller interruption' }
+    foreach ($k in $envFixture.Keys | Where-Object { $_ -match '^(ARM_|SYSTEM_)' }) {
+        if ([Environment]::GetEnvironmentVariable($k) -cne $envFixture[$k]) { throw "Interrupted session changed $k" }
+    }
     $inputSpec.edition='VisualStudio50'
     $inputSpec.profile='Infra'
     $inputSpec.expiresUtc=[datetime]::UtcNow.AddMinutes(-1).ToString('o')

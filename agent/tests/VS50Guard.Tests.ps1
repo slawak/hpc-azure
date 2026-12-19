@@ -4,7 +4,7 @@ param([guid]$CheckAliasesInSubscription)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 # Reuse the exact evaluator and normalized data from the base policy suite.
-# It starts with 69 base checks. Only the additional VS50 cases count below.
+# Only the additional VS50 cases count below.
 $requestedSubscription = $CheckAliasesInSubscription
 . "$PSScriptRoot/Guard.Tests.ps1" 6>$null
 . "$PSScriptRoot/../access/Access.Model.ps1"
@@ -76,6 +76,7 @@ foreach ($node in 'DC01','CN01','CN02','HN01') {
         "$vmType/storageProfile.imageReference.offer"='WindowsServer'
         "$vmType/storageProfile.imageReference.sku"='2025-datacenter-g2'
         "$vmType/hardwareProfile.vmSize"=$plan.nodeSizes[$node]
+        "$vmType/osProfile.computerName"=$node
         "$vmType/securityProfile.securityType"='TrustedLaunch'
         "$vmType/securityProfile.uefiSettings.secureBootEnabled"='true'
         "$vmType/securityProfile.uefiSettings.vTpmEnabled"='true'
@@ -87,10 +88,14 @@ foreach ($node in 'DC01','CN01','CN02','HN01') {
     if ($node -eq 'DC01') {
         $vm[$diskAlias] = @(@{
             "$diskAlias.createOption"='Attach'
+            "$diskAlias.lun"=0; "$diskAlias.caching"='None'
             "$diskAlias.managedDisk.id"="$scope/providers/Microsoft.Compute/disks/disk-$lab-adds"
         })
     }
     Assert-Guard "$node from image" $vm $false
+    $wrong = $vm.Clone()
+    $wrong["$vmType/osProfile.computerName"] = 'WRONG'
+    Assert-Guard "$node with a different computer name" $wrong $true
     $wrong = $vm.Clone()
     $wrong["$vmType/hardwareProfile.vmSize"] = if ($node -eq 'HN01') { 'Standard_D2s_v5' } else { 'Standard_D4s_v5' }
     Assert-Guard "$node size reserved for another VM" $wrong $true
@@ -179,6 +184,7 @@ $network = @{
 Assert-Guard 'VNet before subnet creation' $network $false
 $network[$inline]=@(@{
     "$inline.name"='hpc'; "$inline.natGateway.id"="$net/natGateways/nat-$lab"
+    "$inline.defaultOutboundAccess"=$false
     "$inline.networkSecurityGroup.id"="$net/networkSecurityGroups/nsg-$lab-nodes"
 })
 Assert-Guard 'VNet after associations' $network $false
@@ -187,21 +193,50 @@ Assert-Guard 'external inline NSG' $network $true
 $network[$inline][0].Remove("$inline.networkSecurityGroup.id")
 $network[$inline][0]["$inline.delegations[*]"]=@(@{})
 Assert-Guard 'inline delegation' $network $true
+$network[$inline]=@(@{
+    "$inline.name"='sql-endpoint'; "$inline.defaultOutboundAccess"=$false
+    "$inline.privateEndpointNetworkPolicies"='NetworkSecurityGroupEnabled'
+})
+Assert-Guard 'inline SQL endpoint before NSG association' $network $false
+$network[$inline][0]["$inline.privateEndpointNetworkPolicies"]='Disabled'
+Assert-Guard 'inline SQL endpoint without NSG enforcement' $network $true
+$network[$inline][0]["$inline.privateEndpointNetworkPolicies"]='NetworkSecurityGroupEnabled'
+$network[$inline][0]["$inline.sharingScope"]='Tenant'
+Assert-Guard 'inline SQL subnet shared outside the subscription' $network $true
+$network[$inline][0].Remove("$inline.sharingScope")
+$network[$inline][0].Remove("$inline.defaultOutboundAccess")
+Assert-Guard 'implicit outbound on inline SQL subnet' $network $true
 $subnetType="$vn/subnets"
-$subnet=@{type=$subnetType;name='hpc';"$subnetType/defaultOutboundAccess"='false'}
+$subnet=@{type=$subnetType;name='hpc'}
+Assert-Guard 'implicit default outbound' $subnet $true
+$subnet["$subnetType/defaultOutboundAccess"]=$true
+Assert-Guard 'explicit default outbound' $subnet $true
+$subnet["$subnetType/defaultOutboundAccess"]=$false
 Assert-Guard 'subnet before associations' $subnet $false
+$subnet["$subnetType/sharingScope"]='Tenant'
+Assert-Guard 'shared compute subnet' $subnet $true
+$subnet.Remove("$subnetType/sharingScope")
+$subnet["$subnetType/serviceEndpoints[*]"]=@(@{})
+Assert-Guard 'service_endpoint still maps to the ARM serviceEndpoints list' $subnet $true
+$subnet.Remove("$subnetType/serviceEndpoints[*]")
 $subnet["$subnetType/natGateway.id"]="$foreign/natGateways/nat-$lab"
 Assert-Guard 'external NAT' $subnet $true
 $subnet["$subnetType/natGateway.id"]="$net/natGateways/nat-$lab"
 Assert-Guard 'lab NAT' $subnet $false
 $subnet.name='sql-endpoint'
+$subnet["$subnetType/privateEndpointNetworkPolicies"]='NetworkSecurityGroupEnabled'
 Assert-Guard 'NAT on SQL network' $subnet $true
 $subnet.Remove("$subnetType/natGateway.id")
 $subnet["$subnetType/networkSecurityGroup.id"]="$net/networkSecurityGroups/nsg-$lab-sql"
 Assert-Guard 'SQL NSG' $subnet $false
+$subnet["$subnetType/privateEndpointNetworkPolicies"]='RouteTableEnabled'
+Assert-Guard 'SQL endpoint ignoring its NSG' $subnet $true
+$subnet.Remove("$subnetType/privateEndpointNetworkPolicies")
+Assert-Guard 'SQL endpoint missing network policies' $subnet $true
+$subnet["$subnetType/privateEndpointNetworkPolicies"]='NetworkSecurityGroupEnabled'
 $subnet["$subnetType/routeTable.id"]='unexpected'
 Assert-Guard 'external route table' $subnet $true
-Assert-Guard 'extra subnet' @{type=$subnetType;name='other'} $true
+Assert-Guard 'extra subnet' @{type=$subnetType;name='other';"$subnetType/defaultOutboundAccess"=$false} $true
 Assert-Guard 'reserved NSG probe' @{type='Microsoft.Network/networkSecurityGroups';location=$region;name="deny-probe-$lab"} $true
 $pip.name="pip-$lab-egress"
 Assert-Guard 'standard public IP' $pip $false

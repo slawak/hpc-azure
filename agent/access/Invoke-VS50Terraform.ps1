@@ -100,6 +100,35 @@ function Get-InitialInventory {
 }
 
 # https://developer.hashicorp.com/terraform/internals/json-format
+# AzureRM 5 uses full IDs for both sides of the link. At first creation these
+# are normally unknown. Validate their expressions too, not just the names.
+# https://developer.hashicorp.com/terraform/internals/json-format#configuration-representation
+function Assert-VS50DnsLink($Plan,$Entry,$Lab) {
+    $change = $Entry.change
+    $expr = @($Plan.configuration.root_module.resources | Where-Object address -CEQ $Entry.address)
+    if ($expr.Count -ne 1 -or $change.after.registration_enabled -ne $false -or
+        $change.after.Contains('resource_group_name') -or $change.after.Contains('private_dns_zone_name')) {
+        throw 'Unexpected private DNS link.'
+    }
+    $base = "/subscriptions/$($Lab.subscriptionId)/resourceGroups/$($Lab.resourceGroup)/providers/Microsoft.Network"
+    $targets = @{
+        private_dns_zone_id = @('azurerm_private_dns_zone.sql',"$base/privateDnsZones/privatelink.database.windows.net")
+        virtual_network_id = @('azurerm_virtual_network.lab',"$base/virtualNetworks/vnet-$($Lab.labId)")
+    }
+    foreach ($key in $targets.Keys) {
+        $resource, $id = $targets[$key]
+        $refs = @($expr[0].expressions[$key].references)
+        if ("$resource.id" -cnotin $refs -or @($refs | Where-Object { $_ -cnotin $resource,"$resource.id" }).Count) {
+            throw 'Unexpected private DNS link expression.'
+        }
+        if ($change.after[$key]) {
+            if ($change.after[$key] -ne $id) { throw 'Private DNS link points outside this lab.' }
+        } elseif ($change.after_unknown[$key] -ne $true) {
+            throw 'Missing private DNS link target.'
+        }
+    }
+}
+
 function Assert-InitialPlan {
     param($Plan,$Lab)
     $expected = Get-InitialInventory $Lab
@@ -146,7 +175,7 @@ function Assert-InitialPlan {
             continue
         }
         if ($entry.provider_name -cne 'registry.terraform.io/hashicorp/azurerm' -or ($name -and $a.name -cne $name) -or
-            ($name -and $entry.type -ne 'azurerm_mssql_database' -and $a.resource_group_name -ne $Lab.resourceGroup) -or
+            ($name -and $entry.type -notin 'azurerm_mssql_database','azurerm_private_dns_zone_virtual_network_link' -and $a.resource_group_name -ne $Lab.resourceGroup) -or
             ($a['location'] -and $a.location -ne $Lab.location)) { throw 'Unexpected Azure resource or location.' }
         switch ($entry.type) {
             'azurerm_windows_virtual_machine' {
@@ -180,6 +209,7 @@ function Assert-InitialPlan {
                 if ($a.sku_name -cne $dbSkus[$name] -or !$a.transparent_data_encryption_enabled -or
                     $a.storage_account_type -cne 'Local') { throw 'Unexpected database profile.' }
             }
+            'azurerm_private_dns_zone_virtual_network_link' { Assert-VS50DnsLink $Plan $entry $Lab }
             'azurerm_private_endpoint' {
                 if ($a.custom_network_interface_name -cne "nic-$($Lab.labId)-sql" -or
                     $a.ip_configuration[0].private_ip_address -cne '10.77.1.10') { throw 'Unexpected SQL endpoint.' }

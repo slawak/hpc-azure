@@ -12,12 +12,18 @@ foreach ($path in '.gitignore','Invoke-Lab.ps1','src/Workflow.ps1','src/Azure.ps
     'infra/main.tf','infra/versions.tf','infra/outputs.tf','infra/.terraform.lock.hcl') {
     if (!$files[$path]) { throw "Missing $path" }
 }
+# A fresh deployment must stay bound to the reviewed provider, and its v5 DNS link.
+if ($files['infra/versions.tf'] -notmatch 'version\s*=\s*"5\.16\.0"' -or
+    $files['infra/.terraform.lock.hcl'] -notmatch 'azurerm"\s*\{\s*version\s*=\s*"5\.16\.0"' -or
+    $files['infra/sql.tf'] -notmatch 'private_dns_zone_id\s*=\s*azurerm_private_dns_zone\.sql\.id') {
+    throw 'AzureRM and the approved DNS link schema must be reviewed together.'
+}
 if ($LabZip) {
     $fromArchive = Read-LabSource $LabZip
     foreach ($path in $files.Keys) {
         if ($files[$path] -cne $fromArchive[$path]) { throw "Original source mismatch at $path" }
     }
-    Write-Host 'PASS verified original ZIP plus pinned Windows import patch match all 26 runtime files.'
+    Write-Host 'PASS verified original ZIP plus pinned Windows and AzureRM updates match all 26 runtime files.'
 }
 
 # Match the VM operations used by src/Azure.ps1. The instanceView endpoint

@@ -2,6 +2,7 @@ name: Validate HPC lab
 
 "on":
   pull_request:
+  merge_group:
   push:
   workflow_dispatch:
 
@@ -25,6 +26,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check provider and action pins before installing dependencies
+        shell: pwsh
+        run: ./tests/DependencyPins.Tests.ps1
       - name: Install Terraform 1.11.4 from the verified Linux release
         shell: bash
         # https://releases.hashicorp.com/terraform/1.11.4/terraform_1.11.4_SHA256SUMS
@@ -56,7 +60,9 @@ jobs:
           grep -Eq '^mock_provider "azurerm" *\{' "infra/$suite"
           grep -Eq '^mock_provider "random" *\{' "infra/$suite"
           grep -Eq '^run "lab_contract" *\{' "infra/$suite"
-          terraform -chdir=infra test -filter="$suite" -no-color
+          log="$RUNNER_TEMP/terraform-mocks.log"
+          terraform -chdir=infra test -filter="$suite" -no-color | tee "$log"
+          grep -Fxq 'Success! 4 passed, 0 failed.' "$log"
 
   powershell:
     strategy:
@@ -91,3 +97,22 @@ jobs:
         run: |
           if ($PSVersionTable.PSVersion.Major -ne 7) { throw 'Expected PowerShell 7' }
           ./tests/Run.ps1
+
+  # A single stable required check, including both OSes and Dependabot PRs.
+  # https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks
+  required:
+    name: HPC CI
+    needs: [terraform, powershell]
+    if: always()
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require all test jobs to succeed
+        env:
+          TERRAFORM_RESULT: ${{ needs.terraform.result }}
+          POWERSHELL_RESULT: ${{ needs.powershell.result }}
+        shell: bash
+        run: |
+          echo "Terraform=$TERRAFORM_RESULT PowerShell=$POWERSHELL_RESULT"
+          [[ "$TERRAFORM_RESULT" == success && "$POWERSHELL_RESULT" == success ]]

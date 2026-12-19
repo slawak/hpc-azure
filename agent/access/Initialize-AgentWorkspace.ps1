@@ -159,7 +159,7 @@ foreach ($name in $variables.Keys) {
     if ($hcl -notmatch ('variable\s+"' + $name + '"')) { throw "Missing lab variable $name." }
 }
 
-# https://registry.terraform.io/providers/hashicorp/azurerm/4.50.0/docs/data-sources/resource_group
+# https://registry.terraform.io/providers/hashicorp/azurerm/5.16.0/docs/data-sources/resource_group
 # https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#precondition
 Set-AgentBlock '(?ms)^resource\s+"azurerm_resource_group"\s+"lab"\s*\{.*?^\}' {
     @"
@@ -202,6 +202,13 @@ Set-AgentBlock '(?m)^[ \t]*lab_id[ \t]*=[ \t]*"\$\{var\.prefix\}-\$\{random_id\.
 # No unused random suffix, no automatic ARM provider registration. SQL administration
 # already uses the identity from data.azurerm_client_config.current in the original HCL.
 Set-AgentBlock '(?ms)^resource\s+"random_id"\s+"lab"\s*\{.*?^\}' { '' }
+# The controller handles provider registration and regional checks separately.
+# Provider preflight would issue additional API requests under the agent identity.
+foreach ($flag in 'locations','resource_providers','preflight_enabled') {
+    if ($runtime['infra/versions.tf'] -notmatch "(?m)^\s*$flag\s*=\s*false\s*$") {
+        throw 'Unexpected provider validation scope.'
+    }
+}
 if ($hcl -notmatch 'resource_provider_registrations\s*=\s*"none"' -or
     $hcl -notmatch 'login_username\s*=\s*var\.sql_admin_name\b' -or
     $hcl -notmatch 'name\s*=\s*"sql-\$\{local\.lab_id\}"') { throw 'Unexpected provider or SQL name binding.' }

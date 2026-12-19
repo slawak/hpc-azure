@@ -58,6 +58,9 @@ function Test-GuardCondition($Node, $Record) {
     $ops = @($Node.Keys | Where-Object { $_ -notin 'count','field' })
     if ($ops.Count -ne 1) { throw 'Invalid policy operator count' }
     $expected = Resolve-GuardOperand $Node[$ops[0]]
+    # Keep both JSON true and JSON false usable with the policy's text literals.
+    # PowerShell would otherwise coerce the nonempty string 'false' to true.
+    if ($actual -is [bool] -and $expected -is [string]) { $actual = $actual.ToString().ToLowerInvariant() }
     switch ($ops[0]) {
         'equals'    { return $actual -eq $expected }
         'notEquals' { return $actual -ne $expected }
@@ -86,7 +89,7 @@ function Get-FixtureLiteral($File,$Type,$Label,$Field='name') {
     $pattern = '(?ms)^resource "' + $Type + '" "' + $Label + '"\s*\{(.*?)^\}'
     $block = [regex]::Matches($hcl,$pattern)
     if ($block.Count -ne 1) { throw "Missing or ambiguous fixture for $Type.$Label" }
-    $indent = if ($Field -eq 'name') { '  ' } else { '    ' }
+    $indent = if ($Field -in 'name','minimum_tls_version','sku_name') { '  ' } else { '    ' }
     $property = '(?m)^' + $indent + $Field + '[ \t]*=[ \t]*"([^"]+)"'
     $values = [regex]::Matches($block[0].Groups[1].Value,$property)
     if ($values.Count -ne 1) { throw "Expected a unique $Type.$Label.$Field declaration" }
@@ -107,16 +110,28 @@ $vm = @{
 }
 foreach ($hostName in 'dc01','cn01','cn02','hn01') {
     $vm.name = $vmName.Replace('${lower(each.key)}',$hostName)
+    if ($hostName -eq 'hn01') { $vm['identity.type']='SystemAssigned' }
     Assert-Guard $hostName $vm $false
 }
+$vm.Remove('identity.type')
+Assert-Guard 'head without identity' $vm $true
+$vm['identity.type']='SystemAssigned'
 $diskAlias = "$vmType/storageProfile.dataDisks[*]"
 $vm[$diskAlias] = @(@{
     "$diskAlias.createOption"='Attach'
+    "$diskAlias.lun"=0; "$diskAlias.caching"='None'
     "$diskAlias.managedDisk.id"="$scope/providers/Microsoft.Compute/disks/$diskName"
 })
 Assert-Guard 'head must not attach AD disk' $vm $true
 $vm.name = "$lab-dc01"
+$vm.Remove('identity.type')
 Assert-Guard 'DC may attach domain disk' $vm $false
+$vm[$diskAlias][0]["$diskAlias.lun"] = 1
+Assert-Guard 'unexpected AD disk LUN' $vm $true
+$vm[$diskAlias][0]["$diskAlias.lun"] = 0
+$vm[$diskAlias][0]["$diskAlias.caching"] = 'ReadWrite'
+Assert-Guard 'unsafe AD disk caching' $vm $true
+$vm[$diskAlias][0]["$diskAlias.caching"] = 'None'
 $vm[$diskAlias][0]["$diskAlias.createOption"] = 'Empty'
 Assert-Guard 'DC inline disk' $vm $true
 $vm[$diskAlias][0]["$diskAlias.createOption"] = 'Attach'
@@ -137,6 +152,7 @@ Assert-Guard 'extra VM' $vm $true
 $vm.name = 'hpc-12345678-cn01'
 Assert-Guard 'foreign VM' $vm $true
 $vm.name = "$lab-hn01"
+$vm['identity.type'] = 'SystemAssigned'
 $vm.location = 'northeurope'
 Assert-Guard 'another region' $vm $true
 $vm.location = $region
@@ -168,6 +184,14 @@ $nic[$ipAlias][1]["$ipAlias.publicIPAddress"] = @{id='pip'}
 Assert-Guard 'second NIC config with PIP' $nic $true
 $network = @{type='Microsoft.Network/virtualNetworks';location=$region;name=$vnetName}
 Assert-Guard 'vnet' $network $false
+# https://learn.microsoft.com/rest/api/virtualnetwork/subnets/get
+$network["$($network.type)/subnets[*]"] = @(@{'Microsoft.Network/virtualnetworks/subnets[*].sharingScope'='Tenant'})
+Assert-Guard 'tenant-wide inline subnet sharing' $network $true
+$network.Remove("$($network.type)/subnets[*]")
+$childSubnet = @{type='Microsoft.Network/virtualNetworks/subnets'; name='hpc'}
+Assert-Guard 'unshared subnet' $childSubnet $false
+$childSubnet['Microsoft.Network/virtualnetworks/subnets/sharingScope'] = 'Tenant'
+Assert-Guard 'tenant-wide child subnet sharing' $childSubnet $true
 $network["$($network.type)/virtualNetworkPeerings[*]"] = @(@{})
 Assert-Guard 'inline peering' $network $true
 Assert-Guard 'child peering' @{type='Microsoft.Network/virtualNetworks/virtualNetworkPeerings'} $true
@@ -180,7 +204,11 @@ Assert-Guard 'outbound IP' $pip $false
 $pip.name = "pip-$lab-extra"
 Assert-Guard 'extra public IP' $pip $true
 $nat = @{type='Microsoft.Network/natGateways';location=$region;name=Get-FixtureLiteral network azurerm_nat_gateway egress}
+$nat["$($nat.type)/sku.name"]=Get-FixtureLiteral network azurerm_nat_gateway egress sku_name
 Assert-Guard 'NAT before binding' $nat $false
+$otherSku = $nat.Clone()
+$otherSku["$($nat.type)/sku.name"]='StandardV2'
+Assert-Guard 'unapproved NAT SKU' $otherSku $true
 $otherNat=$nat.Clone()
 $otherNat.name="nat-$lab-egress"
 Assert-Guard 'incorrect NAT suffix' $otherNat $true
@@ -211,17 +239,40 @@ $dns.name = 'external.example'
 Assert-Guard 'unrelated private DNS' $dns $true
 $link = @{type='Microsoft.Network/privateDnsZones/virtualNetworkLinks';location='global';name=Get-FixtureLiteral sql azurerm_private_dns_zone_virtual_network_link sql}
 $link["$($link.type)/virtualNetwork.id"] = "$scope/providers/Microsoft.Network/virtualNetworks/$vnetName"
+$link["$($link.type)/registrationEnabled"] = $false
 Assert-Guard 'lab VNet link' $link $false
+$link["$($link.type)/registrationEnabled"] = $true
+Assert-Guard 'private DNS auto registration' $link $true
+$link["$($link.type)/registrationEnabled"] = $false
 $link["$($link.type)/virtualNetwork.id"] = 'external'
 Assert-Guard 'external VNet link' $link $true
+$zoneType='Microsoft.Network/privateEndpoints/privateDnsZoneGroups'
+$zoneAlias="$zoneType/privateDnsZoneConfigs[*]"
+$group=@{type=$zoneType;name='sql';$zoneAlias=@()}
+Assert-Guard 'empty private DNS binding' $group $true
+$group[$zoneAlias]=@(@{"$zoneAlias.privateDnsZoneId"="$scope/providers/Microsoft.Network/privateDnsZones/privatelink.database.windows.net"})
+Assert-Guard 'SQL zone binding' $group $false
+$group.name='other'
+Assert-Guard 'unapproved private DNS group name' $group $true
+$group.name='sql'
+$group[$zoneAlias]+=@(@{"$zoneAlias.privateDnsZoneId"='foreign'})
+Assert-Guard 'extra private DNS binding' $group $true
+$group[$zoneAlias]=@($group[$zoneAlias][1])
+Assert-Guard 'foreign private DNS binding' $group $true
 
 $server = @{
     type='Microsoft.Sql/servers';name=$serverName;location=$region
     'Microsoft.Sql/servers/publicNetworkAccess'='Disabled'
+    'Microsoft.Sql/servers/minimalTlsVersion'=Get-FixtureLiteral sql azurerm_mssql_server lab minimum_tls_version
     'Microsoft.Sql/servers/administrators.azureADOnlyAuthentication'='true'
     'Microsoft.Sql/servers/administrators.sid'=$parameters.sqlAdminObjectId
 }
 Assert-Guard 'SQL as planned' $server $false
+$oldServer=$server.Clone()
+$oldServer['Microsoft.Sql/servers/minimalTlsVersion']='1.1'
+Assert-Guard 'older client requesting weaker SQL TLS' $oldServer $true
+$oldServer.Remove('Microsoft.Sql/servers/minimalTlsVersion')
+Assert-Guard 'missing SQL TLS minimum' $oldServer $true
 $server['Microsoft.Sql/servers/administrators.azureADOnlyAuthentication']='false'
 Assert-Guard 'SQL mixed authentication' $server $true
 $server['Microsoft.Sql/servers/administrators.azureADOnlyAuthentication']='true'

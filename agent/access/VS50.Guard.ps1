@@ -18,7 +18,14 @@ function Get-VS50SubnetViolation($Prefix, $NameField, $NetworkRoot, $LabId) {
     @{field=$NameField; notIn=@('hpc','sql-endpoint')}
     @{field="$($Prefix)routeTable.id"; exists='true'}
     $outbound = $Prefix.Replace('virtualNetworks','virtualnetworks') + 'defaultOutboundAccess'
-    @{field=$outbound; equals='true'}
+    # AzureRM 5.16 sends an explicit value, with true as the provider default.
+    # https://github.com/hashicorp/terraform-provider-azurerm/blob/v5.16.0/internal/services/network/resources/subnet/r_create.go#L79-L98
+    @{field=$outbound; notEquals='false'}
+    # https://learn.microsoft.com/azure/private-link/disable-private-endpoint-network-policy
+    @{allOf=@(
+        @{field=$NameField; equals='sql-endpoint'}
+        @{field="$($Prefix)privateEndpointNetworkPolicies"; notEquals='NetworkSecurityGroupEnabled'}
+    )}
     @{ allOf = @(
         @{field="$($Prefix)natGateway.id"; exists='true'}
         @{ anyOf = @(
@@ -93,6 +100,7 @@ function Get-VS50Guard($Plan, $Paths, $Rules) {
             @{field='name'; equals=$vmName}
             @{anyOf=@(
                 @{field="$vm/hardwareProfile.vmSize"; notEquals=$size}
+                @{field="$vm/osProfile.computerName"; notEquals=$node}
                 @{field="$os.name"; notEquals="os-$vmName"}
                 @{count=@{
                     field=$nicList
@@ -188,8 +196,8 @@ function Get-VS50Guard($Plan, $Paths, $Rules) {
         'Microsoft.Network/natGateways' = @(
             @{count=@{field='Microsoft.Network/natGateways/publicIpPrefixes[*]'}; greater=0}
         )
-        # Match the SQL database CREATE payload from AzureRM 4.50.0.
-        # https://github.com/hashicorp/terraform-provider-azurerm/blob/v4.50.0/internal/services/mssql/mssql_database_resource.go#L334
+        # Match the SQL 2025-01-01 CREATE payload from AzureRM 5.16.0.
+        # https://github.com/hashicorp/terraform-provider-azurerm/blob/v5.16.0/internal/services/mssql/resources/mssql_database/r_create.go#L190-L205
         $database = @(
             @{allOf=@(
                 @{field='name'; notEquals='master'}

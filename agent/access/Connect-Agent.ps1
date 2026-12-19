@@ -145,7 +145,7 @@ function Invoke-AgentAz {
 
 # Use a private, new directory even if ~/.azure already exists. The provider
 # gets its own fresh assertions directly from the GitHub request endpoint.
-# https://registry.terraform.io/providers/hashicorp/azurerm/4.50.0/docs/guides/service_principal_oidc
+# https://registry.terraform.io/providers/hashicorp/azurerm/5.16.0/docs/guides/service_principal_oidc
 $hpcAgentLogin = @{
     cli=(Get-Command az -CommandType Application -ErrorAction Stop)[0].Source
     refreshed=$null; target=$spec; endpoint=$oidcUri; claims=$expected
@@ -154,8 +154,18 @@ $settings = @{
     AZURE_CORE_COLLECT_TELEMETRY='no'; AZURE_EXTENSION_USE_DYNAMIC_INSTALL='no'
     ARM_CLIENT_ID=$spec.clientId; ARM_TENANT_ID=$spec.tenantId; ARM_SUBSCRIPTION_ID=$spec.subscriptionId
     ARM_USE_OIDC='true'; ARM_USE_CLI='false'; ARM_USE_MSI='false'; ARM_USE_AKS_WORKLOAD_IDENTITY='false'
-    ARM_ENVIRONMENT='public'; ARM_RESOURCE_PROVIDER_REGISTRATIONS='none'; ARM_PROVIDER_ENHANCED_VALIDATION='false'
-    ARM_SKIP_PROVIDER_REGISTRATION=$null
+    ARM_ENVIRONMENT='public'; ARM_RESOURCE_PROVIDER_REGISTRATIONS='none'
+    # AzureRM v5 rejects the old switch even when its value is "false".
+    # The administrator handles provider registration, region checks and VS50 preflight.
+    # https://github.com/hashicorp/terraform-provider-azurerm/blob/v5.16.0/website/docs/guides/5.0-upgrade-guide.html.markdown#enhanced-validation
+    ARM_SKIP_PROVIDER_REGISTRATION=$null; ARM_PROVIDER_ENHANCED_VALIDATION=$null
+    ARM_PROVIDER_ENHANCED_VALIDATION_LOCATIONS='false'
+    ARM_PROVIDER_ENHANCED_VALIDATION_RESOURCE_PROVIDERS='false'
+    ARM_PROVIDER_ENHANCED_VALIDATION_PREFLIGHT_ENABLED='false'
+    # Restrict the provider to the GitHub OIDC request pair validated above.
+    ARM_CLIENT_ID_FILE_PATH=$null; ARM_ADO_PIPELINE_SERVICE_CONNECTION_ID=$null
+    ARM_MSI_ENDPOINT=$null; ARM_MSI_API_VERSION=$null
+    ARM_OIDC_AZURE_SERVICE_CONNECTION_ID=$null; SYSTEM_ACCESSTOKEN=$null; SYSTEM_OIDCREQUESTURI=$null
     ARM_CLIENT_SECRET=$null; ARM_CLIENT_SECRET_FILE_PATH=$null; ARM_CLIENT_CERTIFICATE=$null
     ARM_CLIENT_CERTIFICATE_PATH=$null; ARM_CLIENT_CERTIFICATE_PASSWORD=$null; ARM_OIDC_TOKEN=$null
     ARM_OIDC_TOKEN_FILE_PATH=$null; ARM_OIDC_REQUEST_URL=$null; ARM_OIDC_REQUEST_TOKEN=$null
@@ -167,7 +177,8 @@ try {
     [IO.File]::SetUnixFileMode($settings.AZURE_CONFIG_DIR,[IO.UnixFileMode]'UserRead,UserWrite,UserExecute')
     foreach ($k in $settings.Keys) {
         $saved[$k] = [Environment]::GetEnvironmentVariable($k)
-        [Environment]::SetEnvironmentVariable($k,$settings[$k])
+        if ($null -ne $settings[$k]) { [Environment]::SetEnvironmentVariable($k,$settings[$k]) }
+        elseif ($null -ne $saved[$k]) { Remove-Item -LiteralPath "Env:$k" }
     }
     Update-AgentLogin
     Set-Alias -Name az -Value Invoke-AgentAz -Scope Local
@@ -178,6 +189,9 @@ try {
     }
     else { Write-Host "Verified GitHub federation for $($spec.labId) in $($spec.subscriptionId)." }
 } finally {
-    foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k,$saved[$k]) }
+    foreach ($k in $saved.Keys) {
+        if ($null -eq $saved[$k]) { Remove-Item -LiteralPath "Env:$k" -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($k,$saved[$k]) }
+    }
     [IO.Directory]::Delete($settings.AZURE_CONFIG_DIR,$true)
 }

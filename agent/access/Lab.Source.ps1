@@ -1,10 +1,18 @@
 # Load only reviewed deployment files. Never import a Git config, CLI config,
 # terraform state, backend, signed key, runner output or a plugin directory.
-# Original release 6e97e41 plus the pinned Windows PowerShell PFX interoperability fix.
+# Original ZIP 6e97e41. Substitute ONLY explicitly reviewed updates from this checkout.
+# Both input modes must pass the same per-file SHA-256 checks below.
 function Read-LabSource {
     param([Parameter(Mandatory)][string]$Source)
     $sourceItem = Get-Item -LiteralPath $Source -Force
     $pins = Get-Content -Raw -LiteralPath "$PSScriptRoot/Lab.files.json" | ConvertFrom-Json -AsHashtable
+    $reviewedUpdates = @(
+        'src/guest/Certificates.ps1'
+        'infra/.terraform.lock.hcl'
+        'infra/versions.tf'
+        'infra/compute.tf'
+        'infra/sql.tf'
+    )
     $result = @{}
     $zip = $null
     $stream = $null
@@ -32,10 +40,8 @@ function Read-LabSource {
                 $buffer = [IO.MemoryStream]::new()
                 try { $inputFile.CopyTo($buffer); $data = $buffer.ToArray() }
                 finally { $inputFile.Dispose(); $buffer.Dispose() }
-                if ($name -ceq 'src/guest/Certificates.ps1') {
-                    # The verified original ZIP predates the Windows runner fix.
-                    # Never deploy its old guest import path. The current patch
-                    # must pass the same pin check as an ordinary checkout.
+                if ($name -cin $reviewedUpdates) {
+                    # Never reintroduce the old guest import or 4.x provider from an archive.
                     $patched = Get-OperatorPath (Join-Path $PSScriptRoot "../../$name")
                     $data = [IO.File]::ReadAllBytes($patched)
                 }

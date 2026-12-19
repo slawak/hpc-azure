@@ -21,7 +21,7 @@ resource "azurerm_network_interface" "node" {
 }
 
 # https://learn.microsoft.com/azure/virtual-machines/trusted-launch
-# https://registry.terraform.io/providers/hashicorp/azurerm/4.50.0/docs/resources/windows_virtual_machine
+# https://registry.terraform.io/providers/hashicorp/azurerm/5.16.0/docs/resources/windows_virtual_machine
 resource "azurerm_windows_virtual_machine" "node" {
   for_each = local.nodes
 

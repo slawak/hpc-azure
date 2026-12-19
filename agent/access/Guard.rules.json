@@ -84,6 +84,8 @@
                   "where": {
                     "anyOf": [
                       { "field": "Microsoft.Compute/virtualMachines/storageProfile.dataDisks[*].createOption", "notEquals": "Attach" },
+                      { "field": "Microsoft.Compute/virtualMachines/storageProfile.dataDisks[*].lun", "notEquals": 0 },
+                      { "field": "Microsoft.Compute/virtualMachines/storageProfile.dataDisks[*].caching", "notEquals": "None" },
                       {
                         "field": "Microsoft.Compute/virtualMachines/storageProfile.dataDisks[*].managedDisk.id",
                         "notEquals": "[concat(parameters('labScope'), '/providers/Microsoft.Compute/disks/disk-', parameters('labId'), '-adds')]"
@@ -94,6 +96,12 @@
                 "greater": 0
               },
               { "field": "identity.type", "contains": "UserAssigned" },
+              {
+                "allOf": [
+                  { "field": "name", "equals": "[concat(parameters('labId'), '-hn01')]" },
+                  { "field": "identity.type", "notEquals": "SystemAssigned" }
+                ]
+              },
               {
                 "allOf": [
                   { "field": "name", "notEquals": "[concat(parameters('labId'), '-hn01')]" },
@@ -137,9 +145,22 @@
           {
             "anyOf": [
               { "field": "name", "notEquals": "[concat('vnet-', parameters('labId'))]" },
+              {
+                "count": {
+                  "field": "Microsoft.Network/virtualNetworks/subnets[*]",
+                  "where": { "field": "Microsoft.Network/virtualnetworks/subnets[*].sharingScope", "equals": "Tenant" }
+                },
+                "greater": 0
+              },
               { "count": { "field": "Microsoft.Network/virtualNetworks/virtualNetworkPeerings[*]" }, "greater": 0 }
             ]
           }
+        ]
+      },
+      {
+        "allOf": [
+          { "field": "type", "equals": "Microsoft.Network/virtualNetworks/subnets" },
+          { "field": "Microsoft.Network/virtualnetworks/subnets/sharingScope", "equals": "Tenant" }
         ]
       },
       {
@@ -160,6 +181,7 @@
           {
             "anyOf": [
               { "field": "name", "notEquals": "[concat('nat-', parameters('labId'))]" },
+              { "field": "Microsoft.Network/natGateways/sku.name", "notEquals": "Standard" },
               {
                 "count": {
                   "field": "Microsoft.Network/natGateways/publicIpAddresses[*]",
@@ -208,6 +230,7 @@
           {
             "anyOf": [
               { "field": "name", "notEquals": "[concat('link-', parameters('labId'))]" },
+              { "field": "Microsoft.Network/privateDnsZones/virtualNetworkLinks/registrationEnabled", "notEquals": "false" },
               {
                 "field": "Microsoft.Network/privateDnsZones/virtualNetworkLinks/virtualNetwork.id",
                 "notEquals": "[concat(parameters('labScope'), '/providers/Microsoft.Network/virtualNetworks/vnet-', parameters('labId'))]"
@@ -220,14 +243,20 @@
         "allOf": [
           { "field": "type", "equals": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups" },
           {
-            "count": {
-              "field": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups/privateDnsZoneConfigs[*]",
-              "where": {
-                "field": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups/privateDnsZoneConfigs[*].privateDnsZoneId",
-                "notEquals": "[concat(parameters('labScope'), '/providers/Microsoft.Network/privateDnsZones/privatelink.database.windows.net')]"
+            "anyOf": [
+              { "field": "name", "notEquals": "sql" },
+              { "count": { "field": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups/privateDnsZoneConfigs[*]" }, "notEquals": 1 },
+              {
+                "count": {
+                  "field": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups/privateDnsZoneConfigs[*]",
+                  "where": {
+                    "field": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups/privateDnsZoneConfigs[*].privateDnsZoneId",
+                    "equals": "[concat(parameters('labScope'), '/providers/Microsoft.Network/privateDnsZones/privatelink.database.windows.net')]"
+                  }
+                },
+                "notEquals": 1
               }
-            },
-            "greater": 0
+            ]
           }
         ]
       },
@@ -238,6 +267,7 @@
             "anyOf": [
               { "field": "name", "notEquals": "[concat('sql-', parameters('labId'))]" },
               { "field": "Microsoft.Sql/servers/publicNetworkAccess", "notEquals": "Disabled" },
+              { "field": "Microsoft.Sql/servers/minimalTlsVersion", "notIn": ["1.2", "1.3"] },
               { "field": "Microsoft.Sql/servers/administrators.azureADOnlyAuthentication", "notEquals": "true" },
               { "field": "Microsoft.Sql/servers/administrators.sid", "notEquals": "[parameters('sqlAdminObjectId')]" },
               { "field": "identity.type", "contains": "UserAssigned" }

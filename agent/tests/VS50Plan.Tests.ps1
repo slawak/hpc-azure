@@ -62,7 +62,7 @@ function Add-Creation($Address,$Name,$Values=@{},$Index='') {
     $provider = if ($type -eq 'random_password') { 'random' } else { 'azurerm' }
     if ($Name) {
         $Values.name=$Name
-        if ($type -ne 'azurerm_mssql_database') { $Values.resource_group_name=$lab.resourceGroup }
+        if ($type -notin 'azurerm_mssql_database','azurerm_private_dns_zone_virtual_network_link') { $Values.resource_group_name=$lab.resourceGroup }
     }
     $fixture.resource_changes += @{
         address=$Address;index=$Index;mode='managed';type=$type;provider_name="registry.terraform.io/hashicorp/$provider"
@@ -95,7 +95,14 @@ Add-Creation azurerm_mssql_server.lab "sql-$id" @{
     public_network_access_enabled=$false;minimum_tls_version='1.2'
     azuread_administrator=@(@{object_id=$lab.principalId;tenant_id=$lab.tenantId;azuread_authentication_only=$true})}
 Add-Creation azurerm_private_dns_zone.sql privatelink.database.windows.net
-Add-Creation azurerm_private_dns_zone_virtual_network_link.sql "link-$id"
+Add-Creation azurerm_private_dns_zone_virtual_network_link.sql "link-$id" @{registration_enabled=$false}
+$dns = $fixture.resource_changes[-1].change
+$dns.after_unknown = @{private_dns_zone_id=$true;virtual_network_id=$true}
+$links = @{
+    private_dns_zone_id=@{references=@('azurerm_private_dns_zone.sql.id','azurerm_private_dns_zone.sql')}
+    virtual_network_id=@{references=@('azurerm_virtual_network.lab.id','azurerm_virtual_network.lab')}
+}
+$fixture.configuration = @{root_module=@{resources=@(@{address='azurerm_private_dns_zone_virtual_network_link.sql';expressions=$links})}}
 Add-Creation azurerm_private_endpoint.sql "pe-$id-sql" @{
     custom_network_interface_name="nic-$id-sql";ip_configuration=@(@{private_ip_address='10.77.1.10'})}
 foreach ($one in 'virtual_machine_data_disk_attachment.directory','nat_gateway_public_ip_association.egress',
@@ -189,6 +196,18 @@ printf '%s' "$VS50_SENTINEL"
     $fixture | ConvertTo-Json -Depth 14 | Set-Content $env:VS50_FIXTURE
     Require-Rejection { & $runner @a -Action Apply } '*plan rejected*'
     $tags.hpcExpiry=$oldExpiry
+    $dns.after.private_dns_zone_id = "/subscriptions/$($lab.subscriptionId)/resourceGroups/rg-foreign/providers/Microsoft.Network/privateDnsZones/privatelink.database.windows.net"
+    $fixture | ConvertTo-Json -Depth 14 | Set-Content $env:VS50_FIXTURE
+    Require-Rejection { & $runner @a -Action Apply } '*plan rejected*'
+    $dns.after.Remove('private_dns_zone_id')
+    $links.virtual_network_id.references += 'azurerm_virtual_network.foreign.id'
+    $fixture | ConvertTo-Json -Depth 14 | Set-Content $env:VS50_FIXTURE
+    Require-Rejection { & $runner @a -Action Apply } '*plan rejected*'
+    $links.virtual_network_id.references = @('azurerm_virtual_network.lab.id')
+    $dns.after.registration_enabled = $true
+    $fixture | ConvertTo-Json -Depth 14 | Set-Content $env:VS50_FIXTURE
+    Require-Rejection { & $runner @a -Action Apply } '*plan rejected*'
+    $dns.after.registration_enabled = $false
     $sql = ($fixture.resource_changes | Where-Object address -eq 'azurerm_mssql_server.lab').change.after
     $sql.public_network_access_enabled = $true
     $fixture | ConvertTo-Json -Depth 14 | Set-Content $env:VS50_FIXTURE

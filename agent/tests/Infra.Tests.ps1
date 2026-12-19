@@ -24,11 +24,12 @@ function Get-ExpectedInfraAction {
         "Microsoft.Network/$type/join/action"
     }
     'Microsoft.Resources/subscriptions/resourceGroups/read'
-    'Microsoft.Resources/subscriptions/resourceGroups/resources/read'
     'Microsoft.Compute/virtualMachines/instanceView/read'
     'Microsoft.Network/privateDnsZones/SOA/read'
     'Microsoft.Sql/servers/privateEndpointConnectionsApproval/action'
-    foreach ($path in 'restorableDroppedDatabases', 'databases/backupLongTermRetentionPolicies',
+    # Even a new standalone DTU database with a SKU triggers a pre-create link lookup.
+    # https://github.com/hashicorp/terraform-provider-azurerm/blob/v5.16.0/internal/services/mssql/resources/mssql_database/r_create.go#L113-L119
+    foreach ($path in 'databases/replicationLinks', 'restorableDroppedDatabases', 'databases/backupLongTermRetentionPolicies',
             'databases/backupShortTermRetentionPolicies', 'databases/transparentDataEncryption',
             'operationResults','databases/azureAsyncOperation','databases/operationResults') {
         "Microsoft.Sql/servers/$path/read"
@@ -53,16 +54,34 @@ function Assert-InfraAction {
 $expected = @(Get-ExpectedInfraAction)
 $actions = Get-Content -LiteralPath "$PSScriptRoot/../access/Infra.actions.json" -Raw | ConvertFrom-Json -NoEnumerate
 Assert-InfraAction -Actual $actions -Expected $expected
+$operate = Get-Content -Raw -LiteralPath "$PSScriptRoot/../access/Operate.actions.json" | ConvertFrom-Json -NoEnumerate
+$wanted = @(($actions + $operate) | Sort-Object -Unique)
+$overlap = @($operate | Where-Object { $_ -cin $actions } | Sort-Object)
+if ($actions.Count -ne 67 -or $operate.Count -ne 6 -or $wanted.Count -ne 71 -or
+    ($overlap -join ',') -cne 'Microsoft.Compute/virtualMachines/instanceView/read,Microsoft.Compute/virtualMachines/read') {
+    throw 'Recheck the Infra and Operate role boundary.'
+}
+$link = 'Microsoft.Sql/servers/databases/replicationLinks/read'
+$inventory = 'Microsoft.Resources/subscriptions/resourceGroups/resources/read'
+if ($link -cnotin $actions -or $link -in $operate -or $inventory -in $wanted) {
+    throw 'Only Infra reads SQL replication metadata. Inventory enumeration belongs to the administrator.'
+}
+$linkIndex = [array]::IndexOf($actions,$link)
 foreach ($forbidden in @(
     '*', 'Microsoft.Compute/*/read', 'Microsoft.Authorization/roleAssignments/write'
     'Microsoft.Authorization/policyAssignments/delete', 'Microsoft.ManagedIdentity/userAssignedIdentities/assign/action'
     'Microsoft.Resources/subscriptions/resourceGroups/delete', 'Microsoft.Resources/subscriptions/resourceGroups/write'
     'Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write', 'Microsoft.Compute/disks/beginGetAccess/action'
     'Microsoft.Compute/virtualMachines/runCommands/write', 'Microsoft.Sql/servers/administrators/write'
+    'Microsoft.Sql/servers/databases/replicationLinks/write', 'Microsoft.Sql/servers/databases/replicationLinks/delete'
+    'Microsoft.Sql/servers/replicationLinks/read', 'Microsoft.Sql/servers/databases/transparentDataEncryption/write'
+    'Microsoft.Sql/servers/azureADOnlyAuthentications/write', 'Microsoft.Sql/servers/databases/backupLongTermRetentionPolicies/write'
+    'Microsoft.Sql/servers/databases/backupShortTermRetentionPolicies/write', 'Microsoft.Resources/subscriptions/resources/read'
+    $inventory, 'Microsoft.Resources/subscriptions/providers/read', 'Microsoft.Sql/register/action'
     'Microsoft.Storage/storageAccounts/listKeys/action', $actions[1].ToLowerInvariant(), $null
 )) {
     $copy = $actions.Clone()
-    $copy[0] = $forbidden
+    $copy[$linkIndex] = $forbidden
     try { Assert-InfraAction -Actual $copy -Expected $expected }
     catch {
         if ($_.Exception.Message -eq 'Invalid, duplicate or unreviewed action.') { continue }
@@ -70,7 +89,7 @@ foreach ($forbidden in @(
     }
     throw 'Unsafe action substitution accepted.'
 }
-Write-Host "PASS Infra allowlist, $($actions.Count) literal actions and forbidden substitutions. Azure authorization untested."
+Write-Host "PASS Infra allowlist, $($actions.Count) actions, $($wanted.Count) with Operate. Azure authorization untested."
 
 # https://learn.microsoft.com/cli/azure/provider/operation#az-provider-operation-show
 # https://learn.microsoft.com/rest/api/authorization/provider-operations-metadata/get
@@ -98,8 +117,6 @@ if ($PSBoundParameters.ContainsKey('CheckOperationsInSubscription')) {
     if ($account.environmentName -cne 'AzureCloud' -or $account.id -ne $CheckOperationsInSubscription.ToString() -or
         $account.user.type -ne 'user') { throw 'Wrong administrator session or subscription.' }
 
-    $operate = Get-Content -Raw -LiteralPath "$PSScriptRoot/../access/Operate.actions.json" | ConvertFrom-Json
-    $wanted = @(($actions + $operate) | Sort-Object -Unique)
     $known = foreach ($namespace in 'Microsoft.Resources','Microsoft.Compute','Microsoft.Network','Microsoft.Sql') {
         $raw = & $cli provider operation show --namespace $namespace --subscription $account.id --only-show-errors -o json
         if ($LASTEXITCODE) { throw "Cannot read the operations for $namespace." }

@@ -1,6 +1,5 @@
 [
   "Microsoft.Resources/subscriptions/resourceGroups/read",
-  "Microsoft.Resources/subscriptions/resourceGroups/resources/read",
   "Microsoft.Compute/virtualMachines/read",
   "Microsoft.Compute/virtualMachines/write",
   "Microsoft.Compute/virtualMachines/delete",
@@ -52,6 +51,7 @@
   "Microsoft.Sql/servers/databases/read",
   "Microsoft.Sql/servers/databases/write",
   "Microsoft.Sql/servers/databases/delete",
+  "Microsoft.Sql/servers/databases/replicationLinks/read",
   "Microsoft.Sql/servers/privateEndpointConnectionsApproval/action",
   "Microsoft.Sql/servers/restorableDroppedDatabases/read",
   "Microsoft.Sql/servers/connectionPolicies/read",
