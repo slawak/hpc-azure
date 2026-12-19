@@ -1,44 +1,45 @@
-# Die Erweiterung in die Git-Historie des Labors aufnehmen
+# Integration und Herkunft der Laborquellen
 
-Der Schritt ist optional. Er kombiniert das frühere AD-CS-Labor und den freigegebenen Stand dieser Erweiterung lokal. Er erstellt weder eine Anmeldung noch Azure-Ressourcen. Für die spätere Arbeitskopie des Profils `Infra` weiterhin das **unveränderte ursprüngliche ZIP** verwenden. Der eigentliche [Terraform-Konverter](terraform.md) erwartet dessen festgelegten Hash.
+**Stand 19. Dezember 2026.** Das ausgelieferte Git-Repository enthält beide Laborzweige sowie die Historie des ehemaligen separaten Zugriffsprojekts. Auf `main` liegt die Erweiterung unter [agent/](../README.md). Eine zweite ZIP-Datei und ein manueller Zusammenbau entfallen.
 
-## Voraussetzungen
-
-- PowerShell 7.4 oder neuer und eine vertrauenswürdige lokale Git-Installation.
-- Das entpackte Erweiterungsrepository einschließlich seines eigenen `.git`-Verzeichnisses und seines geprüften Commits. Den Administratorzugriff getrennt vom Agenten verwalten. Keinen ungeprüften Code aus einem Agentenbranch mit administrativen Rechten ausführen.
-- Das ursprüngliche `HPC8364-ADCS-Labor.zip` vom 18. Dezember 2026. Ein neu gepacktes Archiv mit demselben Inhalt hat in der Regel eine andere Prüfsumme. Die Prüfungen im Skript unverändert lassen.
-- Ein neues Ziel in einem privaten lokalen Verzeichnis. Ein vorhandener Ordner wird abgelehnt. Die Integration gehört in eine gewöhnliche lokale Sitzung ohne Azure-Anmeldung, ohne produktive Zugangsdaten und ohne erhöhte Rechte.
-
-## Einmalig zusammenführen
-
-Im Stamm des entpackten Erweiterungsrepositorys ausführen. Pfade an den Speicherort des früheren Archivs anpassen.
-
-```powershell
-$zip = (Resolve-Path ../HPC8364-ADCS-Labor.zip).Path
-$dest = Join-Path (Split-Path $PWD.Path -Parent) 'hpc-azure-ad'
-$result = ./Join-LabRepository.ps1 -LabZip $zip -Destination $dest
-$result | Format-List destination,previousMain,main,workgroup,extension,files,published
-```
-
-Das Ergebnis ist eine neue Arbeitskopie direkt in `$dest`. Der ursprüngliche Laborcontroller bleibt unter `Invoke-Lab.ps1`. Die [Erweiterung](../README.md) liegt unter `agent/`. Deren Befehle mit `./access/…` sind aus dem Verzeichnis `agent/` auszuführen. Ein separater ursprünglicher Erweiterungscheckout bleibt für eine erneute Zusammenführung erhalten. Das Skript richtet keinen Remote ein und führt keinen Push aus.
-
-| Prüfschritt | Erwarteter Befund |
+| Gegenstand | Geprüfter Stand |
 |---|---|
-| SHA-256 des Originalarchivs | `476e7f1025f492549e188b48bf85abee354b0888068b0a763569cdc952cb8913` |
-| `main` | Genau ein neuer Commit mit Elterncommit `6e97e41…`. Alle Änderungen befinden sich in `agent/`. Der neue Hash hängt unter anderem von der Commitzeit ab. |
-| `workgroup` | Die volle ursprüngliche Commit-ID mit Präfix `1b8a8c3` bleibt unverändert. |
-| Erweiterungsstand | Nur zulässige reguläre Dateien aus dem festgestellten [Git-Baum](https://git-scm.com/docs/git-ls-tree) des Erweiterungscommits. Änderungen im Index oder im Arbeitsverzeichnis werden ausgelassen. Die Nachricht des neuen Commits enthält die Herkunftsrevision. Die separate Git-Historie der Erweiterung bleibt im Quellrepository. |
-| Dateien und Geheimnisse | Die Erweiterung übernimmt die geprüften Pfade für Skripte, Rollendefinitionen, Tests, Beispiele und Dokumentation sowie `README.md`, `.gitignore` und das Integrationsskript. Kein zusätzliches `.git`, kein `.lab`, keine Plan- oder State-Dateien und kein `agent.json`. Eine Dateiliste und die Prüfung auf PEM-Schlüssel ersetzen keine inhaltliche Prüfung freigegebener Skripte und Dokumente. |
+| Ursprüngliches Upload-Archiv | `HPC8364-ADCS-Labor.zip`, SHA-256 `476e7f1025f492549e188b48bf85abee354b0888068b0a763569cdc952cb8913` |
+| Vorheriges AD-Labor | `6e97e41a91ba69a3dbea629bb5661278d3eff52c`, Vorfahr von `main` |
+| Unveränderter Zweig ohne AD | `workgroup` bei `1b8a8c3205cba0ae8171a34dc7423b7ab18e6aa9` |
+| Ursprüngliche Zugriffs-Erweiterung | `0f2af685a58489f1611275781e0b4334c1c4c044`, ebenfalls Vorfahr von `main` |
+| Erste Zusammenführung | `e29d0a5` übernahm alle 38 Dateien aus dem damaligen Erweiterungscommit unter `agent/`. |
+| Integration | `852359a` ergänzt die Betriebsrechte, korrigiert die Richtlinie und ersetzt die einmalige Zusammenführung durch eine direkt verwendbare Arbeitskopie. `9f6ace4` bindet auch die zwei Ursprungscommits der Erweiterung ein. |
 
-Die Integration liest die [Git-Objekte](https://git-scm.com/docs/git-cat-file) direkt. Die Git-Prozesse verwenden ein leeres Konfigurationsverzeichnis, einen leeren Hookpfad, keinen Pager und keine Anmeldedaten aus der Umgebung. Das Skript kontrolliert vor und nach dem Commit beide Zweige, die Arbeitskopie und die Objektintegrität mit [git fsck](https://git-scm.com/docs/git-fsck). Die Blob-IDs des übernommenen Inhalts müssen exakt übereinstimmen. Bei einem Fehler wird der temporäre Aufbau entfernt.
+Die ursprüngliche Archivprüfung kontrollierte SHA-256, Git-Konfiguration, Objekttypen, beide Branches, sauberen Arbeitsbaum und Git-Objektintegrität. Die erste Zusammenführung lief erfolgreich mit dem tatsächlichen Archiv. Das alte Join-Skript ist nur noch in der Git-Historie vorhanden.
 
-## Teststand
+## Lokale Nachprüfung
 
-Der [Integrationstest](../tests/Join.Tests.ps1) erzeugt zwei künstliche Repositories und ein eigenes Testarchiv in einem temporären Verzeichnis. Eine Kopie des Skripts ist ausschließlich dort auf die Testrevisionen festgelegt. Das Produktivskript muss das Testarchiv ablehnen. Geprüft wurden unter anderem Elternhistorie, unveränderter zweiter Zweig, Binärdaten, Änderungen außerhalb von HEAD, fremde Git-Umgebungsvariablen, Verzeichnisschutz, Hooks und Remotes.
-
-Das vorherige Originalarchiv war bei der lokalen Prüfung nicht verfügbar. Aus dem eigenständigen, bereits committeten Erweiterungsrepository lassen sich beide Originalprüfungen in temporären Verzeichnissen ohne Azure-Anmeldung ausführen. Die zweite Prüfung benötigt zusätzlich Terraform 1.11.4.
+Im Stamm des ausgepackten Repositorys ausführen. Die Git-Prüfungen setzen die vollständige Historie voraus. Ein flacher CI-Checkout reicht für die übrigen Skripte und Tests.
 
 ```powershell
-./tests/Join.Tests.ps1 -LabZip $zip
-./tests/Workspace.Tests.ps1 -LabZip $zip
+git fsck --full --strict
+git log --oneline --graph --all
+git rev-parse workgroup
+git merge-base --is-ancestor 6e97e41 main
+if ($LASTEXITCODE) { throw 'Laborhistorie fehlt.' }
+git merge-base --is-ancestor 0f2af68 main
+if ($LASTEXITCODE) { throw 'Historie der Erweiterung fehlt.' }
+git diff --exit-code 6e97e41 HEAD -- Invoke-Lab.ps1 src infra tests
+if ($LASTEXITCODE) { throw 'Die ursprüngliche Laufzeit wurde geändert.' }
+./agent/tests/Run.ps1
 ```
+
+Weitere Informationen zu [git fsck](https://git-scm.com/docs/git-fsck) und [git merge-base](https://git-scm.com/docs/git-merge-base). Keine lokalen Anmeldedaten, Provider, Terraform-States oder Zertifikatschlüssel werden für diese Prüfungen benötigt.
+
+## Dateiauswahl für die Bereitstellung
+
+Die [SHA-256-Liste](../access/Lab.files.json) umfasst 26 Dateien aus dem ursprünglichen Archiv. Der [Lader](../access/Lab.Source.ps1) prüft die für den Neuaufbau benötigten Dateien vor der Verarbeitung im Speicher. Die Auswahl schließt Git-Dateien außer `.gitignore`, zusätzliche Terraform-Dateien, Secrets und den Zustand der Laborsteuerung aus. Ein geändertes `infra/main.tf` oder eine abweichende Lockdatei führt zum Abbruch. Die Hashliste erkennt Abweichungen zur geprüften Version. Administratoren müssen die Integrität der Skripte und der Liste selbst über den freigegebenen Git-Stand absichern.
+
+Optional kann auch das bisherige Originalarchiv geprüft werden. Der zweite Test vergleicht **alle 27 Dateien** beider erzeugter Arbeitskopien einschließlich der erzeugten Variablen. Beide Wege lieferten identische Bytes.
+
+```powershell
+./agent/tests/Run.ps1 -LabZip ../HPC8364-ADCS-Labor.zip
+```
+
+Eine neue Fassung der Quellmodule nur nach Prüfung der Änderungen und Aktualisierung der referenzierten Hashes übernehmen. Die Entwicklung erfolgt zunächst in der separaten privaten Laufzeitkopie. Änderungen gezielt als Code zur Prüfung zurückführen. Weder State noch erzeugte Konfigurationsdateien oder lokale Projektverzeichnisse des Agenten als Administrator übernehmen.

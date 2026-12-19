@@ -10,26 +10,25 @@ Der Administrator erstellt die isolierte Ressourcengruppe, eine separate Agenten
 476e7f1025f492549e188b48bf85abee354b0888068b0a763569cdc952cb8913
 ```
 
-Das [Konvertierungsskript](../access/Initialize-AgentWorkspace.ps1) verarbeitet genau dieses Archiv. Auch bei einer entpackten Kopie wird die Original-ZIP als Referenz benötigt. Es startet keine Git-Hooks, Terraform-Provider oder Skripte aus dem Archiv. Es übernimmt lediglich die PowerShell-Laufzeitdateien, das Terraform-Modul, die Provider-Lockdatei und `.gitignore`. Der Agent kann Änderungen in seiner neuen Kopie entwickeln. Für eine andere Basisversion müssen die Änderungen geprüft und die Konvertierung erneut getestet werden. Niemals einen fehlerhaften Hash einfach ersetzen.
+Das [Konvertierungsskript](../access/Initialize-AgentWorkspace.ps1) verarbeitet standardmäßig die 26 gebundenen Dateien aus dem [integrierten Git-Repository](integration.md). Die Option `-Source` akzeptiert alternativ den geprüften Basisstand als Verzeichnis oder das unveränderte Originalarchiv. Es startet keine Git-Hooks, Terraform-Provider oder Skripte aus dem Archiv. Es übernimmt lediglich die PowerShell-Laufzeitdateien, das Terraform-Modul, die Provider-Lockdatei und `.gitignore`. Der Agent kann Änderungen in seiner neuen Kopie entwickeln. Für eine andere Basisversion müssen die Änderungen geprüft und die Konvertierung erneut getestet werden. Niemals einen fehlerhaften Hash einfach ersetzen.
 
 Die Arbeitskopie liegt in einem geschützten Verzeichnis auf einem isolierten Runner. Keine Admin-Azure-CLI-Sitzung, gemeinsamen Runner-Verzeichnisse, Terraform-Steuerdateien aus einer fremden Arbeitskopie, unkontrollierten Provider-Spiegel oder fremden Git-Workflows zulassen. Das Agentenprofil `Infra` kann die Inhalte der eigenen Labor-VMs und den eigenen Terraform-State einschließlich DSRM-Kennwort und späterer HPC-Schlüssel kontrollieren. Für die tatsächliche Autorisierung zählen Entra, Azure-Rollen, Azure Policy und die Trennung von anderen Systemen. Die Schutzabfragen in Terraform helfen gegen Bedienfehler. Wer den Quelltext ändern darf, kann auch diese Abfragen ändern.
 
 ## Einmalig beim Agenten vorbereiten
 
-Die folgenden Befehle gehen vom entpackten Zugriffsrepository, einem neuen privaten Ziel und einer ausdrücklich geprüften Terraform-Installation 1.11.4 aus. Der Konverter ruft nur `terraform fmt` auf, das das erzeugte HCL parst und formatiert. Er überschreibt keine bestehende Arbeitskopie. Der alternative Parameter `-Source ./hpc-azure-ad -ReleaseArchive ./HPC8364-ADCS-Labor.zip` vergleicht zusätzlich die für die Ausführung benötigten Dateien mit dem entpackten Quellverzeichnis.
+Die folgenden Befehle gehen vom Unterordner `agent/`, einem neuen privaten Ziel außerhalb aller Git-Arbeitsbäume und einer ausdrücklich geprüften Terraform-Installation 1.11.4 aus. Der Konverter ruft nur `terraform fmt` auf, das das erzeugte HCL parst und formatiert. Er überschreibt keine bestehende Arbeitskopie.
 
 ```powershell
-$manifest = (Resolve-Path ./agent.json).Path
-& ./access/Initialize-AgentWorkspace.ps1 -Source ./HPC8364-ADCS-Labor.zip `
-    -Manifest $manifest -Destination ./lab
+$manifest = (Resolve-Path /private/hpc/agent.json).Path
+& ./access/Initialize-AgentWorkspace.ps1 -Manifest $manifest -Destination /private/hpc/lab
 ```
 
 | Änderung | Wirkung |
 |---|---|
 | `data.azurerm_resource_group.lab` | Die bereits bereitgestellte [Ressourcengruppe](https://github.com/hashicorp/terraform-provider-azurerm/blob/v4.50.0/website/docs/d/resource_group.html.markdown) wird gelesen. Der Terraform-State des Agenten verwaltet nur die darin angelegten Ressourcen. `destroy` soll die Gruppe und die administrativen Schutzmaßnahmen erhalten. |
-| `local.lab_id` und logischer SQL-Servername | Die beim Bootstrap erzeugte feste Labor-ID und `sql-<labId>` binden die Namen an die genehmigte Richtlinie. Vorhandene `random_id`-Ressourcen bleiben für andere Verwendungen im Modul erhalten. |
-| `agent.auto.tfvars.json` | Enthält Subscription, Region und Präfix. Bei direkter Variable für `login_username` kommt der Name der Agentenidentität hinzu. Es enthält keine Zugangsdaten. Weitere Pflichtwerte und explizit erlaubte VM-Größen anhand von `infra/variables.tf`, `agent.json` und dem Plan prüfen. |
-| Identitätsabgleich | [Terraform-Bedingungen](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#precondition) prüfen Präfix, Standort, Subscription sowie [Mandant, Client-ID und Objekt-ID](https://github.com/hashicorp/terraform-provider-azurerm/blob/v4.50.0/website/docs/d/client_config.html.markdown). Die zurückgegebene ARM-Gruppen-ID und die Region werden nochmals verglichen. |
+| `local.lab_id` und logischer SQL-Servername | Die beim Bootstrap erzeugte feste Labor-ID und `sql-<labId>` binden die Namen an die genehmigte Richtlinie. Die dann überflüssige `random_id.lab` entfällt. Der Zufallsgenerator für Kennwörter bleibt erhalten. |
+| `agent.auto.tfvars.json` | Legt Subscription, Region, Präfix, VM-Größe und SQL-Anmeldenamen fest. Enthält keine Geheimnisse. `-VmSize` muss aus der genehmigten Liste stammen. Standard ist `Standard_D4s_v5`, sonst der erste genehmigte Eintrag. |
+| Identitätsabgleich | [Terraform-Bedingungen](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#precondition) prüfen Größe, SQL-Namen, Präfix, Standort, Subscription sowie [Mandant, Client-ID und Objekt-ID](https://github.com/hashicorp/terraform-provider-azurerm/blob/v4.50.0/website/docs/d/client_config.html.markdown). Die zurückgegebene ARM-Gruppen-ID und die Region werden nochmals verglichen. |
 | Anbieterregistrierung | [AzureRM 4.50.0](https://github.com/hashicorp/terraform-provider-azurerm/blob/v4.50.0/website/docs/index.html.markdown) erhält `resource_provider_registrations = "none"`. Die [OIDC-Sitzung](../access/Connect-Agent.ps1) setzt auch `ARM_PROVIDER_ENHANCED_VALIDATION=false`. Der [Providerpfad](https://github.com/hashicorp/terraform-provider-azurerm/blob/v4.50.0/internal/resourceproviders/registration.go#L25-L31) überspringt damit die betreffenden Abfragen auf Subscription-Ebene. Der Administrator registriert benötigte Anbieter vorab. |
 | SQL-Administration | Der Name bezeichnet die UAMI, die Administrator-ID stammt aus `data.azurerm_client_config.current.object_id`. Der [Provider](https://github.com/hashicorp/terraform-provider-azurerm/blob/v4.50.0/internal/services/mssql/mssql_server_resource.go#L710-L734) übermittelt die ID und den Anmeldenamen an Azure SQL. Die [dokumentierte UAMI-Zuordnung](https://github.com/hashicorp/terraform-provider-azurerm/blob/v4.50.0/website/docs/r/mssql_server.html.markdown#L70-L73) verwendet die Principal-ID. Diese SQL-Administratorrolle ist eine zusätzliche Berechtigung und muss beim Entzug separat berücksichtigt werden. |
 
@@ -43,9 +42,9 @@ In einem geschützten, zugelassenen GitHub-Job die [Agentensitzung](../access/Co
 & ./access/Connect-Agent.ps1 -Manifest $manifest -Run {
     $PSNativeCommandUseErrorActionPreference = $true
     $ErrorActionPreference = 'Stop'
-    terraform -chdir=lab/infra init -input=false -lockfile=readonly
-    terraform -chdir=lab/infra validate
-    terraform -chdir=lab/infra plan -input=false -out=lab.tfplan
+    terraform -chdir=/private/hpc/lab/infra init -input=false -lockfile=readonly
+    terraform -chdir=/private/hpc/lab/infra validate
+    terraform -chdir=/private/hpc/lab/infra plan -input=false -out=lab.tfplan
 }
 ```
 
@@ -56,12 +55,14 @@ In einem geschützten, zugelassenen GitHub-Job die [Agentensitzung](../access/Co
 
 ## Umfang der lokalen Prüfung
 
-[Workspace.Tests.ps1](../tests/Workspace.Tests.ps1) verwendet ein **synthetisches** ZIP. Nur eine temporäre Kopie des Konverters akzeptiert diese Testdaten. Die Produktionsfassung weist das ZIP zurück. Die Tests prüfen unter anderem ein geändertes Quellverzeichnis, eine bereits belegte Zielstruktur, ein fremdes Profil, falsche Gruppe, HCL-Einschleusung, ein unerwartetes Backend und den Ausschluss alter Geheimnisse.
+[Workspace.Tests.ps1](../tests/Workspace.Tests.ps1) konvertiert die unveränderten Laborquellen. Die Positivprüfung und elf Gegenproben mit der eingebauten Ressource `terraform_data` bestätigen die erwartete Abgrenzung. Veränderte Quellen, unzulässige Größen, fremde Identitäten und falsche Ziele wurden abgewiesen. Der optionale Vergleich mit dem Originalarchiv ergab 27 bytegleiche Ausgabedateien.
 
-Mit dem Originalarchiv kann der Agent zusätzlich die tatsächliche Konvertierung lokal prüfen. Hierbei werden temporäre Testkennungen verwendet. Terraform formatiert die HCL-Dateien, ohne eine Azure-Sitzung zu benötigen.
+Die [Providerprüfung](../tests/Test-ProviderModule.ps1) verwendet den Konverter mit fiktiven Kennungen. Ohne Argumente initialisiert sie gesperrte Providerversionen, validiert das Modul und prüft die positiven Laborbedingungen mit Mock-Providern. Die [CI-Konfiguration](../../.github/workflows/validate.yml) umfasst die Agententests. Die CI hat keine produktiven Azure-Zugangsdaten oder OIDC-Berechtigung. Zum separaten Nachweis in einer geeigneten Linux-Umgebung aus `agent/` aufrufen.
 
 ```powershell
-./tests/Workspace.Tests.ps1 -LabZip ./HPC8364-ADCS-Labor.zip
+./tests/Test-ProviderModule.ps1
 ```
 
-Mit Terraform 1.11.4 wurden die erzeugten Bedingungen in einem lokalen Modul mit eingebauter `terraform_data`-Ressource geprüft. Eine korrekte und neun abweichende Kombinationen lieferten das erwartete Ergebnis. Das echte Basisarchiv stand in dieser Arbeitssitzung nicht zur Verfügung. Die konkrete Übernahme der HCL-Blöcke, `terraform validate` mit den vollständigen Providern, die Azure-Berechtigungen, die Richtlinienauswertung und SQL-Authentifizierung bleiben offen. Bei einer Abweichung keine Sicherheitsbedingungen entfernen. Die Quelldeklarationen mit der vorgesehenen Revision abgleichen.
+Mit `-SchemaPath` führt das Skript ausschließlich den [statischen AzureRM-Abgleich](../../tests/azurerm_schema.py) durch. Der Download des Schemas und die Python-Abhängigkeiten sind im [Laborprüfstand](../../research/pruefstand.md) dokumentiert. Das unveränderte Modul bestand mit 242 Feldprüfungen, die Agentenfassung mit 240. Die Azure-Gruppe wechselt dabei von einer Ressource zu einer Datenquelle. Die echte Providerinitialisierung im Basismodul bestätigte die von HashiCorp signierten Versionen AzureRM 4.50.0 und Random 3.7.2. Für die konvertierte Fassung wurden dieselben Pakete anhand der Lockdatei geprüft und lokal gespiegelt.
+
+In dieser Ausführungsumgebung konnten die Provider keine lokalen Unix-Sockets öffnen. `terraform validate` mit Providern und die vollständigen Mock-Suiten bleiben offen. Die statischen Ergebnisse und die isolierten Terraform-Tests ersetzen weder diese Prüfungen noch die Abnahme in Azure.

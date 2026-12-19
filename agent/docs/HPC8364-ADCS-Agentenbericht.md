@@ -1,11 +1,11 @@
 # Agentenzugriff auf das HPC-Labor
 
-**Entscheidung und technische Abnahme · 19. Dezember 2026**
+**Integrierte Fassung · Rechte und technische Prüfung · 19. Dezember 2026**
 
 HPC Pack 2019 · 6.3.8364.0 · Windows Server 2025 · Azure SQL Database\
 Eigene Domäne `hpc.test` · DC01 · HN01 · CN01 und CN02 · optionale AD CS
 
-> **Empfehlung.** Zum Entwickeln des Clusterbetriebs dem Agenten fünf Azure-Aktionen an vier konkreten VMs zuweisen. Muss er die Infrastruktur oder Domäne selbst aufbauen, erhält er eine eigene, entbehrliche Umgebung. In beiden Fällen muss der Betreiber den vollständigen Verlust des Testforests akzeptieren können.
+> **Empfehlung.** Zum Entwickeln des Clusterbetriebs dem Agenten sechs Azure-Aktionen an vier konkreten VMs zuweisen. Muss er die Infrastruktur oder Domäne selbst aufbauen, erhält er eine eigene, entbehrliche Umgebung. In beiden Fällen muss der Betreiber den vollständigen Verlust des Testforests akzeptieren können.
 
 ## Welche Entscheidung zuerst ansteht
 
@@ -20,9 +20,9 @@ Der Vorschlag, eine eigene Ressourcengruppe und einen Dienstprinzipal einzusetze
 
 ## Stand der Umsetzung
 
-Die Erweiterung enthält einen Admin-Bootstrap, die passwortlose Anmeldung des Agenten, einen Betriebsadapter, die Anpassung des Terraform-Projekts, eine Berechtigungsprobe und Skripte für den Entzug. Acht lokale Testsuiten bestanden mit Testdaten. Die vollständige Azure-Umgebung wurde in diesem Lauf weder erstellt noch verändert.
+Der Agentenbetrieb ist in das ursprüngliche Git-Repository integriert. Die 26 benötigten Quelldateien stimmen mit dem Originalarchiv überein. Die Konvertierung des Archivs und die Konvertierung aus dem neuen Repository erzeugten 27 bytegleiche Dateien. Der integrierte Weg benötigt kein weiteres ZIP.
 
-**Lieferumfang** · Eigenständiges Git-ZIP mit lokaler Integration in die frühere Fassung `HPC8364-ADCS-Labor.zip`. Die Originaldatei war im neuen Arbeitsbereich nicht verfügbar. Die archivabhängigen Prüfungen sind deshalb ausdrücklich offen.
+**Lieferumfang** · Das Archiv enthält die Laborzweige `main` und `workgroup` sowie die Historie der Erweiterung. Im Stamm mit `README.md` starten. Für Agentenarbeit zu `agent/README.md` wechseln. Die Azure- und Windows-Abnahme ist offen.
 
 **Grundlagen** · [Microsoft zu minimalen Rechten](https://learn.microsoft.com/azure/role-based-access-control/best-practices) und [Verwaltung von VM-Befehlen](https://learn.microsoft.com/azure/virtual-machines/windows/run-command-managed).
 
@@ -55,12 +55,13 @@ Beide Rollen sind eigene Positivlisten ohne Wildcards oder explizite DataActions
 | Aktion unter Microsoft.Compute | Warum der Controller sie braucht |
 |---|---|
 | `virtualMachines/read` | Plattform-ID, Computername und Zustand vergleichen. |
+| `virtualMachines/instanceView/read` | Nach jedem Neustart den VM-Agent und den Betriebszustand prüfen. |
 | `virtualMachines/restart/action` | Die kontrollierten Neustarts für den Zertifikatswechsel anstoßen. |
 | `virtualMachines/runCommands/write` | Skripte als verwaltete Befehle im Gast ausführen. Dies ist das entscheidende Administratorrecht. |
 | `virtualMachines/runCommands/read` | Ausgang und Ergebnis eines konkreten Befehls abfragen. |
 | `virtualMachines/runCommands/delete` | Abgeschlossene Befehlsressourcen bereinigen. |
 
-Diese Rolle wird separat auf DC01, HN01, CN01 und CN02 zugewiesen. Das Skript kontrolliert deren VM-IDs und die Identität des Head Nodes. Ein Austausch wird bei der nächsten Prüfung erkannt. Das ist eine Prüffunktion. Azure RBAC bindet an die Ressourcen-ID, in der der Name, aber nicht die unveränderliche Gast-ID steht.
+Die Rolle wird einzeln an DC01, HN01, CN01 und CN02 zugewiesen. Der Agent prüft alle vier Instanzansichten und VM-IDs. RBAC bindet an den Ressourcenpfad. Ein Ersatz unter demselben Namen wird erst bei der nächsten Prüfung erkannt.
 
 ### Infra für den Neuaufbau
 
@@ -70,9 +71,9 @@ Diese Rolle wird separat auf DC01, HN01, CN01 und CN02 zugewiesen. Das Skript ko
 | Compute | 11 | VMs und Disks verwalten, Instanzstatus abfragen sowie die benötigten Betriebsaktionen. |
 | Netzwerk | 38 | VNet, Subnetze, NSGs, NICs, NAT, feste Egress-IP, Private Link und DNS verwalten. |
 | SQL | 20 | Logischen Laborserver, Datenbanken und benötigte Betriebsparameter verwalten. |
-| Gesamt | 71 | 67 Infrastrukturaktionen plus vier zusätzliche Betriebsaktionen. VM-Lesen kommt in beiden Listen vor. |
+| Gesamt | 71 | 67 Infrastrukturaktionen und sechs Betriebsaktionen. VM und Instanzansicht sind in beiden Listen enthalten. |
 
-Die Azure-Rechte erlauben keine Zuweisung weiterer Rollen, keine Verwaltung der Agentenidentität und keine neue Peering-Ressource. Andere Rollen oder Gruppen wirken additiv. Direkte Zuweisungen werden im geprüften Abonnement kontrolliert. Übergreifende Rechte sind zusätzlich durch den Administrator abzugleichen.
+Keine Rollenvergabe, Identitätsverwaltung oder Peering-Rechte. Andere Zuweisungen wirken additiv. Übergreifende Rechte und Gruppen muss der Administrator separat abgleichen.
 
 **Grundlagen** · [Berechtigungskatalog für Compute](https://learn.microsoft.com/azure/role-based-access-control/permissions/compute) und [Zuweisungen per REST](https://learn.microsoft.com/azure/role-based-access-control/role-assignments-rest).
 
@@ -105,7 +106,7 @@ Als konkrete Laufzeit ist ein GitHub-Actions-Job auf einem isolierten Linux-Runn
 
 1. **Isolation nachweisen.** Verantwortlichen für Freigabe und Entzug benennen. Region, Quoten und Budget prüfen. Den erforderlichen Providern die Registrierung durch einen Administrator ermöglichen.
 2. **Laufzeit festlegen.** Privates Repository, geschütztes `main`, Environment `hpc-lab`, unabhängige Freigabe und keine Selbstfreigabe. Das genaue OIDC-Subjekt mit dem Beispielworkflow ablesen und bestätigen.
-3. **Offline planen.** `New-AgentAccess.ps1` erhält für den bestehenden Bestand `-ExistingLabId` oder für den Neuaufbau `-NewPrefix` und `-VmSizes`. Aktionsliste, Subscription, Gruppe und Subjekt prüfen.
+3. **Offline planen.** `New-AgentAccess.ps1` erhält für das vorhandene Labor `-ExistingLabId` oder für den Neuaufbau `-NewPrefix` und `-VmSizes`. Aktionsliste, Subscription, Gruppe und Subjekt prüfen.
 4. **Vorbereiten.** `Prepare` legt die Administrationsobjekte zunächst ohne Tokenvertrauen an. Das öffentliche Manifest separat bereitstellen. Für Operate die vertrauliche Übergabe ausschließlich über den privaten Transportweg liefern.
 5. **Freigeben.** `Open-AgentWindow.ps1` startet die zeitlich begleitete Freigabe. Das Skript kontrolliert das Ziel, erstellt die Zuweisungen und öffnet die OIDC-Vertrauensstellung zuletzt. Den Agenten erst nach positivem und negativem Lesetest arbeiten lassen.
 
@@ -125,23 +126,49 @@ Der Entzug entfernt die Föderation, die bekannten Rollenzuweisungen und die ded
 
 **Grundlagen** · [GitHub-Subjekte](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) und [Azure-Rollenänderungen](https://learn.microsoft.com/azure/role-based-access-control/troubleshooting).
 
-## 05 · Prüfergebnisse und Freigabegrenzen
+## 05 · Prüfung am Originalrepository
 
-Die lokalen Tests liefen mit PowerShell 7.4.19, Terraform 1.11.4 und Git unter Linux. HTTP-Antworten, CLI-Anmeldung und die ursprüngliche Controller-Schnittstelle wurden simuliert. Die Prüfschritte erteilten keine Azure-Rechte.
+Die erste Integration übernahm 38 Dateien aus dem bisherigen Agentenprojekt. Die Nachprüfung am echten Labor ergab drei Änderungen für die aktuelle Fassung.
+
+| Befund | Korrektur und Nachweis |
+|---|---|
+| Fehlendes Leserecht | `Restart-LabVM` in `src/Azure.ps1` fragt nach dem Neustart `/instanceView` ab. Die Betriebsrolle hat nun sechs Aktionen. Eine simulierte Verweigerung dieser Abfrage stoppt die Vorprüfung. |
+| Falscher NAT-Name | Nur die öffentliche IP hat den Zusatz `-egress`. Das Gateway heißt `nat-<labId>`. Ein Test vergleicht Richtlinie und Terraform. Die NSG-Namen, das Windows-Image und die sieben Datenbankgrößen sind ebenfalls gebunden. |
+| Abweichende VM-Größe | Die Arbeitskopie setzt `vm_size` aus der administrativen Freigabe. `Standard_D4s_v5` wird nur bei Zulassung gewählt. Für eine andere freigegebene Größe steht `-VmSize` bereit. Die generierte Terraform-Vorbedingung prüft die Auswahl. |
+
+### Nachvollziehbare Git-Historie
+
+Die bisherige Laborrevision `6e97e41` und der frühere Agentenstand `0f2af68` sind Vorfahren von `main`. Der ursprüngliche Zweig `workgroup` bleibt auf `1b8a8c3`. Die Laborquellen in `infra/` und `src/`, der Laborcontroller und die Basistests sind unverändert. Die Agentenfassung erzeugt ihre Anpassungen ausschließlich in einem neuen privaten Arbeitsverzeichnis.
+
+```powershell
+# Im Stamm des ausgepackten Repositorys
+git fsck --strict --full
+git log --graph --all --oneline
+./tests/Run.ps1
+./agent/tests/Run.ps1
+```
+
+Die Tests lesen nur ausgewählte Projektdateien. Im Betriebsverzeichnis liegen später Kennwörter, Terraform-State und Zertifikatsschlüssel. Dieses Verzeichnis bleibt auf dem isolierten Runner und wird getrennt vom Quellcode gesichert.
+
+**Grundlagen** · [Microsoft zu VM-Rechten](https://learn.microsoft.com/azure/role-based-access-control/permissions/compute), [Terraform-Bedingungen](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#precondition) und [Git-Objektprüfung](https://git-scm.com/docs/git-fsck).
+
+## 06 · Testergebnisse und offene Abnahme
+
+Geprüft mit PowerShell 7.4.19 und Terraform 1.11.4 unter Linux. Die tatsächlichen Skripte und lokalen Zertifikatsoperationen wurden ausgeführt. Antworten von Azure, GitHub und Windows-Gästen sowie der Scheduler waren simuliert. Keine Ressourcen oder Berechtigungen wurden im Zielmandanten angelegt.
 
 | Prüfung | Lokaler Befund |
 |---|---|
-| Admin-Lebenszyklus | Vorbereitung, Freigabe, Kontrolle, Entzug und Bereinigung in beiden Profilen. Fremder Scope, zusätzliche Rechte, abweichende VM-ID, zusätzliche Head-Berechtigung und geänderte Policy blockiert. |
-| Verlorene Antwort | Eine unterbrochene Antwort nach Anlage der Föderation führte im Test zum automatischen Entzug. Der lokale Timer löste auch bei einer simulierten Unterbrechung Widerruf und Nachprüfung aus. |
-| Richtlinie und RBAC | 58 lokale Policy-Fälle und 67 deklarierte Infrastrukturaktionen geprüft. 31 Azure-spezifische Aliase anhand öffentlicher Metadaten abgeglichen. Der Zieltenant bleibt maßgeblich. |
-| OIDC und Agent | Falsche Identität, abgelaufene Bestätigung, zusätzliche Subscription, falscher Branchkontext und Fehler bei der Anmeldung geprüft. Erneuerung nach 65 simulierten Minuten. |
-| Übergabe | Echte temporäre PFX, reduzierte Kennwörter, gesperrte Fremddateien, laufende Vorgänge und fremde Journale geprüft. |
-| Terraform und Git | Eine zulässige und neun abgewiesene Terraform-Zielkombinationen. Git-Test mit zwei Zweigen und erhaltener Historie. Unbekannte ZIPs, fremde Remotes und Hooks abgewiesen. |
+| Agentenbetrieb | Alle acht Testsuiten bestanden. Aufbau, Freigabe, Rücknahme und Fehlerfälle bei beiden Profilen. Abweichende Rollen, VM-IDs, Head-Zusatzrechte und geänderte Richtlinien wurden erkannt. |
+| Richtlinie und RBAC | 69 lokale Fälle und die beiden Aktionslisten geprüft. 31 anbieterspezifische Aliase mit öffentlichen Metadaten abgeglichen. Zusätzliche Abfragen für die Zielsubscription sind enthalten. |
+| Anmeldung | Originalcontroller mit vier Inventarabfragen, vier Befehlen, abgelehntem Graph-Zugriff und erneuertem SQL-Token. Falsche Identität und unerwartete Subscription wurden abgewiesen. |
+| Zertifikatswechsel | `Test → Rotate → Rollback → Rotate → Retire → Test` mit dem Originalcontroller, temporären PFX, neun Neustartprüfungen und sieben simulierten Jobpaaren. Alte PFX entfernt. |
+| Labor und SQL | Die ausführbaren lokalen Labortests bestanden. 22 SQL-Batches mit ScriptDom geparst. Lokale CRL-Prüfung mit OpenSSL und 756 negative Änderungen an Zertifikatsanträgen geprüft. |
+| Terraform | Vier isolierte Basistests und zwölf Prüfungen der Agentenbedingungen bestanden. Statischer AzureRM-Abgleich für 242 bzw. 240 Felder. Beide Module ließen sich initialisieren. |
 
 ### Was noch nachzuweisen ist
 
-**Originalarchiv.** Der alte Download war im neuen Arbeitsverzeichnis nicht eingehängt. Der Befehl `./tests/Run.ps1 -LabZip ../HPC8364-ADCS-Labor.zip` prüft zusätzlich die konkrete Git-Integration und Terraform-Umstellung. Er erfordert die unveränderte ZIP-Datei.
+**Terraform.** Die Umgebung verbietet den Providern lokale Unix-Sockets. Das vollständige `validate` und die Mock-Tests mit Providern müssen separat laufen. Die CI-Datei enthält beide Modulvarianten. In diesem Durchgang wurde kein GitHub-Workflow ausgelöst.
 
-**Zielabonnement.** Alle 71 ARM-Operationen, insbesondere drei NAT-Gateway-Operationen, müssen vom Zielprovider akzeptiert werden. Danach folgen Azure-Policy-Wirkung, tatsächliche Anmeldung, Terraform-Plan, Installation, SQL-Zugriff und der Entzugsnachweis. Ein erfolgreiches lokales Ergebnis begründet noch keine Freigabe für produktive Daten.
+**Live-Abnahme.** Alle 71 Aktionen einschließlich der drei NAT-Operationen und die Policy-Aliase im Zielabonnement bestätigen. Danach Sperrprobe, OIDC, Terraform-Plan, Installation, Windows-Signatur und PFX-Import, SQL-Zugriff, echte Jobs, Rotation und Entzug prüfen. Das Microsoft-Installationsmedium wurde beim Integrationslauf nicht erneut eingelesen.
 
-**Betriebsunterlagen** · `README.md` enthält die Befehle. `docs/Abnahme.md` enthält die Prüfliste. Die detaillierten Quellennachweise zu Identitäten, Rollen, Netz, Terraform, Betriebsübergabe und Git stehen unter `research/`.
+**Betriebsunterlagen** · `agent/README.md` enthält die Befehle. `agent/docs/Abnahme.md` enthält die Prüfliste. Die Einzelbelege stehen unter `agent/research/`, die Laboranalyse unter `docs/` und `research/`.

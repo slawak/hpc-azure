@@ -2,6 +2,12 @@
 
 **Windows Server 2025 · 6.3.8364.0 · DC01 · HN01 · CN01 und CN02 · Azure SQL Database**
 
+**Neu am 19.12.2026 · [Abgegrenzter Agentenzugriff](agent/README.md)**
+
+Für einen eigenständigen Aufbau durch einen Agenten mit dem Profil `Infra` beginnen. Der Administrator legt die Laborgruppe und die getrennte Kontrollgruppe an. Der Agent verwendet nur die daraus abgeleitete Terraform-Arbeitskopie. Wer den Agenten für den Betrieb eines fertig eingerichteten Labors einsetzt, verwendet `Operate` und die private Übergabe. In beiden Fällen erlaubt der Zugriff auf DC01 die Kontrolle über die Wegwerfdomäne und deren optionale CA. Der folgende manuelle Aufbau bleibt der Weg für den vertrauenswürdigen Betreiber.
+
+[Zugriffsbericht](agent/docs/HPC8364-ADCS-Agentenbericht.pdf) · [Prüfplan](agent/docs/Abnahme.md) · [Integration und Git-Historie](agent/research/integration.md)
+
 Der Git-Zweig `main` baut eine neue, isolierte AD-DS-Gesamtstruktur `hpc.test` mit NetBIOS-Namen `HPCLAB` auf. DC01 stellt Active Directory und DNS bereit. Die drei HPC-Maschinen treten der Domäne bei. Danach installiert der Controller HPC Pack, rotiert das gemeinsame Kommunikationszertifikat und prüft auf beiden Computes Hostname und Ausführungsidentität.
 
 **Optionaler CA-Test** · Direkt nach `Domain` mit [Abschnitt 4a](#4a-optionaler-test-mit-eigener-ca-auf-dc01) fortfahren. Ohne diese Auswahl bleiben die HPC-Zertifikate selbstsigniert. Die vier VMs und das Terraform-Modul sind in beiden Fällen gleich.

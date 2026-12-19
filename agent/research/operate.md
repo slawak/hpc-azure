@@ -4,14 +4,16 @@ Das Profil `Operate` ist für die Weiterentwicklung von Zertifikatswechsel, Jobt
 
 ## Tatsächliche Reichweite
 
-Der Betreiber hält den Terraform-State, den SQL-Administrator und den eigenen Azure-Zugang getrennt. Die [Rollenliste](../access/Operate.actions.json) wird an vier einzelnen VM-Ressourcen zugewiesen. Sie erlaubt VM-Lesen, Neustart und Verwaltung von [Managed Run Commands](https://learn.microsoft.com/en-us/azure/virtual-machines/windows/run-command-managed). Neue Azure-VMs, Netzwerkänderungen, Rollenzuweisungen und direkte SQL-Administration gehören nicht dazu.
+Der Betreiber hält den Terraform-State, den SQL-Administrator und den eigenen Azure-Zugang getrennt. Die [Rollenliste](../access/Operate.actions.json) wird an vier einzelnen VM-Ressourcen zugewiesen. Die sechs Rechte umfassen das Lesen der VM-Daten und des [Laufzeitstatus](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/compute), Neustart sowie Lesen, Schreiben und Löschen von [Managed Run Commands](https://learn.microsoft.com/en-us/azure/virtual-machines/windows/run-command-managed). Neue Azure-VMs, Netzwerkänderungen, Rollenzuweisungen und direkte SQL-Administration gehören nicht dazu.
 
 **Der Agent erhält trotzdem administrative Kontrolle über alle vier Gäste.** Beliebige Befehle auf DC01 unter SYSTEM können den gesamten Forest und gegebenenfalls die Online-CA kontrollieren. Auf HN01 kann der Agent die Managed Identity des Heads und damit dessen SQL-Berechtigungen nutzen. Auch private HPC-Schlüssel, Dienstkonten, Daten und erreichbare Netzwerkziele sind betroffen. Die Befehlsauswahl im Skript schützt gegen versehentliche Fehlbedienung. Wer nur Ergebnisse lesen oder vorab definierte Jobs auslösen soll, braucht einen separaten Dienst mit enger Schnittstelle und darf keine dieser Run-Command-Schreibrechte erhalten.
 
 ## Einmalige Übergabe durch den Betreiber
 
-1. Im unveränderten, vertrauenswürdigen Labor aus `HPC8364-ADCS-Labor.zip` die Infrastruktur bereitstellen. `Domain`, optional `CaTest`, dann `Install` und `Test` mit den bisherigen Skripten ausführen. Die Übergabe erfordert einen stabilen Status `v1`, `v2` oder `done`. Alle weiteren Steuerprozesse stoppen.
-2. Mit `-ExistingLabId` die Rechte vorbereiten und die öffentliche Datei `agent.json` für exakt diesen Lauf verwenden. Vier VM-IDs, Abonnement und Gruppe müssen übereinstimmen. Das administrative `control.json` bleibt beim Betreiber.
+Die folgenden Aufrufe erfolgen aus dem Unterverzeichnis `agent` und verwenden absolute Pfade zum jeweiligen Labor.
+
+1. Im vertrauenswürdigen Labor des mitgelieferten Git-Standes die Infrastruktur bereitstellen. `Domain`, optional `CaTest`, dann `Install` und `Test` mit den bisherigen Skripten ausführen. Die Übergabe erfordert einen stabilen Status `v1`, `v2` oder `done`. Alle weiteren Steuerprozesse stoppen.
+2. Mit `-ExistingLabId` die Rechte vorbereiten und die öffentliche Datei `agent.json` für exakt diesen Lauf verwenden. Vier VM-IDs, die Identität von HN01, das Abonnement und die Gruppe müssen übereinstimmen. Das administrative `control.json` bleibt beim Betreiber.
 3. In der eigenen geschützten Umgebung den [Export](../access/Export-OperatorHandoff.ps1) ausführen. Den Pfad des bereits vorhandenen, exklusiv zugänglichen Elternverzeichnisses einsetzen. Das Ziel muss neu sein und außerhalb beider Git-Arbeitsverzeichnisse liegen. Anmeldedaten niemals über Kommandozeilenargumente übergeben.
 
 ```powershell
@@ -48,4 +50,6 @@ Nach `Test` sind `Rotate`, optional `Rollback` und nach erneutem Wechsel `Retire
 
 ## Lokale Testgrenze
 
-[Operator.Tests.ps1](../tests/Operator.Tests.ps1) verwendet eine synthetische Schnittstelle des früheren Controllers und eine echte verschlüsselte Test-PFX. Geprüft werden unter anderem die Feldauswahl, die Bindung an das Azure-Konto, die Wiederverwendung des konsumierten Journals, der Umgang mit veränderten Dateien und die Ablehnung eines offenen Run Commands. Eine Live-Prüfung mit dem ursprünglichen Archiv und Azure bleibt erforderlich.
+[Operator.Tests.ps1](../tests/Operator.Tests.ps1) prüft zuerst die Auswahl der benötigten Felder, den Schutz der Übergabedateien, die Bindung an das Azure-Konto und die Ablehnung eines offenen Run Commands. Eine weitere Prüfung verwendet den [unveränderten Controller](../../Invoke-Lab.ps1) und den zugehörigen Quellcode aus dem Repository mit echten, verschlüsselten PFX-Dateien und CMS-Umschlägen.
+
+Im zweiten Lauf werden `Test`, `Rotate`, `Rollback`, `Rotate`, `Retire` und erneut `Test` ausgeführt. Die Testumgebung simuliert Azure CLI, die HTTP-Gegenstelle, Wartezeiten und Gastantworten. Sie verlangt 24 VM-Inventarabrufe, neun Neustartprüfungen einschließlich des ARM-Endpunkts `instanceView`, sieben erfolgreiche simulierte Jobpaare und die Entfernung der alten PFX-Datei. Der gemeinsame Controller-Test verwendet selbstsignierte Zertifikate. Für AD CS wird hier zusätzlich die Übertragung der öffentlichen CA-Belege geprüft. Die echte Ausführung unter Azure-RBAC und Windows Server 2025 bleibt offen.
