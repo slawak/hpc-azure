@@ -58,7 +58,9 @@ function Save-LocalControl {
 
 function Find-LocalApplication {
     # The generated name is only for recovering an app created before its IDs were saved.
-    $filter = if ($record.applicationId) { "id eq '$($record.applicationId)'" }
+    # Azure CLI resolves an id filter as a single-object GET, which fails for a
+    # deleted application. An appId filter returns an empty list on revocation retries.
+    $filter = if ($record.applicationId) { "appId eq '$($record.clientId)'" }
               else { "displayName eq '$applicationName'" }
     $apps = @(Invoke-SetupAz @('ad','app','list','--filter',$filter))
     if ($apps.Count -gt 1) { throw 'The application lookup is ambiguous.' }
