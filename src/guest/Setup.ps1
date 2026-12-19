@@ -93,4 +93,3 @@ function Install-GuestHpc {
     if ($record.code -notin 0,3010) { throw "HPC setup exit code $($record.code)" }
     return [pscustomobject]$record
 }
-

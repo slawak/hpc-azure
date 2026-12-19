@@ -196,4 +196,3 @@ function Restart-LabVM {
     } while ([datetimeoffset]::UtcNow -lt $deadline)
     throw "VM agent did not recover on $Node."
 }
-

@@ -135,4 +135,3 @@ try {
     $rsa.Dispose()
     Remove-Item -LiteralPath $root -Recurse -Force
 }
-
