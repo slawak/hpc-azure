@@ -61,6 +61,14 @@ terraform -chdir=infra validate
 terraform -chdir=infra test -filter=tests/lab.tftest.hcl
 ```
 
+**Optional bei gesperrten Unix-Sockets unter Linux** · [Loopback-Tests](research/loopback.md) laden geprüfte Community-Builds in ein temporäres Verzeichnis. Den folgenden Aufruf in einem isolierten Testsystem ohne Zugangsdaten verwenden. Für eine zusätzliche Validierung mit einer vorhandenen OpenTofu-CLI `-WithOpenTofu` ergänzen.
+
+```powershell
+./agent/tests/Test-ProviderModule.ps1 -LoopbackProviders
+```
+
+Auch `./tests/Run.ps1` und `./agent/tests/Run.ps1` akzeptieren diese Option. Für CI und die Bereitstellung weiterhin die regulären Provider mit der eingecheckten Lockdatei verwenden.
+
 [Prüfprotokoll und zusätzliche Schema-Prüfung](research/pruefstand.md) dokumentieren die lokal getesteten Grenzen. Die optionale Medienprüfung verwendet eine selbst geladene, unveränderte ZIP-Datei. `-CheckAuthenticode` nur unter Windows angeben. Für die zusätzliche SQL-Syntaxprüfung die passende .NET-8-DLL von [Microsoft ScriptDom](https://www.nuget.org/packages/Microsoft.SqlServer.TransactSql.ScriptDom/180.154.0) entpacken und den Pfad übergeben. Weder Medium noch DLL sind im Repository enthalten.
 
 ```powershell

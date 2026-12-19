@@ -1,0 +1,17 @@
+{
+  "tag": "upstream-f8d9ad838b337094",
+  "archiveSha256": {
+    "amd64": "c1fa0e75cc2f874c9082b3778ad10e842579400867f27e123a6f7ab558577ec4",
+    "arm64": "77aeccc97ea8770db0688bcedce269c19601b97e1d8dae3cb60b992386f8b317"
+  },
+  "providers": {
+    "azurerm": {
+      "version": "5.16.0",
+      "sha": "187f8bf14f3854a60d47942ec23f9fd979e011d1"
+    },
+    "random": {
+      "version": "3.9.1",
+      "sha": "b59b1791a688fe2737b5b70ab05fdd0a4190190e"
+    }
+  }
+}

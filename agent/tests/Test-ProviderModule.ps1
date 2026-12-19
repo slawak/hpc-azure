@@ -1,13 +1,34 @@
 #requires -Version 7.4
 # Optional provider-backed validation of the converted module, no Azure credentials.
-# Both providers are mocked. Use a disposable clean CI runner with trusted providers.
+# Both providers are mocked in all lab tests. -LoopbackProviders also checks
+# real Random resources in a disposable, local-only module without Azure.
+# https://slawak.github.io/opentofu-sandbox-enabled/
 [CmdletBinding()]
 param(
     [string]$SchemaPath,
-    [ValidateSet('Standard','VisualStudio50')][string[]]$Edition = @('Standard','VisualStudio50')
+    [ValidateSet('Standard','VisualStudio50')][string[]]$Edition = @('Standard','VisualStudio50'),
+    [switch]$LoopbackProviders,
+    [string]$LoopbackArchive,
+    [switch]$WithOpenTofu
 )
+if ($LoopbackProviders -and $SchemaPath) { throw 'Choose static schema or loopback provider validation.' }
+if ($LoopbackProviders -or $LoopbackArchive -or $WithOpenTofu) {
+    . "$PSScriptRoot/../../tests/Loopback.ps1"
+    Assert-LoopbackOptions $LoopbackProviders
+}
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+if (!$SchemaPath -and !$LoopbackProviders) {
+    # A developer override can defeat readonly lock checks even after init.
+    # Honor normal mirrors, but reject this path for development providers.
+    $cliConfig = if ($env:TF_CLI_CONFIG_FILE) { $env:TF_CLI_CONFIG_FILE }
+        elseif ($IsWindows) { "$env:APPDATA/terraform.rc" } else { "$HOME/.terraformrc" }
+    if ($env:TF_REATTACH_PROVIDERS -or
+        ((Test-Path -LiteralPath $cliConfig -PathType Leaf) -and
+         (Select-String -LiteralPath $cliConfig -Pattern '\bdev_overrides\b' -Quiet))) {
+        throw 'Clear development overrides before the standard provider tests.'
+    }
+}
 $root = [IO.Directory]::CreateTempSubdirectory('hpc-provider-').FullName
 $repo = (Resolve-Path "$PSScriptRoot/../..").Path
 $spec = @{
@@ -37,7 +58,7 @@ function Test-AgentModule {
     # https://developer.hashicorp.com/terraform/language/tests/mocking
     # Reuse the positive lab assertions. Add a profile-specific negative run below.
     # Workspace.Tests also exercises the constraints without external providers.
-    $original = Get-Content -Raw -LiteralPath "$repo/infra/tests/lab.tftest.hcl"
+    $original = $mockSuite
     $start = $original.IndexOf('run "lab_contract"')
     $end = $original.IndexOf('run "reject_placeholder"')
     if ($start -lt 0 -or $end -le $start) { throw 'Upstream Terraform suite layout changed.' }
@@ -107,6 +128,12 @@ run "reject_compute_upgrade" {
         Write-Host "PASS $Edition static schema and mock HCL syntax only. Provider validation and mock apply not requested."
         return
     }
+    $count = if ($Edition -eq 'VisualStudio50') { 2 } else { 1 }
+    if ($LoopbackProviders) {
+        Test-LoopbackModule $context $module 'agent.tftest.hcl' $count
+        if ($Edition -eq 'VisualStudio50') { Test-LoopbackInventory $context $module $mocks }
+        return
+    }
     & terraform "-chdir=$module" init -backend=false -input=false -lockfile=readonly -no-color
     if ($LASTEXITCODE) { throw 'Provider init failed.' }
     & terraform "-chdir=$module" validate -no-color
@@ -115,13 +142,27 @@ run "reject_compute_upgrade" {
     $testLog = & terraform "-chdir=$module" test -no-color
     $code = $LASTEXITCODE
     $testLog | Write-Host
-    $count = if ($Edition -eq 'VisualStudio50') { 2 } else { 1 }
     if ($code -or ($testLog -join "`n") -notmatch "Success! $count passed, 0 failed\.") {
         throw 'Mock-provider suite failed or did not execute all runs.'
     }
 }
 
 try {
+    $mockSuite = Get-Content -Raw -LiteralPath "$repo/infra/tests/lab.tftest.hcl"
+    if ($LoopbackProviders) {
+        . "$repo/agent/access/Operator.Common.ps1"
+        . "$repo/agent/access/Lab.Source.ps1"
+        & "$repo/tests/DependencyPins.Tests.ps1"
+        $sources = Read-LabSource $repo
+        # A reviewed test fixture is essential because terraform test can call
+        # real providers. Never run arbitrary .tftest.hcl files in this mode.
+        $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($mockSuite))
+        if ([Convert]::ToHexString($digest) -ne 'b6b3dca481b59684d344e90475a055d0ec928985868d7fc8a8ad2ef8fb61726c') {
+            throw 'Review the complete Terraform mock fixture before approving its new hash.'
+        }
+        $context = New-LoopbackContext $root $LoopbackArchive -WithOpenTofu:$WithOpenTofu
+        Test-LoopbackBase $context $root $sources $mockSuite
+    }
     foreach ($item in $Edition) { Test-AgentModule -Edition $item }
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
