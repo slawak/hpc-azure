@@ -47,7 +47,15 @@ if ($Consumer) {
             $target = [RSACryptoServiceProvider]::new($settings)
             try {
                 $script:step++
-                $parts = $privateKey.ExportParameters($true)
+                # Map failures to fixed stage codes. Never expose a key, payload or exception.
+                if ($null -eq $privateKey) { exit 51 }
+                try { $parts = $privateKey.ExportParameters($true) }
+                catch {
+                    $failure = $_.Exception.GetBaseException()
+                    if ($failure -is [CryptographicException]) { exit 52 }
+                    if ($failure -is [NotSupportedException]) { exit 53 }
+                    exit 54
+                }
                 try {
                     $script:step++
                     $target.ImportParameters($parts)
@@ -143,6 +151,7 @@ try {
     if ($child.ExitCode -ne 0) {
         # 10 startup, 15 CSR, 20 self-signed, 30 issued. Last digit 1 CSP creation,
         # 2 private parameter export, 3 import, 4 sign/verify. 40 incomplete.
+        # 51 missing key, 52 cryptographic provider, 53 unsupported, 54 other.
         throw "Windows PowerShell PFX bridge failed at stage $($child.ExitCode)."
     }
 } finally {

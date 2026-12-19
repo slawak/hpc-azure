@@ -19,6 +19,11 @@ mock_provider "azurerm" {
 }
 
 mock_provider "random" {
+  # Only the offline mock. AzureRM checks Windows complexity even for a test VM.
+  mock_resource "random_password" {
+    defaults = { result = "MockOnly-0123456789-abcdefgh-XYZ" }
+  }
+
   mock_resource "random_id" {
     defaults = { hex = "1234abcd" }
   }
