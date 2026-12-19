@@ -1,0 +1,40 @@
+locals {
+  lab_id     = "${var.prefix}-${random_id.lab.hex}"
+  admin_user = "hpclabadmin"
+  tags = {
+    purpose = "HPC Pack 2019 disposable lab"
+    lab_id  = local.lab_id
+    build   = "6.3.8364"
+  }
+
+  # These computer names are also the PowerShell inventory keys.
+  nodes = {
+    HN01 = "10.77.0.10"
+    CN01 = "10.77.0.11"
+    CN02 = "10.77.0.12"
+  }
+  sql_private_ip = "10.77.1.10"
+}
+
+resource "random_id" "lab" {
+  byte_length = 4
+}
+
+resource "azurerm_resource_group" "lab" {
+  name     = "rg-${local.lab_id}"
+  location = var.location
+  tags     = local.tags
+}
+
+# Sensitive output masking does not encrypt Terraform state.
+# https://developer.hashicorp.com/terraform/language/manage-sensitive-data
+resource "random_password" "lab" {
+  for_each = toset(concat(keys(local.nodes), ["pfx", "job"]))
+
+  length           = 32
+  min_lower        = 4
+  min_upper        = 4
+  min_numeric      = 4
+  min_special      = 2
+  override_special = "_!-+"
+}

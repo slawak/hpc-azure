@@ -1,0 +1,26 @@
+# Local state and evidence include passwords, PFX and subscription-specific data.
+.lab/
+.terraform/
+*.tfstate*
+*.tfplan
+*.plan
+*.auto.tfvars*
+*.tfvars
+*.tfvars.json
+*.tfbackend
+*.pfx
+*.p12
+*.key
+*.pem
+*.cer
+*.zip
+*.exe
+*.msi
+*.log
+.env*
+crash.*
+.DS_Store
+.vscode/
+.idea/
+__pycache__/
+

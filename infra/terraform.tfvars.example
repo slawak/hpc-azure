@@ -1,0 +1,7 @@
+# Copy to terraform.tfvars and replace the placeholder before planning.
+subscription_id = "00000000-0000-0000-0000-000000000000"
+# location      = "westeurope"
+# prefix        = "hpc8364"
+# vm_size       = "Standard_D4s_v5"
+# image_version = "latest"
+# sql_admin_name = "HpcLabOperator"
