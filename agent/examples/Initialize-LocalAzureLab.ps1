@@ -7,9 +7,8 @@
     CLI login. The agent's copy of this script has no access to the operator record.
     Stop the agent before modifying or removing its Azure handoff.
 .PARAMETER LifetimeMinutes
-    The certificate defaults to 360 minutes from Granting, allowing time for
-    handoff and a four-hour run including cleanup. Reuse the original lifetime
-    when resuming Prepare.
+    Certificate lifetime from Granting in minutes (60 to 480, default 360).
+    Reuse the original lifetime when resuming Prepare.
 .PARAMETER ResourceGroupName
     Exact deployment group to create during Prepare. Omit for a generated name.
     The authorization probe uses the separate, existing BoundaryResourceGroup.
@@ -23,7 +22,7 @@ param(
     [ValidatePattern('\A[a-z][a-z0-9]{1,14}\z')][string]$Prefix = 'hpcwsl',
     [ValidatePattern('\A[a-z][a-z0-9]{2,28}\z')][string]$Location = 'swedencentral',
     [ValidatePattern('\AStandard_[A-Za-z0-9_]{2,48}\z')][string]$VmSize = 'Standard_D4s_v5',
-    [ValidateRange(60,360)][int]$LifetimeMinutes = 360,
+    [ValidateRange(60,480)][int]$LifetimeMinutes = 360,
     [ValidatePattern('\Arg-[a-z0-9][a-z0-9-]{0,86}\z')][string]$ResourceGroupName,
     [ValidatePattern('\A[a-z0-9][a-z0-9-]{0,89}\z')][string]$BoundaryResourceGroup = 'rg-hpc-test',
     [string]$ConfirmLab,
