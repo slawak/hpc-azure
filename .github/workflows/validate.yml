@@ -64,6 +64,20 @@ jobs:
           terraform -chdir=infra test -filter="$suite" -no-color | tee "$log"
           grep -Fxq 'Success! 5 passed, 0 failed.' "$log"
 
+      - name: Validate the separate McmStandard24 Terraform profile with mocks
+        shell: bash
+        run: |
+          terraform -chdir=mcm/infra fmt -check -diff -recursive
+          terraform -chdir=mcm/infra init -backend=false -lockfile=readonly -input=false -no-color
+          terraform -chdir=mcm/infra validate -no-color
+          suite=tests/profile.tftest.hcl
+          for provider in azurerm random; do
+            grep -Fq "mock_provider \"$provider\" {" "mcm/infra/$suite"
+          done
+          log="$RUNNER_TEMP/mcm-mocks.log"
+          terraform -chdir=mcm/infra test -filter="$suite" -no-color | tee "$log"
+          grep -Fxq 'Success! 5 passed, 0 failed.' "$log"
+
   powershell:
     strategy:
       fail-fast: false
@@ -84,6 +98,9 @@ jobs:
           $version = $PSVersionTable.PSVersion
           if ($version.Major -ne 5 -or $version.Minor -ne 1) { throw 'Expected Windows PowerShell 5.1' }
           $files = @(Get-ChildItem -LiteralPath ./src/guest -Filter '*.ps1' -File -Recurse)
+          $paths = @('./mcm/guest','./mcm/site','./mcm/orchestration','./mcm/common')
+          $files += @(Get-ChildItem -LiteralPath $paths -Filter '*.ps1' -File | Where-Object Name -NotMatch 'Tests?\.')
+          $files += @(Get-Item ./mcm/Invoke-Step.ps1, ./mcm/Invoke-Worker.ps1, ./mcm/bootstrap/Join.ps1, ./mcm/pki/Import-CertDrop.ps1)
           if (!$files.Count) { throw 'No guest scripts found' }
           foreach ($file in $files) {
             $tokens = $errors = $null
@@ -97,6 +114,7 @@ jobs:
         run: |
           if ($PSVersionTable.PSVersion.Major -ne 7) { throw 'Expected PowerShell 7' }
           ./tests/Run.ps1
+          ./mcm/tests/Run.ps1
 
   # A single stable required check, including both OSes and Dependabot PRs.
   # https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks
