@@ -18,7 +18,7 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Domain','CaTest','Install','Test','Rotate','Rollback','Retire','All','RotateCa','RollbackCa')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Domain','CaTest','Install','Test','Workloads','Rotate','Rollback','Retire','All','RotateCa','RollbackCa')][string]$Action,
     [Parameter(Mandatory)][ValidatePattern('^[a-z0-9-]{3,48}$')][string]$LabId,
     [ValidateSet('SelfSigned','Adcs')][string]$CertificateMode,
     [switch]$PrepareCaInParallel,

@@ -1,0 +1,86 @@
+20 December 2026 UTC | Selected events, paraphrased unless quoted
+Operator logs, numeric exit codes unavailable
+08:43:05 Check    Probe access denied, scoped inventory 0
+08:43:23 Plan     44 additions, no changes or deletions
+08:44:10 Apply    "Apply complete! Resources: 44 added, 0 changed, 0 destroyed."
+08:48:39 Check    Probe access denied, scoped inventory 34
+
+Agent continuation
+09:31:11 Domain   Launcher started, boundary check passed
+09:31:25          HPC Domain, DC01 promotion requested
+09:38:15 DC01     Promote required reboot, new boot confirmed 09:40:23
+09:41:30 DC01     Directory ready, quota 0
+09:44:29 HN01     DomainJoin, new boot 09:46:26, Member ready 09:47:25
+09:49:34 CN01     DomainJoin, new boot 09:51:30, Member ready 09:52:28
+09:56:17 CN02     DomainJoin, new boot 09:58:12, Member ready 09:59:29
+10:00:38 DC01     Seal succeeded, DirectoryCheck sealed and quota 0 at 10:01:44
+10:02:43 HN01     DomainCheck HPCLAB\hpcsetup secure channel true, SQL 10.77.1.10
+10:03:37 CN01     Same checks passed
+10:04:48 CN02     Same checks passed, Domain state domain, exit 0
+10:05:02 InstallWithCaPrep started. Entra-only administrator, TLS 1.2, Proxy,
+         public SQL disabled, endpoint approved, five effective NSGs passed.
+10:09:28 Domain checks passed again
+10:10:22 CN01     SQL isolated (timeout)
+10:11:26 CN02     SQL isolated (timeout)
+10:13:48 HN01     SqlProbe empty=7 imds=true sql_ip=10.77.1.10
+         HN01     Stage v1 failed, MethodInvocationException at dispatch line 639
+10:15:57 DC01     PKI audit before CA installation
+10:23:50 DC01     PKI audit repeated, CA01 CaInstall recorded
+10:24:52 CA01     CaCheck succeeded
+10:26:07 CA01     CaIssue line 477, leaf consistency check failed. CA preparation
+                  ready=false. InstallWithCaPrep exit 1. No pending commands.
+10:26:35 Install  Same journal, private numeric stack and exception diagnostics
+10:33:34 Install  Exit 1. Stage base exception 0x80090014 at GetRSAPrivateKey.
+10:34:22 Install  Explicit provider in encrypted key bag, v1 thumbprint unchanged.
+10:41:27          Exit 1. Stage failed on UserKeySet import, 0x80070002.
+10:41:33 Install  Temporary MachineKeySet import with explicit provider.
+10:48:57 HN01     Stage v1 succeeded, original thumbprint retained.
+10:49:52 HN01     Prepare databases=7 managed_identity=true persisted=false
+10:50:07 HN01     Setup execution started
+11:06:29 HN01     Setup v1 code 0
+11:07:26 HN01     HN 6.3.8364.0 validation=2 firewall=true
+11:08:30 HN01     Check v1 passed
+11:09:24 HN01     Verify databases=7 persisted=true managed_identity=true
+11:10:29 Install  Exit 1. Configure failed at Get-HpcNetworkTopology
+11:12    HN01     Read-only diagnostic exit 0. Head Offline, ComputeNode and BrokerNode
+                  roles. "Network topology has not been set."
+11:12:19 Install  Resumed with explicit handling of the unset topology error
+11:20:00 HN01     Health, Check and Verify passed again without setup
+11:22:16 HN01     Configure passed
+11:24:15 CN01     Stage v1, Setup 0 at 11:26:29, Health 11:27:47, Check 11:28:44
+11:31:02 CN02     Stage v1, Setup 0 at 11:33:21, Health 11:34:15, Check 11:35:17
+11:39:01 Install  Exit 1. Join timed out before template assignment.
+11:40–41 HN01     Two inventory diagnostics exit 0. Unknown computes with correct
+                  FQDNs and no management IP, domain or template. Offline head role None.
+11:43:43 HN01     Join succeeded after adding DNS address verification
+11:45:47 HN01     Jobs 1 and 2 passed. Targeted Install continuation exit 0, phase v1.
+11:45:54          HPC Rotate
+11:47:41 HN01     Stage v2, CN01 at 11:49:49, CN02 at 11:51:30
+11:52:32 HN01     Drain passed
+11:53:29 CN01     Switch v2, changed boot confirmed 11:55:38
+11:56:31 CN02     Switch v2, changed boot confirmed 11:58:36
+11:59:50 HN01     Switch v2, changed boot confirmed 12:01:50
+12:03:05 HN01     Health passed including HpcScheduler and HpcManagement
+12:03:34 Azure    VM running and provisioning Succeeded on all five VMs
+12:04:20 HN01     Check v2 passed including cluster binding
+12:05:25 CN01     Health passed, Check v2 at 12:06:07
+12:07:26 CN02     Health passed, Check v2 at 12:08:27
+12:09:19 HN01     Verify passed on seven databases
+12:10:19 HN01     Resume passed
+12:11:18 HN01     Jobs 3 and 4 passed, Rotate exit 0, phase v2
+12:11:29 Test     Independent controller invocation, reopened v2
+12:18:58          Directory, health and binding checks passed on all relevant hosts
+12:19:49 HN01     Verify databases=7 managed_identity=true persisted=true
+12:21:52 HN01     Jobs 5 and 6 passed, Test exit 0, v2
+12:22:03 Workloads started in phase v2
+12:23:59 Job 7    Automatic, CN01, square of 1 verified
+12:24:51 Job 8    Multi, 8/8 correct, CN01 4, CN02 4
+12:25:51 Job 9    Sweep, 32/32 correct, CN01 16, CN02 16
+                  Workloads exit 0. No pending commands in either journal.
+12:26:01 Destroy  Started within the existing operator-owned group
+12:29:04 Destroy  Exit 0. "Apply complete! Resources: 0 added, 0 changed, 44 destroyed."
+                  Scoped group empty. Managed Terraform instances 0.
+12:29:13          Fresh certificate login succeeded. ARM resource count 0, VMs 0.
+12:29:18 Check    Exit 0. "PASS Infra lab read and explicit probe group denial."
+                  "Lab resources in the scoped inventory: 0."
+                  No pending commands in either controller journal.

@@ -9,7 +9,7 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [Parameter(Mandatory)][ValidateSet('Probe','TestProviders','Check','Initialize','Plan','Apply','Domain','CaTest',
-        'Install','InstallWithCaPrep','Test','Rotate','Rollback','RotateCa','RollbackCa','Retire','All','Destroy','Full')][string]$Action
+        'Install','InstallWithCaPrep','Test','Workloads','Rotate','Rollback','RotateCa','RollbackCa','Retire','All','Destroy','Full')][string]$Action
 )
 
 Set-StrictMode -Version Latest

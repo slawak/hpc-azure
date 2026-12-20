@@ -285,8 +285,29 @@ function Switch-LabGeneration {
 }
 
 function Invoke-LabWorkflow {
-    param($Context,[ValidateSet('Domain','CaTest','All','Install','Test','Rotate','Rollback','Retire','RotateCa','RollbackCa')][string]$Action)
+    param($Context,[ValidateSet('Domain','CaTest','All','Install','Test','Workloads','Rotate','Rollback','Retire','RotateCa','RollbackCa')][string]$Action)
     $state = $Context.Journal
+    if ($Action -eq 'Workloads') {
+        if ($state.phase -notin 'v1','v2','v3') { throw 'Workloads requires a stable installation.' }
+        foreach ($mode in 'Automatic','Multi','Sweep') {
+            $config = Get-PhaseConfig $Context HN01 Job $state.phase
+            $config.workload = $mode
+            Write-Host "[$($state.phase)] HN01/Workloads/$mode"
+            Connect-LabGuest $Context HN01 $config
+            $result = Invoke-GuestCommand $Context HN01 $config @{job_password=$Context.Credentials.job_password}
+            $count = @{Automatic=1; Multi=8; Sweep=32}[$mode]
+            if ($result.mode -ne $mode -or $result.scheduler -ne 'HN01' -or
+                $result.job_id -le 0 -or $result.job_id -in $state.jobIds -or $result.state -ne 'Finished' -or
+                $result.identity -ne 'HPCLAB\hpcjob' -or @($result.results).Count -ne $count) {
+                throw 'Invalid workload evidence.'
+            }
+            $state.jobIds += [long]$result.job_id
+            Save-LabJournal $Context
+            Write-LabEvent $Context HN01 Workloads $result
+            Write-Host "$mode job $($result.job_id) passed with $count results."
+        }
+        return
+    }
     if ($Action -in 'Domain','Install','All' -and $state.phase -eq 'joining') {
         Initialize-LabDomain $Context
         if ($Action -eq 'Domain') { return }

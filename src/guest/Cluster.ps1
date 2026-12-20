@@ -66,7 +66,13 @@ function Initialize-LabHead {
     if ($nic.Count -ne 1) { throw 'Expected exactly one head NIC matching Terraform.' }
     $nodes = Get-LabInventory $Config
     if (-not $nodes.ContainsKey('HN01')) { throw 'Missing head in HPC inventory.' }
-    if ((Get-HpcNetworkTopology -Scheduler HN01) -ne 'Enterprise') {
+    # A fresh 8364 head reports the unset topology as a terminating error.
+    try { $topology = Get-HpcNetworkTopology -Scheduler HN01 }
+    catch {
+        if ($_.Exception.Message -cne 'Network topology has not been set.') { throw }
+        $topology = $null
+    }
+    if ($topology -ne 'Enterprise') {
         $null = Set-HpcNetwork -Scheduler HN01 -Topology Enterprise -Enterprise $nic[0].Description -EnterpriseFirewall $true
         Wait-LabHpc 'enterprise topology' { (Get-HpcNetworkTopology -Scheduler HN01) -eq 'Enterprise' }
     }
@@ -115,14 +121,23 @@ function Test-LabComputeInventory {
     foreach ($name in 'CN01','CN02') {
         $node = $Nodes[$name]
         if ($node.NodeState -in 'Rejected','Removing','NotDeployed') { throw "Invalid state on $name." }
-        if (!$node.ManagementIpAddress) { return $false }
         $fqdn = [string]$node.FullyQualifiedDnsName
         $domain = [string]$node.DomainName
         if (($fqdn -and $fqdn.TrimEnd('.') -ne "$name.hpc.test") -or
-            ($domain -and $domain -notin 'HPCLAB','hpc.test')) {
+            ($domain -and $domain -notin 'HPCLAB','hpc.test',"CN=$name,OU=HPC,DC=hpc,DC=test")) {
             throw "Unexpected AD identity on $name."
         }
         if (!$fqdn -and !$domain) { return $false }
+        # Enterprise-only 8364 nodes can have no management network address.
+        # Require the scheduler FQDN and independently verify its sole A record.
+        if (!$node.ManagementIpAddress) {
+            if (!$fqdn) { return $false }
+            $addresses = @(Resolve-DnsName -Name "$name.hpc.test" -Type A -DnsOnly -ErrorAction Stop |
+                Where-Object { $_.Type -eq 'A' } | ForEach-Object { $_.IPAddress })
+            if ($addresses.Count -ne 1 -or $addresses[0] -ne $Config.private_ips.$name) {
+                throw "Unexpected DNS management address for $name."
+            }
+        }
         if (!$node.Template) {
             if (!$AllowUnassigned) { return $false }
             if ($node.NodeRole -notin 'None','ComputeNode') { throw "Unexpected role on unassigned $name." }
@@ -243,6 +258,80 @@ function Invoke-LabHostnameJob {
     }
 }
 
+# The scheduler selects hosts. Only the resource count is supplied.
+function Invoke-LabScheduledWork {
+    param($Config, [pscredential]$Credential, [ValidateSet('Automatic','Multi','Sweep')]$Mode)
+    $inventory = Get-LabInventory $Config
+    if (!(Test-LabMembers $Config Online $inventory)) { throw 'Cluster not ready to run jobs.' }
+    $services = @{}
+    foreach ($name in 'HpcScheduler','HpcManagement') {
+        $services[$name] = [string](Get-Service $name).Status
+        if ($services[$name] -ne 'Running') { throw 'Head service stopped.' }
+    }
+    $count = @{ Automatic=1; Multi=8; Sweep=32 }[$Mode]
+    $size = if ($count -eq 1) { '1' } else { '2' }
+    $job = New-HpcJob -Scheduler HN01 -Name "lab-$Mode" -NumNodes $size -RunTime '0:5:0'
+    # Only the parameter placeholder is an asterisk. Each task returns its own input and square.
+    $probe = 'powershell.exe -NoLogo -NoProfile -NonInteractive -Command "$i=INDEX; hostname.exe; whoami.exe; $i; [math]::Pow($i,2)"'
+    if ($Mode -eq 'Sweep') {
+        $null = Add-HpcTask -Scheduler HN01 -Job $job -NumNodes '1' -Parametric -Start 1 -End $count -Increment 1 -CommandLine ($probe.Replace('INDEX','*'))
+    } else {
+        foreach ($index in 1..$count) {
+            $null = Add-HpcTask -Scheduler HN01 -Job $job -NumNodes '1' -CommandLine ($probe.Replace('INDEX',[string]$index))
+        }
+    }
+    $null = Submit-HpcJob -Scheduler HN01 -Job $job -Credential $Credential
+    $jobId = [int]$job.Id
+    if ($jobId -le 0) { throw 'Missing job ID.' }
+    try {
+        Wait-LabHpc "scheduled job $jobId" {
+            (Get-HpcJob -Scheduler HN01 -Id $jobId).State -in 'Finished','Failed','Canceled'
+        } -Seconds 320
+    } catch {
+        $null = Stop-HpcJob -Scheduler HN01 -Id $jobId -Confirm:$false -ErrorAction SilentlyContinue
+        throw
+    }
+    $finished = Get-HpcJob -Scheduler HN01 -Id $jobId
+    if ($finished.State -ne 'Finished' -or $finished.RunAsUser -notin 'HPCLAB\hpcjob','hpcjob@hpc.test') {
+        throw 'Scheduled job did not finish under the job account.'
+    }
+    $tasks = @(Get-HpcTask -Scheduler HN01 -JobId $jobId)
+    # Get-HpcTask also returns the parent of a parametric sweep.
+    if ($Mode -eq 'Sweep' -and $tasks.Count -eq ($count+1)) {
+        $tasks = @($tasks | Where-Object { [string]$_.Output -match '\S' })
+    }
+    $rows = @(Confirm-LabScheduledTasks $tasks $count)
+    [pscustomobject]@{
+        mode=$Mode; job_id=$jobId; state=[string]$finished.State; identity='HPCLAB\hpcjob'
+        scheduler=$env:COMPUTERNAME; services=$services; head_role=[string]$inventory.HN01.NodeRole
+        head_state=[string]$inventory.HN01.NodeState; results=$rows
+        computes=@(foreach ($n in 'CN01','CN02') {
+            @{name=$n; state=[string]$inventory[$n].NodeState; health=[string]$inventory[$n].HealthState}
+        })
+    }
+}
+
+function Confirm-LabScheduledTasks {
+    param($Tasks,[int]$Count)
+    if ($Tasks.Count -ne $Count) { throw 'Unexpected task count.' }
+    $seen = @{}
+    $hosts = @{}
+    foreach ($task in $Tasks) {
+        $lines = ([string]$task.Output).Trim() -split '\r?\n'
+        if ($task.State -ne 'Finished' -or $null -eq $task.ExitCode -or $task.ExitCode -ne 0 -or
+            $lines.Count -ne 4 -or $lines[0] -notin 'CN01','CN02' -or $lines[1] -ne 'HPCLAB\hpcjob' -or
+            ([string]$task.AllocatedNodes).Trim() -ne $lines[0] -or $lines[2] -notmatch '^[1-9][0-9]?$') {
+            throw 'Invalid task completion, identity or placement.'
+        }
+        $i = [int]$lines[2]
+        if ($i -gt $Count -or $seen[$i] -or $lines[3] -ne [string]($i*$i)) { throw 'Invalid calculation or duplicate input.' }
+        $seen[$i] = $true
+        $hosts[$lines[0]] = $true
+        [pscustomobject]@{input=$i; square=[int]$lines[3]; node=$lines[0]; exit=$task.ExitCode}
+    }
+    if ($Count -gt 1 -and $hosts.Count -ne 2) { throw 'Work did not span both compute nodes.' }
+}
+
 function Invoke-LabCluster {
     [CmdletBinding()]
     param(
@@ -273,6 +362,9 @@ function Invoke-LabCluster {
             if (-not (Test-LabJobCacheDisabled)) { throw 'Job credential cache enabled.' }
             $password = $Secrets.job_password
             $cred = [pscredential]::new('HPCLAB\hpcjob', $password)
+            if ($Config.PSObject.Properties['workload']) {
+                return Invoke-LabScheduledWork $Config $cred $Config.workload
+            }
             $results = foreach ($target in 'CN01','CN02') {
                 if (-not (Test-LabMembers $Config Online)) { throw 'Cluster not ready to run jobs.' }
                 Invoke-LabHostnameJob -Target $target -Credential $cred
