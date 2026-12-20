@@ -123,6 +123,7 @@ Assert-Rejection { $data.plan.nodeSizes.CN02='Standard_E8s_v5' } '*CN02*' -Offli
 Assert-Rejection { $data.plan.vmSizes=@($small) } '*vmSizes*' -Offline
 Assert-Rejection { $data.plan.maxRunUsd=11.86 } '*exceeds*' -Offline
 Assert-Rejection { $data.plan.remainingUsd=11.86 } '*exceeds*' -Offline
+Assert-Rejection { $data.plan.remainingUsd=11.8699 } '*exceeds*' -Offline
 Assert-Rejection { $data.plan.maxRunUsd=13 } '*maxRunUsd*' -Offline
 Assert-Rejection { $data.plan.remainingUsd=[double]::NaN } '*remainingUsd*' -Offline
 Assert-Rejection { $data.plan.remainingUsd='50' } '*remainingUsd*' -Offline

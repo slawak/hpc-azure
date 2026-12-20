@@ -8,10 +8,16 @@ function Read-LabSource {
     $pins = Get-Content -Raw -LiteralPath "$PSScriptRoot/Lab.files.json" | ConvertFrom-Json -AsHashtable
     $reviewedUpdates = @(
         '.gitignore'
+        'Invoke-Lab.ps1'
+        'src/Azure.ps1'
+        'src/guest/Authority.ps1'
         'src/guest/Certificates.ps1'
+        'src/guest/Forest.ps1'
         'infra/.terraform.lock.hcl'
+        'infra/variables.tf'
         'infra/versions.tf'
         'infra/compute.tf'
+        'infra/security.tf'
         'infra/sql.tf'
     )
     $result = @{}

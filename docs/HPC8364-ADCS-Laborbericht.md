@@ -45,7 +45,7 @@ Microsoft verlangt im [AD-Szenario](https://learn.microsoft.com/en-us/powershell
 
 ### Leistungsbedarf und laufende Kosten
 
-Standard sind vier `Standard_D4s_v5` in `westeurope`. Mindestens 16 freie vCPUs der Familie und der Region einplanen. Den englischen Gen2-Image-Stand für wiederholbare Läufe nach der Verfügbarkeitsprüfung festsetzen. `latest` ist für die Erkundung voreingestellt. Secure Boot und vTPM sind aktiviert.
+Standard sind vier `Standard_D4s_v5` in `swedencentral`. Mindestens 16 freie vCPUs der Familie und der Region einplanen. Den englischen Gen2-Image-Stand für wiederholbare Läufe nach der Verfügbarkeitsprüfung festsetzen. `latest` ist für die Erkundung voreingestellt. Secure Boot und vTPM sind aktiviert.
 
 Sieben SQL-Datenbanken, NAT-Gateway, IP, Private Endpoint, DNS, VM-Datenträger und Datenverkehr einzeln im [Preiskalkulator](https://azure.microsoft.com/pricing/calculator/) prüfen. Die drei Gäste laden zusammen rund 3,91 GB Installationsarchive. Eine ausgeschaltete VM beendet die übrigen Kosten nicht. Ein automatischer Abbau ist nicht eingerichtet.
 

@@ -96,6 +96,15 @@ run "lab_contract" {
 
   assert {
     condition = (
+      output.lab.location == "swedencentral" &&
+      azurerm_mssql_server.lab.location == output.lab.location &&
+      alltrue([for vm in azurerm_windows_virtual_machine.node : vm.location == output.lab.location])
+    )
+    error_message = "The default lab, SQL server and all four VMs must use Sweden Central."
+  }
+
+  assert {
+    condition = (
       output.lab.lab_id == "hpcad8364-1234abcd" &&
       output.lab.sql_admin == "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" &&
       output.lab.head_principal_id == azurerm_windows_virtual_machine.node["HN01"].identity[0].principal_id &&
@@ -208,6 +217,16 @@ run "lab_contract" {
       ])
     )
     error_message = "The cluster subnet must reject non-cluster inbound traffic and use explicit egress."
+  }
+
+  assert {
+    condition = anytrue([for r in azurerm_network_security_group.nodes.security_rule :
+      r.name == "AllowActivation" && r.direction == "Outbound" && r.access == "Allow" &&
+      r.protocol == "Tcp" && r.destination_port_range == "1688" &&
+      r.source_address_prefixes == toset(values(local.nodes)) &&
+      r.destination_address_prefixes == toset(["20.118.99.224", "40.83.235.53"])
+    ])
+    error_message = "Windows activation must target the two Azure KMS addresses over TCP 1688."
   }
 
   assert {

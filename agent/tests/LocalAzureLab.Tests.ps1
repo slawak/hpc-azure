@@ -29,7 +29,7 @@ function Invoke-FixtureAz {
     $appUri = "https://graph.microsoft.com/v1.0/applications/$($plan.applicationId)"
     $operation = $args[0..3] -join ' '
     if ($operation -ceq 'ad app list --filter') {
-        if ($args[4] -cne "id eq '$($plan.applicationId)'") { throw 'Expected an application object ID lookup.' }
+        if ($args[4] -cne "appId eq '$($plan.clientId)'") { throw 'Expected an application lookup by client ID.' }
         $apps = @(if ($mock.application) {
             @{id=$plan.applicationId; appId=$plan.clientId; displayName=$mock.applicationName; signInAudience='AzureADMyOrg'}
         })

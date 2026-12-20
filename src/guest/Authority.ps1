@@ -91,8 +91,13 @@ function Confirm-AuthorityPolicy {
     $ca = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("$path\$active",[bool]$Initialize)
     try {
         $exitName = 'CertificateAuthority_MicrosoftDefault.Exit'
-        $enabled = @(Get-ItemPropertyValue "HKLM:\$path\$active\ExitModules" -Name Active)
-        if (($enabled -join ',') -ne $exitName) { throw 'Unexpected CA exit module.' }
+        $exitModules = $ca.OpenSubKey('ExitModules')
+        if (!$exitModules) { throw 'Missing CA exit module settings.' }
+        try { $enabled = $exitModules.GetValue('Active') }
+        finally { $exitModules.Dispose() }
+        if ($enabled -isnot [string[]] -or $enabled.Count -ne 1 -or $enabled[0] -ne $exitName) {
+            throw 'Unexpected CA exit module.'
+        }
         $exitKey = $ca.OpenSubKey("ExitModules\$exitName",[bool]$Initialize)
         try {
             # No certificate publication by exit module, in particular no EXITPUB_ACTIVEDIRECTORY.

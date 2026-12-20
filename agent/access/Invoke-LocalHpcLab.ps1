@@ -15,6 +15,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+$env:AZURE_CORE_COLLECT_TELEMETRY = 'no'
+# The local sandbox allows Azure management and sign-in endpoints. The guest
+# can obtain its managed identity client ID from IMDS.
+$env:HPC_LAB_SKIP_DIRECTORY_LOOKUP = '1'
 . "$PSScriptRoot/Operator.Common.ps1"
 . "$PSScriptRoot/LocalHpc.Common.ps1"
 . "$PSScriptRoot/Access.Model.ps1"
@@ -60,14 +64,10 @@ if ($Action -eq 'Probe') {
         [Net.Sockets.AddressFamily]::Unix, [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Unspecified)
     try { $socket.Bind([Net.Sockets.UnixDomainSocketEndPoint]::new($socketPath)) }
     finally { $socket.Dispose(); [IO.File]::Delete($socketPath) }
-    # Even "az version" writes CLI metadata into AZURE_CONFIG_DIR.
-    # Keep the provisioning cache empty until the operator prepares it.
-    $probeCache = Join-Path $paths.Scratch ("az-version-" + [guid]::NewGuid().ToString('N'))
-    New-OperatorDirectory $probeCache
-    try {
-        $env:AZURE_CONFIG_DIR = $probeCache
-        & /usr/bin/az version --query '"azure-cli"' -o tsv
-    } finally { Remove-Item -LiteralPath $probeCache -Recurse -Force }
+    # On a fresh cache, even "az version" checks for updates over the network.
+    # Read the installed package metadata without initializing the sign-in cache.
+    $null = Get-Command /usr/bin/az -CommandType Application
+    & /opt/az/bin/python3 -I -c 'from importlib.metadata import version; print(version("azure-cli"))'
     Write-Output "PowerShell $($PSVersionTable.PSVersion), Terraform $version, private Unix socket available."
     return
 }
@@ -136,7 +136,7 @@ try {
     $env:ARM_SUBSCRIPTION_ID = $manifest.subscriptionId
     $env:ARM_TENANT_ID = $manifest.tenantId
     $env:ARM_CLIENT_ID = $manifest.clientId
-    $env:ARM_USE_CLI = 'true'
+    $env:ARM_USE_CLI = 'false'
     $env:ARM_USE_MSI = 'false'
     $env:ARM_USE_OIDC = 'false'
     & "$PSScriptRoot/Test-AgentBoundary.ps1" -Manifest $paths.Manifest
@@ -175,13 +175,34 @@ try {
     if (Test-Path -LiteralPath $diagnostics) { $null = Get-OperatorPath $diagnostics -OutsideGit }
     # Keep detailed provider output private. It can contain data from state.
     function Invoke-LabTerraform([string[]]$Arguments, [switch]$ReadJson) {
+        # CLI auth can report the CLI application's ID instead of the lab principal's.
+        # Only plan and apply need the private key for AzureRM authentication.
+        $authenticate = $Arguments[0] -in 'plan','apply'
         try {
+            if ($authenticate) {
+                $pem = Get-OperatorPath "$($paths.Auth)/certificate.pem" -OutsideGit
+                Assert-OperatorPrivate $pem
+                $password = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+                $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPemFile($pem)
+                try {
+                    $bundle = $certificate.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pkcs12, $password)
+                    try { $env:ARM_CLIENT_CERTIFICATE = [Convert]::ToBase64String($bundle) }
+                    finally { [Array]::Clear($bundle) }
+                } finally { $certificate.Dispose() }
+                $env:ARM_CLIENT_CERTIFICATE_PASSWORD = $password
+            }
             if ($ReadJson) {
                 $result = & $terraform "-chdir=$module" @Arguments 2>> $diagnostics
                 return ($result -join "`n") | ConvertFrom-Json -AsHashtable -Depth 100
             }
             & $terraform "-chdir=$module" @Arguments *>> $diagnostics
         } catch { throw "Terraform $($Arguments[0]) failed. Review private diagnostics at $diagnostics." }
+        finally {
+            if ($authenticate) {
+                $env:ARM_CLIENT_CERTIFICATE = $null
+                $env:ARM_CLIENT_CERTIFICATE_PASSWORD = $null
+            }
+        }
     }
 
     function Initialize-LabTerraform {

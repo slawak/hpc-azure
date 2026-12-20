@@ -14,7 +14,7 @@ param(
     [Parameter(Mandatory)][guid]$SubscriptionId,
     [Parameter(Mandatory)][guid]$TenantId,
     [ValidatePattern('\A[a-z][a-z0-9]{1,14}\z')][string]$Prefix = 'hpcwsl',
-    [ValidatePattern('\A[a-z][a-z0-9]{2,28}\z')][string]$Location = 'westeurope',
+    [ValidatePattern('\A[a-z][a-z0-9]{2,28}\z')][string]$Location = 'swedencentral',
     [ValidatePattern('\AStandard_[A-Za-z0-9_]{2,48}\z')][string]$VmSize = 'Standard_D4s_v5',
     [ValidateRange(60,360)][int]$LifetimeMinutes = 180,
     [ValidatePattern('\A[a-z0-9][a-z0-9-]{0,89}\z')][string]$BoundaryResourceGroup = 'rg-hpc-test',
@@ -58,7 +58,9 @@ function Save-LocalControl {
 
 function Find-LocalApplication {
     # The generated name is only for recovering an app created before its IDs were saved.
-    $filter = if ($record.applicationId) { "id eq '$($record.applicationId)'" }
+    # Azure CLI resolves an id filter as a single-object GET, which fails for a
+    # deleted application. An appId filter returns an empty list on revocation retries.
+    $filter = if ($record.applicationId) { "appId eq '$($record.clientId)'" }
               else { "displayName eq '$applicationName'" }
     $apps = @(Invoke-SetupAz @('ad','app','list','--filter',$filter))
     if ($apps.Count -gt 1) { throw 'The application lookup is ambiguous.' }

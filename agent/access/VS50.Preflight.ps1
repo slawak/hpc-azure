@@ -31,6 +31,16 @@ function Get-VS50Estimate($Plan) {
     return [pscustomobject]@{ cores = $cores; hourlyUsd = $hourly; runUsd = $run }
 }
 
+function ConvertTo-VS50Decimal($Value) {
+    # ConvertFrom-Json returns fractional numbers as doubles. A direct decimal
+    # cast can carry binary rounding error into an exact credit comparison.
+    if ($Value -is [double]) {
+        $culture = [Globalization.CultureInfo]::InvariantCulture
+        return [decimal]::Parse($Value.ToString('R', $culture), [Globalization.NumberStyles]::Float, $culture)
+    }
+    return [decimal]$Value
+}
+
 function Assert-VS50Money($Value, $Minimum, $Maximum, $Label) {
     if (($Value -isnot [int] -and $Value -isnot [long] -and $Value -isnot [decimal] -and $Value -isnot [double]) -or
         ![double]::IsFinite($Value) -or $Value -lt $Minimum -or $Value -gt $Maximum) {
@@ -117,7 +127,7 @@ function Assert-VS50Preflight($Plan,$Paths) {
     }
     Assert-VS50Money $Plan.maxRunUsd 1 12 'maxRunUsd'
     Assert-VS50Money $Plan.remainingUsd 0.01 50 'remainingUsd'
-    if ($cost.runUsd -gt [decimal]$Plan.maxRunUsd -or $cost.runUsd -gt [decimal]$Plan.remainingUsd) {
+    if ($cost.runUsd -gt (ConvertTo-VS50Decimal $Plan.maxRunUsd) -or $cost.runUsd -gt (ConvertTo-VS50Decimal $Plan.remainingUsd)) {
         throw "VS50 estimated USD $($cost.runUsd) exceeds the run allowance or manually confirmed credit."
     }
 

@@ -31,7 +31,7 @@ $launcher = $sandbox.LocalLabLauncher
 
 Lege die Programme und den Mirror aus der Betreiberkopie an. Terraform verwendet im Agentenprofil ausschließlich den Dateisystem-Mirror. Das Initialisieren des Moduls prüft die Pakete anhand der eingecheckten Lockdatei. Prüfe beim Herunterladen die Signaturen der offiziellen Provider in der Ausgabe. [HashiCorp Provider-Mirror und Lockdatei](https://developer.hashicorp.com/terraform/cli/commands/providers/lock)
 
-Prüfe die Sandbox vor der Azure-Freigabe. Der erste Aufruf testet das Starten der Werkzeuge und einen Unix-Socket im privaten temporären Verzeichnis. Der zweite startet die offiziellen Provider und führt die vier bestehenden Terraform-Tests mit simulierten Ressourcen aus. Beide Prüfungen verwenden jeweils einen separaten temporären Azure-CLI-Cache, damit der Cache für die Laboranmeldung bis zur Einrichtung leer bleibt.
+Prüfe die Sandbox vor der Azure-Freigabe. Der erste Aufruf prüft PowerShell, Terraform und einen Unix-Socket im privaten temporären Verzeichnis. Er liest die Azure-CLI-Version direkt aus dem installierten Paket, damit die CLI keine Updateprüfung startet. Der zweite Aufruf startet die offiziellen Provider und führt die vier Terraform-Tests mit simulierten Ressourcen und einem temporären Azure-CLI-Cache aus. Der Cache für die Laboranmeldung bleibt bis zur Einrichtung leer.
 
 ```powershell
 codex sandbox -C $agentRepo -P hpc-lab -- $launcher -Action Probe
@@ -42,6 +42,8 @@ codex sandbox -C $agentRepo -P hpc-lab -- /usr/bin/test '!' -r "$HOME/.azure/azu
 Erwarte vier bestandene Terraform-Tests und einen erfolgreichen letzten Aufruf ohne Ausgabe. `-EnableLocalLab` erzeugt den Starter unter `~/.local/state/hpc-azure-lab/tools/run-hpc-lab`. Er startet die PowerShell-Datei aus dem Agenten-Checkout mit dem privaten Azure-CLI-Cache und temporären Verzeichnis. Wiederhole den Initialisierer und die Prüfungen nach einem Wechsel von Codex, Node, PowerShell oder Terraform. Die erzeugte `.codex/config.toml` bleibt lokal.
 
 ## 2. Azure vorbereiten und die Rechte prüfen
+
+Neue Labore verwenden standardmäßig `swedencentral`. Ein vorhandenes Labor behält die Region aus dem Betreiberjournal und dem Agentenmanifest. Schließe beim Regionswechsel die [bisherige Umgebung](#5-ausgangsumgebung-endgültig-stilllegen) ab und bereite eine neue Laborgruppe vor. Prüfe vor `Full`, dass `$lab.Location` den Wert `swedencentral` für das neue Labor anzeigt.
 
 Bleibe für die Azure-Vorbereitung in der regulären PowerShell-Sitzung im Stamm der Betreiberkopie. Wähle das Azure-Public-Testabonnement. Prüfe verfügbare vCPUs der VM-Familie und Region sowie Bereitstellbarkeit von Windows Server und Azure SQL. Das Labor erstellt vier VMs, sieben Datenbanken und ein NAT-Gateway. Plane die Kosten und genügend Zeit für Aufbau, Test und Abbau innerhalb der Zertifikatslaufzeit ein. Das Zertifikatsende begrenzt neue Anmeldungen. Laufende Azure-Ressourcen verursachen bis zur Löschung Kosten. [Azure-Voraussetzungen](../infra/README.md#vor-dem-ersten-plan)
 
@@ -57,13 +59,21 @@ $azure = @{
 }
 $settings = @{
     Prefix = 'hpcwsl'
-    Location = 'westeurope'
+    Location = 'swedencentral'
     VmSize = 'Standard_D4s_v5'
     LifetimeMinutes = 360
     BoundaryResourceGroup = 'rg-hpc-test'
     AcceptHpcLicense = $true
 }
 az vm list-usage --subscription $account.id --location $settings.Location -o table
+$sqlUrl = "https://management.azure.com/subscriptions/$($account.id)/providers/Microsoft.Sql/locations/$($settings.Location)/capabilities?api-version=2025-01-01"
+$sqlQuery = "{region:name,status:status,reason:reason,versions:supportedServerVersions[].{version:name,status:status,standard:supportedEditions[?name=='Standard'].supportedServiceLevelObjectives[] | [?name=='S0'||name=='S1'||name=='S3'].[name,status]}}"
+az rest --method get --url $sqlUrl --query $sqlQuery -o json
+```
+
+Prüfe vor `Prepare` die [SQL-Verfügbarkeit für dieses Abonnement](https://learn.microsoft.com/en-us/rest/api/sql/capabilities/list-by-location?view=rest-sql-2025-01-01). Die Region, Serverversion `12.0` und alle drei Standard-Tarife `S0`, `S1` und `S3` sollten jeweils `Available` oder `Default` melden. Bei fehlenden Angaben oder `Visible` mit regionaler Sperre kläre den Zugriff zuerst mit dem Abonnementinhaber. Die Registrierung von `Microsoft.Sql` allein reichte bei [Versuch 03](../docs/experiment-logs/20261219-03/README.md#azure-sql-access-check) nicht aus.
+
+```powershell
 ./agent/tests/Infra.Tests.ps1 -CheckOperationsInSubscription $account.id -IncludeLocalLab
 ./agent/tests/Guard.Tests.ps1 -CheckAliasesInSubscription $account.id
 ./agent/examples/Initialize-LocalAzureLab.ps1 @azure @settings -Action Prepare -WhatIf

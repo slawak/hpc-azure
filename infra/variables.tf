@@ -24,12 +24,12 @@ variable "prefix" {
 variable "location" {
   type        = string
   description = "Public Azure region name as returned by az account list-locations."
-  default     = "westeurope"
+  default     = "swedencentral"
   nullable    = false
 
   validation {
     condition     = can(regex("^[a-z][a-z0-9]+$", var.location))
-    error_message = "Use a region identifier such as westeurope."
+    error_message = "Use a region identifier such as swedencentral."
   }
 }
 
