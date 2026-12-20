@@ -91,6 +91,11 @@ function Invoke-LabWorkflow {
     Set-Content "$dir/pending.json" '{}'
     Expect-Failure { & $entry @install } '*Unresolved*'
     Remove-Item "$dir/pending.json"
+    $null = New-Item -ItemType Directory "$dir/ca"
+    Set-Content "$dir/ca/pending.json" '{}'
+    Expect-Failure { & $entry @install } '*Unresolved*'
+    Remove-Item "$dir/ca/pending.json"
+    Expect-Failure { & $entry @install -PrepareCaInParallel } '*explicit SelfSigned*'
     $id = $fixture.lab.value.vm_ids.CA01
     $fixture.lab.value.vm_ids.CA01 = [guid]::NewGuid()
     Expect-Failure { & $entry @install } '*Different resources*'

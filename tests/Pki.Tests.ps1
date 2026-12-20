@@ -37,8 +37,8 @@ $rootReq = [CertificateRequest]::new("CN=$caName",$caKey,$hash,$padding)
 $rootReq.CertificateExtensions.Add([X509BasicConstraintsExtension]::new($true,$false,0,$true))
 $rootReq.CertificateExtensions.Add([X509KeyUsageExtension]::new(6,$true))
 $rootReq.CertificateExtensions.Add([X509SubjectKeyIdentifierExtension]::new($rootReq.PublicKey,$false))
-$ca = $rootReq.CreateSelfSigned($now.AddHours(-2),$now.AddYears(2))
-$publicCa = [Convert]::ToBase64String($ca.RawData)
+$mockRoot = $rootReq.CreateSelfSigned($now.AddHours(-2),$now.AddYears(2))
+$publicCa = [Convert]::ToBase64String($mockRoot.RawData)
 $crls = [CertificateRevocationListBuilder]::new()
 $cdp = "file:///C:/ProgramData/Hpc8364Lab/pki/$caName.crl"
 $issued = @{}
@@ -58,21 +58,21 @@ function Invoke-GuestCommand($Context,$Node,$Config,$Values=@{}) {
         return @{publications=$mock.publications}
     }
     Assert-Test (($action -like 'Ca*') -eq ($Node -eq 'CA01')) 'PKI command on wrong VM'
-    if ($action -ne 'CaInstall') { Assert-Test ($Config.ca_thumbprint -eq $ca.Thumbprint) 'Wrong CA pin' }
+    if ($action -ne 'CaInstall') { Assert-Test ($Config.ca_thumbprint -eq $mockRoot.Thumbprint) 'Wrong CA pin' }
     switch ($action) {
         { $_ -in 'CaInstall','CaCheck' } {
             Assert-Test ($source.Contains('function Invoke-LabAuthority')) 'Missing authority'
-            return @{der=$publicCa;thumbprint=$ca.Thumbprint}
+            return @{der=$publicCa;thumbprint=$mockRoot.Thumbprint}
         }
         'CaCrl' {
-            $bytes = $crls.Build($ca,[bigint]$mock.crl,$now.AddDays(7),$hash,$padding,$now.AddMinutes(-1))
-            return @{der=[Convert]::ToBase64String($bytes);thumbprint=$ca.Thumbprint}
+            $bytes = $crls.Build($mockRoot,[bigint]$mock.crl,$now.AddDays(7),$hash,$padding,$now.AddMinutes(-1))
+            return @{der=[Convert]::ToBase64String($bytes);thumbprint=$mockRoot.Thumbprint}
         }
         'TrustCa' {
             $number = [bigint]0
             $null = [CertificateRevocationListBuilder]::Load([Convert]::FromBase64String($Config.crl_der),[ref]$number)
             Assert-Test ($Config.ca_der -ceq $publicCa -and $number -eq $mock.crl) 'Bad trust update'
-            return @{thumbprint=$ca.Thumbprint;ready=$true;crl_number=[int]$number}
+            return @{thumbprint=$mockRoot.Thumbprint;ready=$true;crl_number=[int]$number}
         }
         'CaIssue' {
             Assert-Test ($source.Contains('function Invoke-LabIssue') -and $source.Contains('function Assert-LabHpcCsr')) 'Policy missing'
@@ -84,7 +84,7 @@ function Invoke-GuestCommand($Context,$Node,$Config,$Values=@{}) {
                 $req.CertificateExtensions.Add([CertificateRevocationListBuilder]::BuildCrlDistributionPointExtension(
                     [string[]]@($cdp),$false))
                 $id = $issued.Count + 1
-                $cert = $req.Create($ca,$now.AddMinutes(-5),$now.AddDays(59),[byte[]](42,$id))
+                $cert = $req.Create($mockRoot,$now.AddMinutes(-5),$now.AddDays(59),[byte[]](42,$id))
                 $issued[$g] = @{leaf=$cert;request=$Config.csr;id=$id;revoked=$false}
             }
             $row = $issued[$g]
@@ -126,13 +126,19 @@ function Invoke-LabStep {
     $id = "$Node/$Action/$Generation"
     if ($Once -and $id -in $Context.Journal.done) { return }
     $events.Add($id)
+    $cfg = Get-PhaseConfig $Context $Node $Action $Generation $Old
+    if ($mock['interrupt'] -eq $id) { throw 'Interrupted binding change' }
     if ($Action -eq 'Stage') {
-        $cfg = Get-PhaseConfig $Context $Node $Action $Generation $Old
+        if ($Context.Journal.certificate_mode -eq 'SelfSigned' -and $Generation -ne 'v3') {
+            Assert-Test (!$cfg['ca_thumbprint'] -and !$Context['Issuer']) 'CA leaked into self-signed staging'
+            return
+        }
         $program = New-GuestSource $cfg
         Assert-Test ($program.Contains('function Assert-LabPkiChain') -and $Node -ne 'DC01') 'Missing guest chain check'
-        $thumb = Get-LabCertificateThumbprint "$folder/$Generation.pfx" $sentinel -Issuer $Context.Issuer
+        $base = if ($Generation -eq 'v3') { "$folder/ca" } else { $folder }
+        $thumb = Get-LabCertificateThumbprint "$base/$Generation.pfx" $sentinel -Issuer $Context.Issuer
         Assert-Test ($thumb -eq $issued[$Generation].leaf.Thumbprint -and
-            $cfg.ca_thumbprint -eq $ca.Thumbprint -and !$issued[$Generation].revoked) 'Incorrect staged PFX'
+            $cfg.ca_thumbprint -eq $mockRoot.Thumbprint -and !$issued[$Generation].revoked) 'Incorrect staged PFX'
         $mock.stage++
     }
     if ($Once) { $Context.Journal.done += $id; Save-LabJournal $Context }
@@ -206,11 +212,58 @@ try {
     Initialize-LabCertificateMode $ctx All
     Assert-Test ($ctx.Journal.pki.probeState -eq 'unused' -and $events -contains 'CA01/CaInstall' -and
         $events -notcontains 'CA01/CaIssue') 'Unexpected mandatory probe'
+    # Fresh self-signed cluster, with an independent, retryable CA experiment.
+    $ctx.Issuer.Dispose()
+    $ctx.Remove('Issuer')
+    foreach ($row in $issued.Values) { $row.leaf.Dispose() }
+    $issued.Clear()
+    $crls = [CertificateRevocationListBuilder]::new()
+    $ctx.Journal = @{
+        lab=$lab.lab_id; machines='fixture'; subscription=$lab.subscription_id; group='rg-test'
+        identity='head'; sql=$lab.sql_fqdn; phase='v2'; certificate_mode='SelfSigned'
+        certs=@{v1='1'*40}; done=@(); restart=@{}; drained=$false
+    }
+    Remove-Item "$folder/v2.pfx"
+    $null = Get-LabGeneration $ctx v2 -Create
+    Save-LabJournal $ctx
+    $events.Clear()
+    Expect-Error { Invoke-Reopened RotateCa } '*Finish CaTest*'
+    $mock.lose='probe'
+    Expect-Error { Invoke-LabCaPreparation (Open-LabCaContext $ctx) } '*Lost issue*'
+    Assert-Test (!$ctx.Journal['pki'] -and $events -notcontains 'HN01/TrustCa') 'Background work changed member trust'
+    Invoke-Reopened Test
+    Invoke-LabCaPreparation (Open-LabCaContext $ctx)
+    Assert-Test ($issued.Count -eq 1 -and $events -notcontains 'CN01/TrustCa') 'Repeated background submission'
+    $mock.failedCheck='CN02/CheckRevoked'
+    Expect-Error { Invoke-Reopened CaTest } '*verdict unavailable*'
+    Expect-Error { Invoke-Reopened RotateCa } '*Finish CaTest*'
+    Invoke-Reopened Test
+    $mock.failedCheck=''
+    Invoke-Reopened CaTest
+    Assert-Test ($ctx.Journal.phase -eq 'v2' -and $issued.probe.revoked) 'Probe disturbed v2'
+    $mock.lose='v3'
+    Expect-Error { Invoke-Reopened RotateCa } '*Lost issue*'
+    Assert-Test ($ctx.Journal.phase -eq 'v2' -and $events -notcontains 'HN01/Drain/v2') 'Drained before issuance'
+    $mock.interrupt='CN02/Switch/v3'
+    Expect-Error { Invoke-Reopened RotateCa } '*Interrupted binding*'
+    Assert-Test ($ctx.Journal.phase -eq 'rotatingCa' -and $ctx.Journal.drained) 'Lost partial CA switch'
+    $mock.interrupt=''
+    Invoke-Reopened RotateCa
+    Invoke-Reopened Test
+    Assert-Test ($ctx.Journal.phase -eq 'v3' -and $events -contains 'HN01/Job/v3' -and
+        $events -notcontains 'HN01/Setup/v3' -and $issued.Count -eq 2) 'Missing CA migration proof'
+    $events.Clear()
+    Invoke-Reopened RollbackCa
+    Assert-Test ($ctx.Journal.phase -eq 'v2' -and $events -contains 'HN01/Job/v2' -and
+        $events -notcontains 'CA01/CaCheck') 'Rollback depended on CA'
+    Invoke-Reopened RotateCa
+    Assert-Test ($issued.Count -eq 2 -and $ctx.Journal.phase -eq 'v3') 'Duplicate v3 issuance'
+    Write-Host 'PASS independent CA preparation, self-signed v2, gated v3, retry and CA-independent rollback'
     Write-Host 'PASS AD CS workflow, real signed PKCS#10, PFX, CRLs, probe, retry, CA pin, signature, rollback and retirement'
 } finally {
     if ($ctx['Issuer']) { $ctx.Issuer.Dispose() }
     foreach ($row in $issued.Values) { $row.leaf.Dispose() }
-    $ca.Dispose()
+    $mockRoot.Dispose()
     $caKey.Dispose()
     Remove-Item -LiteralPath $folder -Recurse -Force
 }

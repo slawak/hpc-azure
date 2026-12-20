@@ -112,6 +112,11 @@ try {
     Expect-Failure { Invoke-GuestCommand $ctx DC01 @{action='CaInstall';node='DC01'} } '*Wrong VM*'
     Expect-Failure { Invoke-GuestCommand $ctx CA01 @{action='Directory';node='CA01'} } '*Wrong VM*'
     Expect-Failure { Invoke-GuestCommand $ctx CA01 @{action='Stage';node='CA01'} } '*Wrong VM*'
+    $ctx.PreparingCa=$true
+    Expect-Failure { Invoke-GuestCommand $ctx HN01 @{action='TrustCa'} } '*parallel CA preparation*'
+    Expect-Failure { Invoke-GuestCommand $ctx DC01 @{action='Seal'} } '*parallel CA preparation*'
+    Expect-Failure { Invoke-GuestCommand $ctx CA01 @{action='CaRevoke'} } '*parallel CA preparation*'
+    $ctx.Remove('PreparingCa')
     if ($sim.deleted -ne 17) { throw 'Missing ARM cleanup.' }
     foreach ($mode in 'denied','lost','timeout') {
         $sim.mode=$mode

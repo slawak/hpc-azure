@@ -89,13 +89,43 @@ function Assert-Rejected($Stage,$Pattern) {
     throw "Expected $Stage to stop at $Pattern."
 }
 try {
-    Set-Content "$temp/Invoke-Lab.ps1" 'param($LabId,$Action,[switch]$AcceptHpcLicense)
+    Set-Content "$temp/Invoke-Lab.ps1" 'param($LabId,$Action,[switch]$AcceptHpcLicense,$CertificateMode,[switch]$PrepareCaInParallel)
+        if ($Action -eq "Install") { return "$Action/$CertificateMode/$PrepareCaInParallel/$AcceptHpcLicense" }
         "$LabId/$Action/$AcceptHpcLicense"'
+    $journal = [IO.Directory]::CreateDirectory("$temp/.lab/$($manifest.labId)").FullName
+    Set-Content "$journal/state.json" '{"lab":"lab-1234abcd","phase":"v2","certificate_mode":"SelfSigned"}'
     $result = @(Invoke-LocalHpcController $manifest $temp CaTest)
     if ($result.Count -ne 8 -or $result[-1] -cne 'lab-1234abcd/CaTest/False' -or
         ($seen -join ',').Replace('nic-lab-1234abcd-','') -cne 'dc01,ca01,hn01,cn01,cn02') {
         throw 'Expected SQL, all five NICs and only then the unlicensed probe.'
     }
+    # Live CLI responses include a separate IPv6 deny and dual-stack wildcards.
+    $wildcards = @('0.0.0.0/0','::/0')
+    $group.effectiveSecurityRules[1].sourceAddressPrefixes = $wildcards
+    $deny = New-Rule DefaultIPv6OutboundDeny '0' Outbound Deny All '::/0' '2603:1000::1/128' '0-65535'
+    $manager = @{
+        networkSecurityGroup=@{}
+        association=@{networkManager=@{id="$network/adminNetworkSecurityGroups/default"}}
+        effectiveSecurityRules=@($deny)
+    }
+    function Test-ManagerResponse {
+        $null = Assert-LocalHpcNsg @{value=@($manager,$group)} $network $manifest.labId DC01
+    }
+    Test-ManagerResponse
+    $deny.access = 'Allow'
+    try { Test-ManagerResponse; throw 'Accepted an extra allow.' }
+    catch { if ($_.Exception.Message -notmatch 'Unexpected Network Manager') { throw } }
+    $deny.access = 'Deny'
+    $deny.destinationAddressPrefixes = @('0.0.0.0/0')
+    try { Test-ManagerResponse; throw 'Accepted an IPv4 destination.' }
+    catch { if ($_.Exception.Message -notmatch 'Unexpected Network Manager destinations') { throw } }
+    $deny.destinationAddressPrefixes = @('2603:1000::1/128')
+    $manager.association.networkManager.id = 'other'
+    try { Test-ManagerResponse; throw 'Accepted an unrelated association.' }
+    catch { if ($_.Exception.Message -notmatch 'Unexpected Network Manager') { throw } }
+    $group.effectiveSecurityRules[1].sourceAddressPrefixes = @('::/0')
+    Assert-Rejected CaTest 'DenyRemoteDesktopAndWinRM'
+    $group.effectiveSecurityRules[1].sourceAddressPrefixes = $wildcards
     $admin.sid = $manifest.clientId
     Assert-Rejected CaTest 'Entra administrator'
     $admin.sid = $manifest.principalId
@@ -120,8 +150,16 @@ try {
     $head.sourceAddressPrefixes = @('10.77.0.10','10.77.0.5')
     Assert-Rejected CaTest 'AllowHeadToPrivateSql'
     $head.sourceAddressPrefixes = @('10.77.0.10')
+    Set-Content "$journal/state.json" '{"lab":"lab-1234abcd","phase":"domain"}'
+    Assert-Rejected CaTest 'Run Install and Rotate first'
+    if ((Invoke-LocalHpcController $manifest $temp Install)[-1] -cne 'Install/SelfSigned/False/True' -or
+        (Invoke-LocalHpcController $manifest $temp InstallWithCaPrep)[-1] -cne 'Install/SelfSigned/True/True') {
+        throw 'Missing self-signed install or CA worker selection.'
+    }
     $group.effectiveSecurityRules += New-Rule Bypass 101 Inbound Allow All '*' '*' '*'
     Assert-Rejected CaTest 'additional effective NSG'
+    Assert-Rejected Install 'additional effective NSG'
+    Assert-Rejected InstallWithCaPrep 'additional effective NSG'
     $group.association.subnet.id = 'other'
     Assert-Rejected CaTest 'effective subnet'
 
@@ -129,7 +167,7 @@ try {
     Set-Content "$journal/state.json" '{"lab":"lab-1234abcd","phase":"v2"}'
     Assert-Rejected All 'final rerun'
     Set-Content "$journal/state.json" '{"lab":"lab-1234abcd","phase":"done"}'
-    foreach ($stage in 'Install','All') {
+    foreach ($stage in 'All') {
         if ((Invoke-LocalHpcController $manifest $temp $stage)[-1] -cne "lab-1234abcd/$stage/True") {
             throw "Expected license acceptance for $stage."
         }

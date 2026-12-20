@@ -129,6 +129,13 @@ function Remove-AdminObject($Path,$Version) {
         ResourceGroupName=$plan.resourceGroup; BoundaryResourceGroup=$plan.boundaryResourceGroup
     }
     & $entry @setup -WhatIf
+    & $entry @setup -LifetimeMinutes 480 -WhatIf
+    try {
+        & $entry @setup -LifetimeMinutes 481 -WhatIf
+        throw 'Accepted a certificate lifetime above eight hours.'
+    } catch [System.Management.Automation.ParameterBindingException] {
+        if ($_.Exception.ParameterName -ne 'LifetimeMinutes') { throw }
+    }
     if (Test-Path -LiteralPath $labPaths.Control) { throw 'Preview wrote a control record.' }
     $now = [datetimeoffset]::UtcNow
     Write-CertificateFixture ($now.AddMinutes(-5)) ($now.AddHours(1))

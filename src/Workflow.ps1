@@ -52,6 +52,13 @@ function Get-PhaseConfig {
         $config[$name] = $Context.Lab.$name
     }
     if ($Context.Journal['pki']) { $config.ca_thumbprint = $Context.Journal.pki.pin }
+    # Drain describes the outgoing generation, including v3 during CA-independent rollback.
+    if ($Generation -eq 'v3' -and $Action -in 'Stage','Switch','Check') {
+        if (!$Context['Issuer'] -or $Context.Issuer.Thumbprint -ne $Context.Journal.caPin) {
+            throw 'Missing pinned v3 issuer.'
+        }
+        $config.ca_thumbprint = $Context.Journal.caPin
+    }
     $config.head_client_id = $Context.HeadClientId
     $config.node = $Node
     $config.action = $Action
@@ -103,7 +110,8 @@ function Invoke-LabStep {
             'DomainJoin' { $values.join_password = $Context.Credentials.join_password }
             'Stage' {
                 $values.pfx_password = $Context.Credentials.pfx_password
-                $file = Join-Path $Context.Directory "$Generation.pfx"
+                $folder = if ($Generation -eq 'v3') { Join-Path $Context.Directory 'ca' } else { $Context.Directory }
+                $file = Join-Path $folder "$Generation.pfx"
                 if ((Get-LabCertificateThumbprint -Path $file -Password $values.pfx_password -Issuer $Context['Issuer']) -ne $config.thumbprint) {
                     throw 'Mismatched lab key.'
                 }
@@ -156,11 +164,18 @@ function Invoke-LabStep {
                 $match[0].identity -ne 'HPCLAB\hpcjob' -or $match[0].exit_code -ne 0 -or $match[0].state -ne 'Finished' -or $match[0].job_id -le 0) {
                 throw "No successful job evidence for $target."
             }
-            Write-Host "  Job $($match[0].job_id) on $target succeeded."
         }
-        if ($result.jobs[0].job_id -eq $result.jobs[1].job_id) { throw 'Duplicate job ID.' }
-    }
-    Write-LabEvent $Context $Node $Action $result
+        $ids = @($result.jobs | ForEach-Object { [long]$_.job_id })
+        if ($ids[0] -eq $ids[1]) { throw 'Duplicate job ID.' }
+        if ($Context.Journal['jobIds'] -and @($ids | Where-Object { $_ -in $Context.Journal.jobIds }).Count) {
+            throw 'Reused job evidence from a previous checkpoint.'
+        }
+        if (!$Context.Journal['jobIds']) { $Context.Journal.jobIds = @() }
+        $Context.Journal.jobIds += $ids
+        Save-LabJournal $Context
+        Write-LabEvent $Context $Node $Action @{generation=$Generation; jobs=$result.jobs}
+        foreach ($job in $result.jobs) { Write-Host "  $Generation job $($job.job_id) on $($job.target) succeeded." }
+    } else { Write-LabEvent $Context $Node $Action $result }
     if ($Once) {
         $Context.Journal.done += $id
         Save-LabJournal $Context
@@ -237,7 +252,7 @@ function Install-LabNodes {
 
 function Switch-LabGeneration {
     param($Context,[string]$Target,[string]$Previous)
-    $null = Get-LabGeneration $Context $Target -Create
+    if ($Target -ne 'v3') { $null = Get-LabGeneration $Context $Target -Create }
     foreach ($node in 'HN01','CN01','CN02') {
         Invoke-LabStep $Context $node Stage $Target $Previous -Once
     }
@@ -270,7 +285,7 @@ function Switch-LabGeneration {
 }
 
 function Invoke-LabWorkflow {
-    param($Context,[ValidateSet('Domain','CaTest','All','Install','Test','Rotate','Rollback','Retire')][string]$Action)
+    param($Context,[ValidateSet('Domain','CaTest','All','Install','Test','Rotate','Rollback','Retire','RotateCa','RollbackCa')][string]$Action)
     $state = $Context.Journal
     if ($Action -in 'Domain','Install','All' -and $state.phase -eq 'joining') {
         Initialize-LabDomain $Context
@@ -281,14 +296,24 @@ function Invoke-LabWorkflow {
     } elseif ($Action -in 'Install','All' -and $state.phase -in 'domain','installing') {
         Confirm-LabDomain $Context
     }
-    if (Test-LabWorkgroupCa $Context.Lab) {
-        if ($Action -in 'Install','All' -and $state.phase -eq 'domain' -and
+    $workgroup = Test-LabWorkgroupCa $Context.Lab
+    if ($Context['ParallelCa'] -and !$workgroup) { throw 'Parallel CA preparation requires CA01.' }
+    if ($Action -in 'RotateCa','RollbackCa' -or $state.phase -in 'rotatingCa','rollbackCa','v3' -or
+        ($Action -eq 'CaTest' -and $state['certificate_mode'] -eq 'SelfSigned')) {
+        Invoke-LabAdditionalRotation $Context $Action
+        return
+    }
+    if ($workgroup -and $state.phase -eq 'domain') {
+        $selfSigned = $Context['RequestedMode'] -eq 'SelfSigned' -and !$state['pki']
+        if ($Action -in 'Install','All' -and !$selfSigned -and
             (!$state['pki'] -or $state.pki.probeState -ne 'complete')) {
             throw 'Run CaTest to verify SQL and the workgroup CA before installing HPC.'
         }
-        if ($Action -eq 'CaTest' -and $state.phase -eq 'domain') {
+        if ($Action -eq 'CaTest' -or ($Action -eq 'Install' -and $selfSigned)) {
             foreach ($node in 'CN01','CN02') { Invoke-LabStep $Context $node SqlIsolation ad }
             Invoke-LabStep $Context HN01 SqlProbe ad
+        } elseif ($selfSigned -and $Action -eq 'All') {
+            throw 'Use Install for the self-signed workgroup lab.'
         }
     }
     if ($Action -eq 'CaTest') {
@@ -309,7 +334,15 @@ function Invoke-LabWorkflow {
     }
     switch ($Action) {
         'Install' {
-            if ($state.phase -eq 'installing') { Install-LabNodes $Context }
+            if ($state.phase -eq 'installing') {
+                $job = $null
+                if ($Context['ParallelCa']) {
+                    try { $job = Start-LabCaPreparation $Context }
+                    catch { Write-Warning "Optional CA worker could not start. $($_.Exception.Message)" }
+                }
+                try { Install-LabNodes $Context }
+                finally { if ($job) { Complete-LabCaPreparation $job } }
+            }
             elseif ($state.phase -in 'v1','v2','done') { Invoke-LabWorkflow $Context Test }
             else { throw 'Finish the pending operation first.' }
         }
@@ -344,5 +377,60 @@ function Invoke-LabWorkflow {
             }
             Set-LabPhase $Context 'done'
         }
+    }
+}
+
+# A successful self-signed v2 remains the recovery target. No CA state is
+# required to check v2 or to restore it after a partial v3 switch.
+function Invoke-LabAdditionalRotation($Context,[string]$Action) {
+    $state = $Context.Journal
+    if (!(Test-LabWorkgroupCa $Context.Lab) -or $state.certificate_mode -ne 'SelfSigned' -or
+        $state['pki'] -or !$state.certs['v2'] -or !$state.certs['v1']) {
+        throw 'CA migration requires the self-signed v2 deployment.'
+    }
+    if ($Action -eq 'RollbackCa') {
+        if ($state.phase -in 'v3','rotatingCa' -and $state.certs['v3']) { Set-LabPhase $Context rollbackCa }
+        if ($state.phase -ne 'rollbackCa') { throw 'RollbackCa requires staged v3 and retained v2.' }
+        Switch-LabGeneration $Context v2 v3
+        return
+    }
+    if (!(($Action -eq 'CaTest' -and $state.phase -eq 'v2') -or
+          ($Action -eq 'RotateCa' -and $state.phase -in 'v2','rotatingCa') -or
+          ($Action -eq 'Test' -and $state.phase -eq 'v3'))) {
+        throw 'Use CaTest on v2, RotateCa, Test on v3 or RollbackCa.'
+    }
+    $ca = Open-LabCaContext $Context
+    try {
+        if ($state['caPin'] -and (!$ca.Journal['pki'] -or $state.caPin -ne $ca.Journal.pki.pin)) {
+            throw 'Missing or changed migration CA.'
+        }
+        if ($Action -eq 'CaTest') {
+            Initialize-LabCertificateMode $ca CaTest
+            Invoke-LabCaProbe $ca
+            $state.caPin = $ca.Journal.pki.pin
+            Save-LabJournal $Context
+            return
+        }
+        if (!$state['caPin'] -or
+            $ca.Journal.pki.probeState -ne 'complete' -or !$ca.Journal.pki.issued.probe.revoked) {
+            throw 'Finish CaTest before RotateCa.'
+        }
+        Initialize-LabCertificateMode $ca CaTest
+        Confirm-LabPublicLeaf $ca probe -Revoked
+        $create = $Action -eq 'RotateCa' -and $state.phase -eq 'v2' -and !$state.certs['v3']
+        $pin = Get-AdcsLabGeneration $ca v3 -Create:$create
+        if (!$pin -or $pin -in $state.certs.v1,$state.certs.v2 -or (!$create -and $state.certs['v3'] -ne $pin)) {
+            throw 'Changed or reused v3 certificate.'
+        }
+        $Context.Issuer = $ca.Issuer
+        if ($Action -eq 'Test') { Test-LabDeployment $Context v3; return }
+        if ($state.phase -eq 'v2') {
+            $state.certs.v3 = $pin
+            Set-LabPhase $Context rotatingCa
+        }
+        Switch-LabGeneration $Context v3 v2
+    } finally {
+        if ($ca['Issuer']) { $ca.Issuer.Dispose() }
+        $Context.Remove('Issuer')
     }
 }
