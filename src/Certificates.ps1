@@ -36,6 +36,12 @@ function Export-LabPfx {
     )
     $contents = [Security.Cryptography.Pkcs.Pkcs12SafeContents]::new()
     $keyBag = $contents.AddShroudedKey($Rsa, $Password, $pbe)
+    # Specify the Windows RSA provider for the temporary Windows PowerShell import.
+    $provider = [System.Formats.Asn1.AsnWriter]::new([System.Formats.Asn1.AsnEncodingRules]::DER)
+    $provider.WriteCharacterString([System.Formats.Asn1.UniversalTagNumber]::BMPString,
+        'Microsoft Enhanced RSA and AES Cryptographic Provider')
+    $null = $keyBag.Attributes.Add([Security.Cryptography.AsnEncodedData]::new(
+        '1.3.6.1.4.1.311.17.1', $provider.Encode()))
     $certBag = $contents.AddCertificate($Certificate)
     $keyId = [Security.Cryptography.Pkcs.Pkcs9LocalKeyId]::new($Certificate.GetCertHash($sha256))
     $null = $keyBag.Attributes.Add($keyId)

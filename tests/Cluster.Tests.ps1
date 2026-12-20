@@ -56,7 +56,12 @@ function Get-CimInstance {
     [pscustomobject]@{ IPEnabled = $true; IPAddress = @('10.77.0.233'); Description = 'Other' }
     [pscustomobject]@{ IPEnabled = $true; IPAddress = @('10.77.0.10'); Description = 'Lab' }
 }
-function Get-HpcNetworkTopology { param($Scheduler) $mock.Topology }
+function Get-HpcNetworkTopology {
+    param($Scheduler)
+    if ($mock.Topology -eq 'Unknown') { throw 'Network topology has not been set.' }
+    if ($mock.Topology -eq 'Unavailable') { throw 'Scheduler unavailable.' }
+    $mock.Topology
+}
 function Set-HpcNetwork {
     param($Scheduler,$Topology,$Enterprise,$EnterpriseFirewall)
     Assert-Check ($Enterprise -eq 'Lab' -and $EnterpriseFirewall) 'NIC and firewall'
@@ -158,6 +163,10 @@ try {
     $env:COMPUTERNAME = 'CN01'
     Assert-Fails { Invoke-FakeLab Configure } '*only runs on HN01*'
     $env:COMPUTERNAME = 'HN01'
+    $mock.Topology = 'Unavailable'
+    Assert-Fails { Invoke-FakeLab Configure } '*Scheduler unavailable*'
+    Assert-Check ($mock.Topology -eq 'Unavailable') 'no changes after topology read failure'
+    $mock.Topology = 'Unknown'
     $null = Invoke-FakeLab Configure
     $null = Invoke-FakeLab Configure
     Assert-Check ($mock.Install -and $mock.Naming -and $mock.Topology -eq 'Enterprise' -and $mock.NoCache -eq '1') 'configuration'
@@ -168,6 +177,21 @@ try {
     $nodes[1].ManagementIpAddress = '10.77.0.200'
     Assert-Fails { Invoke-FakeLab Join } '*management address*'
     $nodes[1].ManagementIpAddress = $config.private_ips.CN01
+    function Resolve-DnsName {
+        param($Name,$Type,[switch]$DnsOnly,$ErrorAction)
+        Assert-Check ($Name -eq 'CN01.hpc.test' -and $Type -eq 'A' -and $DnsOnly) 'exact DNS query'
+        foreach ($ip in $mock.Addresses) { [pscustomobject]@{ Type='A'; IPAddress=$ip } }
+    }
+    $nodes[1].ManagementIpAddress = ''
+    $nodes[1].DomainName = ''
+    $mock.Addresses = @('10.77.0.200')
+    Assert-Fails { Invoke-FakeLab Join } '*DNS management address*'
+    $mock.Addresses = @('10.77.0.11','10.77.0.200')
+    Assert-Fails { Invoke-FakeLab Join } '*DNS management address*'
+    $mock.Addresses = @('10.77.0.11')
+    $nodes[1].DomainName = 'CN=CN01,OU=HPC,DC=hpc,DC=test'
+    Assert-Check (Test-LabComputeInventory $config (Get-LabInventory $config)) 'exact AD DN and DNS address'
+    $nodes[1].DomainName = ''
     $nodes[2].DomainName = 'OTHER'
     Assert-Fails { Invoke-FakeLab Join } '*AD identity*'
     $nodes[2].DomainName = 'hpc.test'
@@ -270,3 +294,53 @@ try {
 } finally {
     $env:COMPUTERNAME = $original
 }
+
+function Test-SchedulerSelection {
+    function Get-Service($Name) { [pscustomobject]@{ Status='Running' } }
+    function New-HpcJob {
+        [CmdletBinding()]param($Scheduler,$Name,$NumNodes,$RunTime)
+        Assert-Check ($NumNodes -eq $(if ($config.workload -eq 'Automatic') { '1' } else { '2' })) 'resource count'
+        [pscustomobject]@{Id=42;Target=$null}
+    }
+    function Add-HpcTask {
+        [CmdletBinding()]param($Scheduler,$Job,$NumNodes,$CommandLine,[switch]$Parametric,$Start,$End,$Increment)
+        Assert-Check ($NumNodes -eq '1' -and $CommandLine -notmatch 'CN0[12]') 'unrestricted placement'
+        if ($Parametric) {
+            Assert-Check ($CommandLine.Contains('*') -and $Start -eq 1 -and $End -eq 32 -and $Increment -eq 1) 'sweep indices'
+            $mock.indices += @($Start..$End)
+        } else {
+            Assert-Check ($CommandLine -match '\$i=(\d+);') 'task input'
+            $mock.indices += [int]$Matches[1]
+        }
+    }
+    function Get-HpcTask($Scheduler,$JobId) {
+        if ($config.workload -eq 'Sweep') { [pscustomobject]@{ Output='' } }
+        foreach ($i in $mock.indices) {
+            $hostName = if ($i % 2) { 'CN01' } else { 'CN02' }
+            [pscustomobject]@{State='Finished'; ExitCode=0; AllocatedNodes=$hostName
+                Output="$hostName`r`nhpclab\hpcjob`r`n$i`r`n$($i*$i)"}
+        }
+    }
+    $mock.Members[0].Role='User'
+    $mock.JobState='Finished'
+    $config | Add-Member -NotePropertyName workload -NotePropertyValue ''
+    foreach ($case in 'Automatic','Multi','Sweep') {
+        $config.workload=$case
+        $mock.indices=@()
+        $result=Invoke-FakeLab Job
+        Assert-Check ($result.results.Count -eq @{Automatic=1;Multi=8;Sweep=32}[$case]) 'all results'
+    }
+    $tasks=@(Get-HpcTask | Where-Object Output)
+    Assert-Fails { Confirm-LabScheduledTasks @($tasks[0],$tasks[0]) 2 } '*duplicate*'
+    $tasks[1].Output=$tasks[1].Output.Replace('CN02','CN01')
+    Assert-Fails { Confirm-LabScheduledTasks $tasks 32 } '*placement*'
+    $tasks[1].AllocatedNodes='CN01'
+    Assert-Fails { Confirm-LabScheduledTasks $tasks[0..1] 2 } '*span both*'
+    $tasks[0].Output += '0'
+    Assert-Fails { Confirm-LabScheduledTasks $tasks 32 } '*calculation*'
+    'PASS automatic placement, multiple tasks and parametric sweep (simulated)'
+}
+try {
+    $env:COMPUTERNAME='HN01'
+    Test-SchedulerSelection
+} finally { $env:COMPUTERNAME=$original }

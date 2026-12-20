@@ -136,6 +136,7 @@ run="$HOME/.local/state/hpc-azure-lab/tools/run-hpc-lab"
 "$run" -Action InstallWithCaPrep  # Alternativ Install ohne parallele CA
 "$run" -Action Rotate
 "$run" -Action Test
+"$run" -Action Workloads  # Automatische Auswahl, acht Tasks und 32 Sweep-Berechnungen
 # Optional nach dem Nachweis für v2
 "$run" -Action CaTest
 # Nur bei erfolgreichem CaTest

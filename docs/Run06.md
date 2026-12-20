@@ -2,7 +2,7 @@
 
 **Primary result.** Install HPC Pack 2019 Update 3 once, run real jobs on CN01 and CN02 using self-signed v1, change to a fresh self-signed v2 on the same cluster, reboot all three HPC members and run new jobs on both computes. Save this result before investigating the CA. Report CA issuance and the additional v3 rotation separately.
 
-[Operator preparation](../agent/LocalCodex.md) · [Run 05 evidence](experiment-logs/20261220-05/README.md) · [Acceptance checklist](Abnahme.md)
+[Run 07 proposal](Run07.md) · [Operator preparation](../agent/LocalCodex.md) · [Run 05 evidence](experiment-logs/20261220-05/README.md) · [Acceptance checklist](Abnahme.md)
 
 ## Before spending
 
@@ -21,6 +21,7 @@ Use individual actions, inspect each exit code and retain raw logs privately. Th
 | 3 | `InstallWithCaPrep` | SQL/NSG checks precede setup. The optional CA worker overlaps installation. Require phase v1, signed 8364 media, setup 0 or 3010 with a boot change, role binaries 6.3.8364.0, services ready, seven database mappings and table probes, healthy compute membership and two successful jobs. |
 | 4 | `Rotate` | Different v2 thumbprint, drain, switch CN01 then CN02 then HN01, confirm three new boots, matching guest and cluster bindings, verify SQL, resume, prove two new jobs. Require phase v2. |
 | 5 | `Test` | Independently reopen v2, repeat health, bindings, database checks and both jobs. Save the primary result. |
+| 5a | `Workloads` | On the stable cluster, submit one unpinned task, eight independent tasks in one job and one parametric sweep with 32 inputs. Verify all squares, task identities, allocations and exit codes. Require both computes in each larger job. |
 | 6 | `CaTest` if time permits | Audit AD, verify pinned root and probe, three positive chains, revocation, higher CRL and three explicit Revoked verdicts. A failure ends this optional branch. |
 | 7 | `RotateCa` only after successful CaTest, then `Test` | Issue a separate v3 with a new key. Require the same three boot and binding changes plus fresh jobs after rotation and independent test. No setup rerun. |
 | 8 | `Destroy`, then `Check` on every outcome | Reconcile both pending command files first. Confirm zero ARM resources, managed instances and commands, fresh authentication and boundary denial. Preserve operator resources. |
@@ -32,6 +33,8 @@ Use `Install` instead of `InstallWithCaPrep` to skip concurrent preparation or r
 For every job pair record UTC, generation, job ID, requested node, allocation, hostname, process identity, state and exit code. The scheduler must return two distinct fresh IDs, one per healthy compute, matching host and allocation, `HPCLAB\hpcjob`, Finished and exit 0. Keep HN01 offline for scheduling. Cross-check the setup receipts and the pre/post switch boot values, health, certificate store, private key access, local registry and cluster SSL thumbprints. Record whether v1 and v2 differ and whether all bindings agree. Do not copy private keys, credentials, IDs from Azure, PFXs, state or raw logs into the repository.
 
 Record installation, self-signed rotation, independent retest, CA probe, CA rotation and cleanup as separate outcomes. Four distinct successful jobs across v1 and v2 are the minimum functional proof. The independent v2 Test adds two more. Simulations do not count as live evidence. The proof covers a binding change with the old certificate retained for recovery. Retirement, rejection of stale peers and a service-level SQL identity audit remain separate hardening work.
+
+The [extended tests](../src/guest/Cluster.ps1) request resource counts without specifying hosts. Each subtask prints its input and square. [Add-HpcTask](https://learn.microsoft.com/en-us/powershell/module/hpcpack2019/add-hpctask?view=hpc19-ps) replaces the sweep placeholder with the input index. [Get-HpcTask](https://learn.microsoft.com/en-us/powershell/module/hpcpack2019/get-hpctask?view=hpc19-ps) returns subtasks with their parent. Only completed calculations count. The head runs the scheduler and management services. Its Offline state excludes it from user task placement.
 
 ## Failure and recovery
 

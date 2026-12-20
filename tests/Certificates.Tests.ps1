@@ -142,6 +142,14 @@ try {
     Assert-CertFailure { Get-LabCertificateThumbprint $one ([guid]::NewGuid().ToString()) } 'Invalid PFX password'
 
     $bytes = [IO.File]::ReadAllBytes($one)
+    $consumed = 0
+    $info = [Security.Cryptography.Pkcs.Pkcs12Info]::Decode($bytes, [ref]$consumed)
+    $keys = @($info.AuthenticatedSafe[0].GetBags() | Where-Object { $_ -is [Security.Cryptography.Pkcs.Pkcs12ShroudedKeyBag] })
+    $attr = @($keys[0].Attributes | Where-Object { $_.Oid.Value -eq '1.3.6.1.4.1.311.17.1' })
+    Assert-CertTest ($keys.Count -eq 1 -and $attr.Count -eq 1) 'One Windows CSP attribute on the encrypted key'
+    $reader = [System.Formats.Asn1.AsnReader]::new($attr[0].Values[0].RawData, 'DER')
+    Assert-CertTest ($reader.ReadCharacterString('BMPString') -ceq 'Microsoft Enhanced RSA and AES Cryptographic Provider') 'Windows RSA provider'
+    $reader.ThrowIfNotEmpty()
     $leaf = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
         $bytes, $pw, [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
     )

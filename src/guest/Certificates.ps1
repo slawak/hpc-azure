@@ -165,13 +165,13 @@ function Install-LabCertificate {
         if (!(Test-Path -LiteralPath "Cert:\LocalMachine\My\$Thumbprint")) {
             # .NET Framework in Windows PowerShell 5.1 can verify the ephemeral
             # PFX but cannot reliably transfer that handle to the legacy CSP.
-            # Import the already validated PFX for this account only, without
-            # PersistKeySet. The temporary source can touch the account's key store.
+            # RunAs may lack a user profile. Use the machine store without
+            # PersistKeySet and dispose this temporary exportable key after copying.
             # https://learn.microsoft.com/dotnet/api/system.security.cryptography.x509certificates.x509keystorageflags
             if ($PSVersionTable.PSEdition -eq 'Desktop') {
                 $transfer = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
                     $pfx, [string]$Secrets.pfx_password,
-                    [Security.Cryptography.X509Certificates.X509KeyStorageFlags]'UserKeySet,Exportable'
+                    [Security.Cryptography.X509Certificates.X509KeyStorageFlags]'MachineKeySet,Exportable'
                 )
                 try {
                     if (!$transfer.HasPrivateKey -or $transfer.Thumbprint -ne $Thumbprint) {
