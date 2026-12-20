@@ -1,0 +1,39 @@
+20 December 2026 UTC | Run 07A | Selected events, sanitized
+13:09:18 Check exit 0. Scoped resources 0. Probe group access denied.
+13:09:34 Initialize exit 0. Fresh runtime, 26 files.
+13:09:47 Plan exit 0. 34 Azure resources and 10 local password resources, all creates.
+13:10:19 Apply started. 44 created, no changes or deletions. Exit 0.
+13:14:59 Domain launched.
+13:15:11–26 VM and SQL reads. Five private Standard_D4s_v5 VMs running. Seven HPC
+            databases and system master online. Private endpoint approved.
+13:49:05 Domain exit 0. Three secure channels, sealed directory, quota 0.
+13:49:17 InstallWithCaPrep. SQL settings and five effective NSGs passed.
+14:08:59 CA worker failed on missingBC. Probe request 2 issued, local receipt pending.
+14:36:23 InstallWithCaPrep exit 0, v1. Setup exit 0 on all three. Jobs 1 and 2.
+14:37:47 Read-only request diagnostic exit 0, CSR matched, CA row and returned DER identical.
+15:04:22 Rotate exit 0, v2. Jobs 3 and 4.
+15:14:35 Test exit 0, v2. Jobs 5 and 6.
+15:18:45 Workloads exit 0, v2. Jobs 7 to 9.
+15:28:24 CaIssue retrieved request 2 with the new standalone profile. No extra approval.
+15:41:12 CaTest exit 0. Three positive chains then three Revoked verdicts. CRL 2 to 3.
+15:53:31 CA01 issued request 3 for v3.
+16:19:17 RotateCa exit 0, v3. Jobs 10 and 11.
+16:37:12 Test exit 0, v3. Jobs 12 and 13.
+16:41:35 Workloads exit 0, v3. Jobs 14 to 16.
+16:44:20 SqlSessions exit 0. 13 of 13 observed sessions matched expected SID.
+16:44:33 Destroy launched. Both pending journals clear.
+16:47:43 Destroy exit 0. 44 destroyed. Managed instances 0.
+16:47:52 Fresh login, Azure inventory and VM count 0. Check exit 0, probe denied.
+Run 07B
+16:48:11 Initialize exit 0. New runtime after archiving 07A.
+16:48:19 Plan exit 0. 44 additions only.
+16:48:44 Apply started. 44 created at 16:52:59, exit 0.
+17:25:15 Domain exit 0. Three secure channels, sealed directory, quota 0.
+17:25:22 CaTestFirst started. Five network checks and private SQL preflight passed.
+17:42:08 CA01 readback matched the new root. AD PKI publication count 0.
+17:48:02 Request 2 issued. Three positive checks by 17:50:24.
+17:51:16 Request 2 revoked. CRL advanced from 2 to 3.
+18:00:18 All three guests reported Revoked. CaTestFirst exit 0.
+18:00:31 Install in locked AD CS mode.
+18:13:48 Request 3 issued for v1. Staged on HN01 at 18:16:11.
+18:17:33 HN01 Prepare verified seven catalogs and managed identity.

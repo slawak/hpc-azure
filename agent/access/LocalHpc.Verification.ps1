@@ -153,13 +153,22 @@ function Invoke-LocalHpcController($Manifest, [string]$Runtime, [string]$Stage) 
     $controller = Get-OperatorPath "$Runtime/Invoke-Lab.ps1"
     Write-Output "$([datetimeoffset]::UtcNow.ToString('o')) HPC $Stage"
     $options = @{}
-    if ($Stage -in 'Install','InstallWithCaPrep','CaTest','RotateCa') {
+    # Only the isolated five-VM launcher opts into controller-distributed CRLs.
+    if ($Manifest['caNode'] -eq 'CA01') { $options.UseLocalCrlProfile = $true }
+    $first = $Stage -eq 'CaTestFirst'
+    if ($first) { $Stage = 'CaTest' }
+    if ($Stage -in 'Install','InstallWithCaPrep','CaTest','RotateCa','SqlSessions') {
         Confirm-LocalHpcInfrastructure $Manifest
     }
     if ($Stage -in 'Install','InstallWithCaPrep','CaTest') {
         $state = Read-OperatorJson "$Runtime/.lab/$($Manifest.labId)/state.json"
         if ($state.lab -cne $Manifest.labId) { throw 'Unexpected installation journal.' }
-        if ($Stage -eq 'CaTest' -and !$state['certificate_mode']) {
+        if ($first) {
+            if ($state.phase -ne 'domain' -or ($state['certificate_mode'] -and $state.certificate_mode -ne 'Adcs')) {
+                throw 'CaTestFirst requires an uninstalled domain and cannot change certificate mode.'
+            }
+            $options.CertificateMode = 'Adcs'
+        } elseif ($Stage -eq 'CaTest' -and !$state['certificate_mode']) {
             throw 'Run Install and Rotate first. Local CaTest follows the self-signed v2 proof.'
         }
     }

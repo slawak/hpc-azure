@@ -2,13 +2,15 @@
 # Pass the Terraform-generated password as an in-memory value. The Pkcs12Builder
 # string overloads require a string. Never send it in shell arguments or logs.
 . (Join-Path $PSScriptRoot 'guest/Certificates.ps1')
+. (Join-Path $PSScriptRoot 'guest/RequestPolicy.ps1')
 
 function Get-LabCertificateThumbprint {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string] $Path,
         [Parameter(Mandatory)] [ValidateLength(20, 128)] [string] $Password,
-        [Security.Cryptography.X509Certificates.X509Certificate2] $Issuer
+        [Security.Cryptography.X509Certificates.X509Certificate2] $Issuer,
+        [switch]$LocalCrl
     )
 
     $bytes = [IO.File]::ReadAllBytes($PSCmdlet.GetUnresolvedProviderPathFromPSPath($Path))
@@ -16,7 +18,7 @@ function Get-LabCertificateThumbprint {
         $bytes, $Password, [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
     )
     try {
-        if ($Issuer) { Assert-IssuedLabCertificate -Certificate $certificate -Issuer $Issuer }
+        if ($Issuer) { Assert-IssuedLabCertificate -Certificate $certificate -Issuer $Issuer -LocalCrl:$LocalCrl }
         else { Assert-LabCertificateProfile -Certificate $certificate }
         if (!$certificate.HasPrivateKey) { throw 'Expected a private key in the lab PFX.' }
         return $certificate.Thumbprint

@@ -45,6 +45,47 @@ $issued = @{}
 $events = [Collections.Generic.List[string]]::new()
 $mock = @{lose='probe'; failedCheck=''; crl=1; badSignature=$false; restarts=0; stage=0}
 
+function Test-LocalCrlProfile {
+    $key = [RSA]::Create(2048)
+    try {
+        foreach ($variant in 'exact','wrongAki','noncriticalUsage','foreignCdp','extra','ca') {
+            $request = New-LabHpcRequest $key
+            $bc = $request.CertificateExtensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' }
+            $null = $request.CertificateExtensions.Remove($bc)
+            $request.CertificateExtensions.Add([X509SubjectKeyIdentifierExtension]::new($request.PublicKey,$false))
+            $aki = [byte[]](@(48,22,128,20) + $mockRoot.Extensions['2.5.29.14'].RawData[2..21])
+            if ($variant -eq 'wrongAki') { $aki[4] = $aki[4] -bxor 1 }
+            $request.CertificateExtensions.Add([X509Extension]::new('2.5.29.35',$aki,$false))
+            if ($variant -eq 'noncriticalUsage') { $request.CertificateExtensions[0].Critical=$false }
+            if ($variant -eq 'ca') {
+                $request.CertificateExtensions.Add([X509BasicConstraintsExtension]::new($true,$false,0,$true))
+            }
+            if ($variant -eq 'extra') {
+                $request.CertificateExtensions.Add([X509Extension]::new('1.2.3.4',[byte[]](5,0),$false))
+            }
+            if ($variant -eq 'foreignCdp') {
+                $request.CertificateExtensions.Add([CertificateRevocationListBuilder]::BuildCrlDistributionPointExtension(
+                    [string[]]@('http://example.invalid/blocked.crl'),$false))
+            }
+            $cert = $request.Create($mockRoot,$now.AddMinutes(-1),$now.AddDays(10),[byte[]](5,7))
+            try {
+                Expect-Error { Assert-IssuedLabCertificate $cert $mockRoot } '*'
+                if ($variant -eq 'exact') {
+                    Assert-IssuedLabCertificate $cert $mockRoot -LocalCrl
+                    $bytes = $cert.RawData
+                    $bytes[-1] = $bytes[-1] -bxor 1
+                    $bad = [X509Certificate2]::new($bytes)
+                    try { Expect-Error { Assert-IssuedLabCertificate $bad $mockRoot -LocalCrl } '*signature*' }
+                    finally { $bad.Dispose() }
+                } else {
+                    Expect-Error { Assert-IssuedLabCertificate $cert $mockRoot -LocalCrl } '*'
+                }
+            } finally { $cert.Dispose() }
+        }
+        'PASS exact standalone leaf, strict default, issuer identifier, key usage, CDP and signature guards'
+    } finally { $key.Dispose() }
+}
+
 function Invoke-GuestCommand($Context,$Node,$Config,$Values=@{}) {
     $action = $Config.action
     $events.Add("$Node/$action")
@@ -152,6 +193,7 @@ function Invoke-Reopened($Action,$Mode='') {
 }
 
 try {
+    Test-LocalCrlProfile
     Save-LabJournal $ctx
     $mock.publications=1
     Expect-Error { Invoke-Reopened CaTest } '*directory PKI inventory*'

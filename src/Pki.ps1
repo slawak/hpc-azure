@@ -120,9 +120,11 @@ function Sync-LabTrust {
 # Windows separately requires the current signed CRL and an explicit chain verdict.
 # https://learn.microsoft.com/dotnet/api/system.security.cryptography.x509certificates.x509chainpolicy.trustmode
 function Assert-IssuedLabCertificate {
-    param($Certificate,$Issuer)
-    Assert-LabCertificateProfile -Certificate $Certificate -Issuer $Issuer
-    Assert-LabCdp -Certificate $Certificate -Root $Issuer
+    param($Certificate,$Issuer,[switch]$LocalCrl)
+    Assert-LabCertificateProfile -Certificate $Certificate -Issuer $Issuer -LocalCrl:$LocalCrl
+    if (!$LocalCrl -or !(Test-LabLocalCrlLeaf $Certificate $Issuer)) {
+        Assert-LabCdp -Certificate $Certificate -Root $Issuer
+    }
     $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
     try {
         $chain.ChainPolicy.TrustMode = 'CustomRootTrust'
@@ -171,7 +173,7 @@ function Get-AdcsLabGeneration {
     $known = $pki.issued[$Generation]
     if ($known) {
         if ($Generation -ne 'probe' -and ($state.certs[$Generation] -ne $known.thumbprint -or
-            (Get-LabCertificateThumbprint -Path $file -Password $password -Issuer $issuer) -ne $known.thumbprint)) {
+            (Get-LabCertificateThumbprint -Path $file -Password $password -Issuer $issuer -LocalCrl:([bool]$Context['LocalCrl'])) -ne $known.thumbprint)) {
             throw 'Issued PFX and saved certificate do not match.'
         }
         if (Test-Path -LiteralPath $keyFile) { Remove-Item -LiteralPath $keyFile -Force }
@@ -200,7 +202,7 @@ function Get-AdcsLabGeneration {
         $config.csr = [Convert]::ToBase64String($csr)
         $reply = Invoke-GuestCommand $Context $Context.CaNode $config
         $leaf = ConvertFrom-LabPublicDer $reply.der
-        Assert-IssuedLabCertificate -Certificate $leaf -Issuer $issuer
+        Assert-IssuedLabCertificate -Certificate $leaf -Issuer $issuer -LocalCrl:([bool]$Context['LocalCrl'])
         if ($reply.thumbprint -ne $leaf.Thumbprint -or [int]$reply.request_id -le 0 -or
             [Convert]::ToBase64String($leaf.GetPublicKey()) -cne [Convert]::ToBase64String($rsa.ExportRSAPublicKey())) {
             throw 'Issued certificate does not match request or receipt.'
@@ -212,7 +214,7 @@ function Get-AdcsLabGeneration {
             if (!(Test-Path -LiteralPath $file)) {
                 Write-LabKeyFile -Destination $file -Bytes (Export-LabPfx $leaf $rsa $password)
             }
-            if ((Get-LabCertificateThumbprint -Path $file -Password $password -Issuer $issuer) -ne $leaf.Thumbprint) {
+            if ((Get-LabCertificateThumbprint -Path $file -Password $password -Issuer $issuer -LocalCrl:([bool]$Context['LocalCrl'])) -ne $leaf.Thumbprint) {
                 throw 'Mismatched issued PFX.'
             }
             $state.certs[$Generation] = $leaf.Thumbprint
@@ -323,6 +325,7 @@ function Open-LabCaContext($Context) {
         }
     }
     return @{
+        LocalCrl=[bool]$Context['LocalCrl']
         Directory=$path; Journal=$state; SeparateCa=$true; Lab=$Context.Lab; HeadClientId=''
         Credentials=@{pfx_password=$Context.Credentials.pfx_password}
     }

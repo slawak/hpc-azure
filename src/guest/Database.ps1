@@ -193,7 +193,7 @@ function Test-LabEmptyDatabases {
 function Invoke-LabDatabase {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][ValidateSet('SqlProbe','Prepare','PreSetup','Verify')][string]$Action,
+        [Parameter(Mandatory)][ValidateSet('SqlSessions','SqlProbe','Prepare','PreSetup','Verify')][string]$Action,
         [Parameter(Mandatory)]$Config,
         $Secrets
     )
@@ -208,6 +208,35 @@ function Invoke-LabDatabase {
     $identity = Get-LabSqlIdentity -PrincipalId $Config.head_principal_id -ExpectedClientId $clientId
     $sid = Get-LabSqlSid -ClientId $identity.client_id
     $plan = Get-LabDbPlan
+    if ($Action -eq 'SqlSessions') {
+        # Read only aggregated counts. Correlate SQL-reported IDs with running
+        # service processes that already have a connection to this private endpoint.
+        $tcp = @(Get-NetTCPConnection -RemoteAddress $Config.sql_private_ip -RemotePort 1433 -State Established |
+            ForEach-Object { [int]$_.OwningProcess })
+        $processes = @(Get-CimInstance Win32_Service -Filter "State='Running' AND Name LIKE 'Hpc%'" |
+            Where-Object { $_.ProcessId -gt 0 -and $_.ProcessId -in $tcp } |
+            ForEach-Object { [int]$_.ProcessId } | Sort-Object -Unique)
+        if (!$processes.Count) { throw 'No HPC service SQL connections to correlate.' }
+        $ids = $processes -join ','
+        $samples = foreach ($db in $plan) {
+            $query = @"
+IF ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DATABASE STATE'),0) <> 1
+    THROW 51007, 'Incomplete session visibility.', 1;
+IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name=N'hpc_head' AND type='E' AND sid=$sid)
+    THROW 51008, 'Unexpected managed identity.', 1;
+SELECT CONCAT(COUNT(*), ':',
+ COUNT(CASE WHEN security_id=$sid AND original_security_id=$sid THEN 1 END), ':',
+ COUNT(CASE WHEN login_name=N'hpc_head' AND original_login_name=N'hpc_head' THEN 1 END))
+FROM sys.dm_exec_sessions
+WHERE database_id=DB_ID() AND is_user_process=1 AND session_id<>@@SPID
+  AND host_name=N'HN01' AND host_process_id IN ($ids);
+"@
+            $value = Invoke-LabSqlScalar -ServerName $server -Token $Secrets.sql_token -Database $db.Name -Query $query -Phase Readback
+            if ($value -notmatch '^(\d+):(\d+):(\d+)$') { throw 'Invalid session counts.' }
+            [pscustomobject]@{catalog=$db.Name; sessions=[int]$Matches[1]; sid_matches=[int]$Matches[2]; name_matches=[int]$Matches[3]}
+        }
+        return [pscustomobject]@{process_count=$processes.Count; samples=@($samples)}
+    }
     $emptyGuard = @"
 IF SERVERPROPERTY('EngineEdition') <> 5 THROW 51000, 'Not Azure SQL Database', 1;
 IF EXISTS (SELECT 1 FROM sys.objects WHERE is_ms_shipped = 0)

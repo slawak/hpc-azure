@@ -220,7 +220,7 @@ function Invoke-GuestPhase {
         if ($env:COMPUTERNAME -ne $issuer) { throw 'Incorrect CA target.' }
     } elseif ($env:COMPUTERNAME -eq 'CA01' -or ($env:COMPUTERNAME -eq 'DC01' -and $action -notin ($dcOnly + 'Transport' + 'Boot')) -or
         ($env:COMPUTERNAME -ne 'DC01' -and $action -in $dcOnly)) { throw 'Incorrect DC action.' }
-    if ($action -in 'SqlProbe','Prepare','Verify','Configure','Join','Job','Resume','Drain' -and
+    if ($action -in 'SqlSessions','SqlProbe','Prepare','Verify','Configure','Join','Job','Resume','Drain' -and
         $env:COMPUTERNAME -ne 'HN01') { throw 'Head-only action.' }
     switch ($action) {
         'PkiAudit' {
@@ -247,7 +247,7 @@ function Invoke-GuestPhase {
             if ($env:COMPUTERNAME -notin 'CN01','CN02') { throw 'Expected a compute node.' }
             return [pscustomobject]@{isolation=Test-GuestSqlIsolation $Config.sql_private_ip}
         }
-        { $_ -in 'SqlProbe','Prepare','Verify' } { return Invoke-LabDatabase -Action $action -Config $Config -Secrets $Secrets }
+        { $_ -in 'SqlSessions','SqlProbe','Prepare','Verify' } { return Invoke-LabDatabase -Action $action -Config $Config -Secrets $Secrets }
         { $_ -in 'Stage','Check','Switch','Retire' } { return Invoke-LabCertificate -Action $action -Config $Config -Secrets $Secrets }
         { $_ -in 'Configure','Join','Job','Drain','Resume' } { return Invoke-LabCluster -Action $action -Config $Config -Secrets $Secrets }
         default { throw 'Unknown guest action.' }
@@ -298,6 +298,9 @@ function Start-GuestRequest {
         $err = $_
         $detail = '{0} line={1} type={2} hresult={3}' -f $Config.action,$err.InvocationInfo.ScriptLineNumber,
             $err.Exception.GetType().Name,$err.Exception.HResult
+        if ($Config.action -eq 'CaIssue' -and $err.Exception.Message -cmatch '^Unexpected leaf (pin|issuer|subject|privatekey|missingBC|constraints|publickey|receipt|database)\.$') {
+            $detail += " leaf=$($Matches[1])"
+        }
         if ($err.Exception.Message -match '^HPC setup exit code ([0-9-]+)$') { $detail += " setup=$($Matches[1])" }
         if ($err.Exception.Message -cmatch '^Unexpected AD PKI publication\. Stage=(baseline|feature|setup|policy|restart|crl|check) Count=(\d+)$') {
             $detail += " publication=$($Matches[1]).$($Matches[2])"
