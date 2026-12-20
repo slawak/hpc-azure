@@ -2,9 +2,9 @@
 
 [Plan](../../Run07.md) · [Baseline](../20261220-06/README.md) · [Sanitized timeline](console.txt)
 
-## Results available at 18:20 UTC (19:20 CET)
+## Results available at 19:16 UTC (20:16 CET)
 
-**07A passed the full functional test and was destroyed. 07B passed its CA-first probe and is installing HPC.** The original strict certificate profile failed in 07A. The successful CA results use a separate profile with locally distributed certificate revocation lists (CRLs). This distinction matters for production design.
+**07A passed the full functional test and was destroyed. 07B status · All five scenarios passed on CA-issued v1. Rotation is running.** The original strict certificate profile failed in 07A. The successful CA results use a separate profile with locally distributed certificate revocation lists (CRLs). This distinction matters for production design.
 
 | Question | Observed result | Evidence |
 |---|---|---|
@@ -14,7 +14,7 @@
 | Did the database services use the intended identity? | All 13 observed sessions matched its SID. Six of seven catalogs had active sessions at sampling time. | [Aggregate SQL observations](A/sql-sessions.json) |
 | Did the CA reject a revoked probe? | Both deployments showed three positive Windows chain checks before revocation and three explicit Revoked verdicts afterwards. | [07A](A/events.csv) and [07B](B/events.csv) |
 | Was 07B really rebuilt? | Yes. Empty group between deployments, five new VM identities, different head identity and root, fresh credentials and seven empty catalogs. | [Timeline](console.txt) |
-| Does CA-first HPC setup and rotation work? | The first issued leaf is staged on the head. Setup, rotation and jobs remain unverified at this checkpoint. | [07B events](B/events.csv) |
+| Does CA-first HPC setup and rotation work? | Direct installation passed all seven v1 jobs. Rotation to v2 has started. | [07B events](B/events.csv) |
 
 ### What the cluster does
 
@@ -106,6 +106,11 @@ The controller recorded each pre-switch boot value and required a different valu
 | 17:51:16–18:00:18 | Negative test | Revoked the disposable probe, transferred CRL 3 and observed three explicit Revoked verdicts. The CA-first action returned 0 before any HPC installation. |
 | 18:00:31–18:12:39 | Install prechecks | Repeated domain, SQL, NSG, root and CRL checks. Mode locked to AD CS. |
 | 18:13:48–18:17:33 | CA-issued v1 | Request 3 produced a fresh leaf. The controller compared the issued thumbprint with v1. HN01 staged the key and verified permissions on seven databases. |
+| 18:33:56–18:38:36 | HN01 | Setup returned 0 on v1. Health, certificate and seven persisted SQL checks passed. The scheduler was configured. |
+| 18:42:58–18:49:30 | Compute setup | CN01 and CN02 both returned 0. All three initial setup receipts identify the CA-issued v1. |
+| 18:53:34–18:54:45 | Registration and jobs | Both computes registered. [Jobs 1 and 2](B/jobs.csv) executed on their requested hosts with verified process identity and exit 0. Install returned 0. |
+| 19:12:22 | Independent Test | All three members passed checks. The head verified seven databases. Jobs 3 and 4 passed on their requested hosts. |
+| 19:14:21–19:16:05 | [Workloads](B/jobs.csv) | Job 5 landed on CN01, job 6 split 4/4 and job 7 split 16/16. All 45 v1 executions passed. [Service snapshots](B/cluster.json) show both head services running and both computes Online/OK for each scenario. |
 
 ### Why these changes were made
 

@@ -37,3 +37,11 @@ Run 07B
 18:00:31 Install in locked AD CS mode.
 18:13:48 Request 3 issued for v1. Staged on HN01 at 18:16:11.
 18:17:33 HN01 Prepare verified seven catalogs and managed identity.
+18:33:56 HN01 Setup exit 0 on issued v1.
+18:38:36 Health, Check, Verify and Configure passed.
+18:42:58 CN01 Setup exit 0 on v1.
+18:49:30 CN02 Setup exit 0 on v1.
+18:53:34 Join succeeded.
+18:54:45 Targeted jobs 1 and 2 passed. Install exit 0.
+19:12:22 Independent Test exit 0. Jobs 3–4 passed on v1.
+19:16:05 Workloads exit 0. Automatic CN01, Multi 4/4, Sweep 16/16.
