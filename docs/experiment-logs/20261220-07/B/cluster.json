@@ -1,0 +1,152 @@
+[
+  {
+    "scheduler": "HN01",
+    "services": {
+      "HpcManagement": "Running",
+      "HpcScheduler": "Running"
+    },
+    "head_role": "None",
+    "head_state": "Offline",
+    "computes": [
+      {
+        "name": "CN01",
+        "health": "OK",
+        "state": "Online"
+      },
+      {
+        "name": "CN02",
+        "health": "OK",
+        "state": "Online"
+      }
+    ],
+    "mode": "Automatic",
+    "job_id": 5,
+    "utc": "2026-12-20T19:14:21Z",
+    "generation": "v1"
+  },
+  {
+    "scheduler": "HN01",
+    "services": {
+      "HpcManagement": "Running",
+      "HpcScheduler": "Running"
+    },
+    "head_role": "None",
+    "head_state": "Offline",
+    "computes": [
+      {
+        "name": "CN01",
+        "health": "OK",
+        "state": "Online"
+      },
+      {
+        "name": "CN02",
+        "health": "OK",
+        "state": "Online"
+      }
+    ],
+    "mode": "Multi",
+    "job_id": 6,
+    "utc": "2026-12-20T19:15:13Z",
+    "generation": "v1"
+  },
+  {
+    "scheduler": "HN01",
+    "services": {
+      "HpcManagement": "Running",
+      "HpcScheduler": "Running"
+    },
+    "head_role": "None",
+    "head_state": "Offline",
+    "computes": [
+      {
+        "name": "CN01",
+        "health": "OK",
+        "state": "Online"
+      },
+      {
+        "name": "CN02",
+        "health": "OK",
+        "state": "Online"
+      }
+    ],
+    "mode": "Sweep",
+    "job_id": 7,
+    "utc": "2026-12-20T19:16:05Z",
+    "generation": "v1"
+  },
+  {
+    "scheduler": "HN01",
+    "services": {
+      "HpcManagement": "Running",
+      "HpcScheduler": "Running"
+    },
+    "head_role": "None",
+    "head_state": "Offline",
+    "computes": [
+      {
+        "name": "CN01",
+        "health": "OK",
+        "state": "Online"
+      },
+      {
+        "name": "CN02",
+        "health": "OK",
+        "state": "Online"
+      }
+    ],
+    "mode": "Automatic",
+    "job_id": 12,
+    "utc": "2026-12-20T20:09:11Z",
+    "generation": "v2"
+  },
+  {
+    "scheduler": "HN01",
+    "services": {
+      "HpcManagement": "Running",
+      "HpcScheduler": "Running"
+    },
+    "head_role": "None",
+    "head_state": "Offline",
+    "computes": [
+      {
+        "name": "CN01",
+        "health": "OK",
+        "state": "Online"
+      },
+      {
+        "name": "CN02",
+        "health": "OK",
+        "state": "Online"
+      }
+    ],
+    "mode": "Multi",
+    "job_id": 13,
+    "utc": "2026-12-20T20:10:04Z",
+    "generation": "v2"
+  },
+  {
+    "scheduler": "HN01",
+    "services": {
+      "HpcManagement": "Running",
+      "HpcScheduler": "Running"
+    },
+    "head_role": "None",
+    "head_state": "Offline",
+    "computes": [
+      {
+        "name": "CN01",
+        "health": "OK",
+        "state": "Online"
+      },
+      {
+        "name": "CN02",
+        "health": "OK",
+        "state": "Online"
+      }
+    ],
+    "mode": "Sweep",
+    "job_id": 14,
+    "utc": "2026-12-20T20:11:07Z",
+    "generation": "v2"
+  }
+]

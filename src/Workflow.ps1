@@ -59,6 +59,7 @@ function Get-PhaseConfig {
         }
         $config.ca_thumbprint = $Context.Journal.caPin
     }
+    if ($Context['LocalCrl'] -and $config['ca_thumbprint']) { $config.local_crl = $true }
     $config.head_client_id = $Context.HeadClientId
     $config.node = $Node
     $config.action = $Action
@@ -98,7 +99,7 @@ function Invoke-LabStep {
     Write-Host "[$($Context.Journal.phase)] $id"
     $config = Get-PhaseConfig $Context $Node $Action $Generation $Old
     $values = @{}
-    if ($Action -in 'Promote','Directory','DomainJoin','Stage','Job','Configure','Prepare','SqlProbe') {
+    if ($Action -in 'Promote','Directory','DomainJoin','Stage','Job','Configure','Prepare','SqlProbe','SqlSessions') {
         Connect-LabGuest $Context $Node $config
         switch ($Action) {
             'Promote' { $values.dsrm_password = $Context.Credentials.dsrm_password }
@@ -112,12 +113,12 @@ function Invoke-LabStep {
                 $values.pfx_password = $Context.Credentials.pfx_password
                 $folder = if ($Generation -eq 'v3') { Join-Path $Context.Directory 'ca' } else { $Context.Directory }
                 $file = Join-Path $folder "$Generation.pfx"
-                if ((Get-LabCertificateThumbprint -Path $file -Password $values.pfx_password -Issuer $Context['Issuer']) -ne $config.thumbprint) {
+                if ((Get-LabCertificateThumbprint -Path $file -Password $values.pfx_password -Issuer $Context['Issuer'] -LocalCrl:([bool]$Context['LocalCrl'])) -ne $config.thumbprint) {
                     throw 'Mismatched lab key.'
                 }
                 $values.pfx = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file))
             }
-            { $_ -in 'Prepare','SqlProbe' } { $values.sql_token = Get-OperatorToken $Context.Lab.subscription_id 'https://database.windows.net/' }
+            { $_ -in 'Prepare','SqlProbe','SqlSessions' } { $values.sql_token = Get-OperatorToken $Context.Lab.subscription_id 'https://database.windows.net/' }
             'Configure' { $values.admin_password = $Context.Credentials.setup_password }
             'Job' { $values.job_password = $Context.Credentials.job_password }
         }
@@ -285,8 +286,13 @@ function Switch-LabGeneration {
 }
 
 function Invoke-LabWorkflow {
-    param($Context,[ValidateSet('Domain','CaTest','All','Install','Test','Workloads','Rotate','Rollback','Retire','RotateCa','RollbackCa')][string]$Action)
+    param($Context,[ValidateSet('Domain','CaTest','All','Install','Test','Workloads','SqlSessions','Rotate','Rollback','Retire','RotateCa','RollbackCa')][string]$Action)
     $state = $Context.Journal
+    if ($Action -eq 'SqlSessions') {
+        if ($state.phase -notin 'v1','v2','v3','done') { throw 'Session readback requires a stable installation.' }
+        Invoke-LabStep $Context HN01 SqlSessions $state.phase
+        return
+    }
     if ($Action -eq 'Workloads') {
         if ($state.phase -notin 'v1','v2','v3') { throw 'Workloads requires a stable installation.' }
         foreach ($mode in 'Automatic','Multi','Sweep') {

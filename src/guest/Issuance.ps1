@@ -54,6 +54,30 @@ function Set-LabPendingExtension {
     if ($LASTEXITCODE -ne 0) { throw "Pending extension rejected: $($Extension.oid)" }
 }
 
+# Inspect only the bound request, including origin and disabled/critical bits.
+function Get-LabIssueExtensions {
+    param($Info,[int]$Id)
+    $view = New-Object -ComObject CertificateAuthority.View
+    $null = $view.OpenConnection($Info.ConfigString)
+    $column = $view.GetColumnIndex(0,'Request.RequestID')
+    $null = $view.SetResultColumnCount(1)
+    $null = $view.SetResultColumn($column)
+    $null = $view.SetRestriction($column,1,0,$Id)
+    $rows = $view.OpenView()
+    if ($rows.Next() -lt 0) { throw 'CA request unavailable.' }
+    $extensions = $rows.EnumCertViewExtension(0)
+    $profile = @{}
+    while ($extensions.Next() -ge 0) {
+        $oid = [string]$extensions.GetName()
+        if ($oid -notin '2.5.29.19','2.5.29.31') { continue }
+        if ($profile.ContainsKey($oid)) { throw 'Duplicate request extension.' }
+        $bytes = [Convert]::FromBase64String($extensions.GetValue(3,1)) # PROPTYPE_BINARY, CV_OUT_BASE64
+        $profile[$oid] = @{flags=[int]$extensions.GetFlags(); value=[Convert]::ToBase64String($bytes)}
+    }
+    if ($rows.Next() -ge 0) { throw 'Ambiguous request row.' }
+    return $profile
+}
+
 function Set-LabPendingProfile {
     param($Info,[int]$Id)
     if ($Id -le 0 -or $Info.ConfigString -cne "CA01\$($Info.Name)" -or
@@ -62,15 +86,27 @@ function Set-LabPendingProfile {
     $n = $uri.Length
     if ($n + 8 -ge 128) { throw 'Unexpected CDP length.' }
     $cdp = [byte[]](0x30,($n+8),0x30,($n+6),0xA0,($n+4),0xA0,($n+2),0x86,$n) + $uri
-    foreach ($extension in @(
+    $expected = @(
         @{oid='2.5.29.19'; flags=1; der=[byte[]](0x30,0)}
         @{oid='2.5.29.31'; flags=0; der=[byte[]]$cdp}
-    )) {
+    )
+    $before = Get-LabIssueExtensions $Info $Id
+    foreach ($extension in $expected) {
         $path = Join-Path $Info.Directory ("pending-" + [guid]::NewGuid().ToString('N') + '.der')
         try {
             [IO.File]::WriteAllBytes($path,$extension.der)
             Set-LabPendingExtension $Info $Id $extension $path
         } finally { [IO.File]::Delete($path) }
+    }
+    $after = Get-LabIssueExtensions $Info $Id
+    $trace = @{id=$Id; before=$before; after=$after}
+    Save-IssueReceipt (Join-Path $Info.Directory "profile-$Id.json") $trace
+    foreach ($extension in $expected) {
+        $value = $after[$extension.oid]
+        if (!$value -or ($value.flags -band 3) -ne $extension.flags -or
+            $value.value -cne [Convert]::ToBase64String($extension.der)) {
+            throw "Pending extension mismatch: $($extension.oid)"
+        }
     }
 }
 
@@ -107,18 +143,27 @@ function Revoke-LabSerial {
 }
 
 function Confirm-IssueLeaf {
-    param($Certificate,$Info,$Record)
+    param($Certificate,$Info,$Record,[switch]$LocalCrl)
     $issuer = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
         [Convert]::FromBase64String($Info.PublicDer))
     try {
         $bc = $Certificate.Extensions['2.5.29.19']
-        if ($issuer.Thumbprint -ne $Info.Thumbprint -or
-            [Convert]::ToBase64String($Certificate.IssuerName.RawData) -cne [Convert]::ToBase64String($issuer.SubjectName.RawData) -or
-            $Certificate.Subject -cne 'CN=HN01' -or $Certificate.HasPrivateKey -or
-            $null -eq $bc -or $bc.CertificateAuthority -or
-            (Get-IssueDigest ([Convert]::ToBase64String($Certificate.GetPublicKey()))) -cne $Record.keyHash -or
-            ($Record.thumbprint -and ($Certificate.Thumbprint -ne $Record.thumbprint -or $Certificate.SerialNumber -ne $Record.serial))) {
-            throw 'Unexpected leaf identity, key or issuer.'
+        if ($issuer.Thumbprint -ne $Info.Thumbprint) { throw 'Unexpected leaf pin.' }
+        if ([Convert]::ToBase64String($Certificate.IssuerName.RawData) -cne [Convert]::ToBase64String($issuer.SubjectName.RawData)) {
+            throw 'Unexpected leaf issuer.'
+        }
+        if ($Certificate.Subject -cne 'CN=HN01') { throw 'Unexpected leaf subject.' }
+        if ($Certificate.HasPrivateKey) { throw 'Unexpected leaf privatekey.' }
+        if ($null -eq $bc) {
+            if (!$LocalCrl -or !(Test-LabLocalCrlLeaf $Certificate $issuer)) { throw 'Unexpected leaf missingBC.' }
+        } elseif ($bc.CertificateAuthority -or !$bc.Critical -or [Convert]::ToBase64String($bc.RawData) -cne 'MAA=') {
+            throw 'Unexpected leaf constraints.'
+        }
+        if ((Get-IssueDigest ([Convert]::ToBase64String($Certificate.GetPublicKey()))) -cne $Record.keyHash) {
+            throw 'Unexpected leaf publickey.'
+        }
+        if ($Record.thumbprint -and ($Certificate.Thumbprint -ne $Record.thumbprint -or $Certificate.SerialNumber -ne $Record.serial)) {
+            throw 'Unexpected leaf receipt.'
         }
     } finally { $issuer.Dispose() }
 }
@@ -185,9 +230,15 @@ function Invoke-LabIssue {
             }
             $der = Get-IssueField -Info $info -Id $record.id -Column RawCertificate
         }
+        if ($issuing -and $Config.node -eq 'CA01') {
+            $saved = Get-IssueField -Info $info -Id $record.id -Column RawCertificate
+            if ($saved -cne $der) { throw 'Unexpected leaf database.' }
+            [IO.File]::WriteAllBytes((Join-Path $info.Directory "issued-$($record.id).cer"),[Convert]::FromBase64String($der))
+        }
         $leaf = [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($der))
         try {
-            Confirm-IssueLeaf -Certificate $leaf -Info $info -Record $record
+            $localCrl = $Config.node -eq 'CA01' -and $Config.PSObject.Properties['local_crl'] -and $Config.local_crl -eq $true
+            Confirm-IssueLeaf -Certificate $leaf -Info $info -Record $record -LocalCrl:$localCrl
             if ($issuing) {
                 $admin = New-Object -ComObject CertificateAuthority.Admin
                 if ($admin.IsValidCertificate($info.ConfigString,$leaf.SerialNumber) -ne 3) {

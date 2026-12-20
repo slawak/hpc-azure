@@ -261,16 +261,17 @@ function Assert-LabCdp {
 function Assert-LabPkiChain {
     param([Parameter(Mandatory)]$Certificate,
           [Parameter(Mandatory)][ValidatePattern('\A[0-9a-fA-F]{40}\z')][string]$CaThumbprint,
-          [switch]$ExpectRevoked)
+          [switch]$ExpectRevoked,[switch]$LocalCrl)
     $root = Get-Item -LiteralPath "Cert:\LocalMachine\Root\$CaThumbprint" -ErrorAction Stop
     try {
         Assert-LabTrustAnchor -Root $root -Pin $CaThumbprint
+        $native = $LocalCrl -and (Test-LabLocalCrlLeaf $Certificate $root)
         if ($Certificate.Issuer -cne $root.Subject -or $Certificate.Subject -cne 'CN=HN01' -or
-            $Certificate.Extensions['2.5.29.19'].CertificateAuthority -or
+            (!$native -and (!$Certificate.Extensions['2.5.29.19'] -or $Certificate.Extensions['2.5.29.19'].CertificateAuthority)) -or
             (Test-Path -LiteralPath "Cert:\LocalMachine\Root\$($Certificate.Thumbprint)")) {
             throw 'Unexpected leaf identity, issuer or direct trust.'
         }
-        Assert-LabCdp -Certificate $Certificate -Root $root
+        if (!$native) { Assert-LabCdp -Certificate $Certificate -Root $root }
         $bytes = [IO.File]::ReadAllBytes((Get-LabCrlPath -Root $root))
         $null = Read-LabCrl -Bytes $bytes -Root $root -Certificate $Certificate -ExpectRevoked:$ExpectRevoked
         $chain = [Security.Cryptography.X509Certificates.X509Chain]::new($true)
@@ -328,7 +329,8 @@ function Invoke-LabTrust {
     }
     try {
         if ($leaf.Thumbprint -ne $expected) { throw 'HPC leaf pin mismatch.' }
-        Assert-LabPkiChain -Certificate $leaf -CaThumbprint $Config.ca_thumbprint -ExpectRevoked:$retired
+        $localCrl = $Config.PSObject.Properties['local_crl'] -and $Config.local_crl -eq $true
+        Assert-LabPkiChain -Certificate $leaf -CaThumbprint $Config.ca_thumbprint -ExpectRevoked:$retired -LocalCrl:$localCrl
         return [pscustomobject]@{ready=$true;thumbprint=$leaf.Thumbprint}
     } finally { $leaf.Dispose() }
 }

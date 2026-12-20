@@ -1,0 +1,55 @@
+[
+  {
+    "node": "HN01",
+    "phase": "v3",
+    "utc": "2026-12-20T16:44:20.2509482Z",
+    "action": "SqlSessions",
+    "result": {
+      "process_count": 7,
+      "samples": [
+        {
+          "catalog": "HPCManagement",
+          "sessions": 2,
+          "sid_matches": 2,
+          "name_matches": 0
+        },
+        {
+          "catalog": "HPCScheduler",
+          "sessions": 5,
+          "sid_matches": 5,
+          "name_matches": 0
+        },
+        {
+          "catalog": "HPCReporting",
+          "sessions": 1,
+          "sid_matches": 1,
+          "name_matches": 0
+        },
+        {
+          "catalog": "HPCDiagnostics",
+          "sessions": 1,
+          "sid_matches": 1,
+          "name_matches": 0
+        },
+        {
+          "catalog": "HPCMonitoring",
+          "sessions": 1,
+          "sid_matches": 1,
+          "name_matches": 0
+        },
+        {
+          "catalog": "HPCHAStorage",
+          "sessions": 3,
+          "sid_matches": 3,
+          "name_matches": 0
+        },
+        {
+          "catalog": "HPCHAWitness",
+          "sessions": 0,
+          "sid_matches": 0,
+          "name_matches": 0
+        }
+      ]
+    }
+  }
+]

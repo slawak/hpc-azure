@@ -18,10 +18,11 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Domain','CaTest','Install','Test','Workloads','Rotate','Rollback','Retire','All','RotateCa','RollbackCa')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Domain','CaTest','Install','Test','Workloads','SqlSessions','Rotate','Rollback','Retire','All','RotateCa','RollbackCa')][string]$Action,
     [Parameter(Mandatory)][ValidatePattern('^[a-z0-9-]{3,48}$')][string]$LabId,
     [ValidateSet('SelfSigned','Adcs')][string]$CertificateMode,
     [switch]$PrepareCaInParallel,
+    [switch]$UseLocalCrlProfile,
     [switch]$AcceptHpcLicense
 )
 Set-StrictMode -Version Latest
@@ -77,6 +78,7 @@ if (!$IsWindows) {
 $lock = [IO.File]::Open((Join-Path $dir 'controller.lock'),'OpenOrCreate','ReadWrite','None')
 try {
     $context = @{
+        LocalCrl=([bool]$UseLocalCrlProfile -and (Test-LabWorkgroupCa $lab))
         ParallelCa=[bool]$PrepareCaInParallel; Directory=$dir; Lab=$lab; RequestedMode=$CertificateMode; Credentials=$tf.credentials.value; Transport=@{}; HeadClientId=''
     }
     $journal = Join-Path $dir 'state.json'

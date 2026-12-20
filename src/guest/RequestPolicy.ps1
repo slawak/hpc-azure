@@ -66,3 +66,33 @@ function Assert-LabHpcCsr {
         return [Convert]::ToBase64String($der,52,270)
     }
 }
+
+# Windows standalone CA, controller-distributed CRL only. RFC 5280 section 4.2.1.9
+# forbids certificate signing when Basic Constraints is absent in a v3 certificate.
+# Accept only this exact five-extension profile. Caller still checks signature,
+# issuer pin, request key, signed CRL and Windows offline chain status separately.
+function Test-LabLocalCrlLeaf {
+    param($Certificate,$Issuer)
+    if (!$Issuer -or $Certificate.Version -ne 3 -or $Certificate.Subject -cne 'CN=HN01' -or
+        $Issuer.Subject -cnotmatch '^CN=HPC8364-[a-z][a-z0-9]{1,14}-[a-f0-9]{8}$' -or
+        $Certificate.Issuer -cne $Issuer.Subject -or $Certificate.Extensions.Count -ne 5 -or
+        $Certificate.Extensions['2.5.29.19'] -or $Certificate.Extensions['2.5.29.31']) { return $false }
+    $ski = $Issuer.Extensions['2.5.29.14']
+    if (!$ski -or $ski.RawData.Length -ne 22) { return $false }
+    $subjectKey = [Security.Cryptography.X509Certificates.X509SubjectKeyIdentifierExtension]::new(
+        $Certificate.PublicKey,$false)
+    $expected = @{
+        '2.5.29.15'='030205A0'
+        '2.5.29.37'='301406082B0601050507030106082B06010505070302'
+        '2.5.29.17'='303F8204484E30318204434E30318204434E3032820D686E30312E6870632E74657374820D636E30312E6870632E74657374820D636E30322E6870632E74657374'
+        '2.5.29.14'=[BitConverter]::ToString($subjectKey.RawData).Replace('-','')
+        '2.5.29.35'='30168014' + [BitConverter]::ToString($ski.RawData,2).Replace('-','')
+    }
+    foreach ($ext in $Certificate.Extensions) {
+        $oid = $ext.Oid.Value
+        if (!$expected.ContainsKey($oid) -or $ext.Critical -ne ($oid -eq '2.5.29.15') -or
+            [BitConverter]::ToString($ext.RawData).Replace('-','') -cne $expected[$oid]) { return $false }
+        $expected.Remove($oid)
+    }
+    return ($expected.Count -eq 0)
+}

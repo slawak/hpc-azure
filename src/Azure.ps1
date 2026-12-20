@@ -101,12 +101,12 @@ function New-GuestSource {
     $modules = switch ($Config.action) {
         { $_ -in 'Promote','Directory','Seal','DirectoryCheck' } { 'Forest' }
         { $_ -in 'DomainJoin','Member' } { 'Member' }
-        { $_ -in 'SqlProbe','Prepare','Verify','Setup' } { 'Database' }
+        { $_ -in 'SqlSessions','SqlProbe','Prepare','Verify','Setup' } { 'Database' }
         { $_ -in 'CaInstall','CaCheck','CaCrl','PkiAudit' } { 'Authority' }
         { $_ -in 'CaIssue','CaRevoke' } { 'Authority'; 'RequestPolicy'; 'Issuance' }
-        { $_ -in 'TrustCa','CheckIssued','CheckRevoked' } { 'Trust' }
+        { $_ -in 'TrustCa','CheckIssued','CheckRevoked' } { 'RequestPolicy'; 'Trust' }
         { $_ -in 'Stage','Check','Switch','Retire' } {
-            if ($Config['ca_thumbprint']) { 'Trust' }
+            if ($Config['ca_thumbprint']) { 'RequestPolicy'; 'Trust' }
             'Certificates'
         }
         { $_ -in 'Configure','Join','Job','Drain','Resume' } { 'Cluster' }
@@ -198,7 +198,7 @@ function Invoke-GuestCommand {
             if (!$terminal) { throw "Unexpected execution state for $command." }
             $output = [string]$view.PSObject.Properties['output']?.Value
             if ($view.executionState -ne 'Succeeded' -or $view.exitCode -ne 0) {
-                $reason = [regex]::Match($output,'(?m)^LAB_ERROR:[A-Za-z]+ line=\d+ type=\w+ hresult=-?\d+( setup=-?\d+| publication=(baseline|feature|setup|policy|restart|crl|check)\.\d+| sql=HPC\w+\.\w+\.(-?\d+|no-result))?\s*$').Value
+                $reason = [regex]::Match($output,'(?m)^LAB_ERROR:[A-Za-z]+ line=\d+ type=\w+ hresult=-?\d+( setup=-?\d+| leaf=(pin|issuer|subject|privatekey|missingBC|constraints|publickey|receipt|database)| publication=(baseline|feature|setup|policy|restart|crl|check)\.\d+| sql=HPC\w+\.\w+\.(-?\d+|no-result))?\s*$').Value
                 throw "Run Command $command failed on $Node. $reason See protected guest logs."
             }
             # RunAs can insert a line break after column 256. Decode all

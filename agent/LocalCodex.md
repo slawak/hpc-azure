@@ -116,7 +116,7 @@ codex -C $agentRepo
 
 **[Versuch 06](../docs/Run06.md)** soll zuerst eine funktionierende HPC-Installation und einen Zertifikatswechsel auf demselben Cluster belegen. Nutze das Profil `hpc-lab` und die Einzelaktionen in Abschnitt 4. Plane etwa vier Stunden ab `Apply` ein und halte ungefähr 20 Minuten für den Abbau frei. Der Betreiber legt das Zeitfenster fest.
 
-`Install` und `InstallWithCaPrep` prüfen im frischen Labor zuerst SQL, den privaten Endpunkt und alle fünf effektiven NSGs. Anschließend prüfen die Gäste die Isolation beider Computes und sieben leere Datenbanken vom Head aus. Beide Aktionen verwenden selbstsignierte HPC-Zertifikate. `InstallWithCaPrep` bereitet parallel die CA und den Probeantrag vor. Der Hintergrundprozess darf nur DC01 lesend prüfen und CA01 einrichten oder abfragen. Die Journale liegen getrennt unter `.lab/<LAB-ID>/` und `.lab/<LAB-ID>/ca/`. Der Runner wartet vor Freigabe der Sperre auf beide Aufgaben.
+`Install` und `InstallWithCaPrep` prüfen im frischen Labor zuerst SQL, den privaten Endpunkt und alle fünf effektiven NSGs. Anschließend prüfen die Gäste die Isolation beider Computes und sieben leere Datenbanken vom Head aus. Ohne vorheriges `CaTestFirst` verwenden beide Aktionen selbstsignierte HPC-Zertifikate. `InstallWithCaPrep` bereitet parallel die CA und den Probeantrag vor. Der Hintergrundprozess darf nur DC01 lesend prüfen und CA01 einrichten oder abfragen. Die Journale liegen getrennt unter `.lab/<LAB-ID>/` und `.lab/<LAB-ID>/ca/`. Der Runner wartet vor Freigabe der Sperre auf beide Aufgaben.
 
 `Install` und `Rotate` enthalten jeweils zwei Jobs als `HPCLAB\hpcjob`. Nach dem Wechsel von v1 auf v2 bestätigt `Test` das Ergebnis mit zwei neuen Jobs. Erst danach darf der optionale `CaTest` das öffentliche CA-Zertifikat und die Sperrliste auf die Mitglieder verteilen. Nach bestandener Sperrprüfung wechselt `RotateCa` auf v3 aus dieser CA. `RollbackCa` kann v2 wiederherstellen. [Abnahmekriterien](../docs/Abnahme.md)
 
@@ -143,6 +143,21 @@ run="$HOME/.local/state/hpc-azure-lab/tools/run-hpc-lab"
 "$run" -Action RotateCa
 "$run" -Action Test
 # Bei jedem Ausgang
+"$run" -Action Destroy
+"$run" -Action Check
+```
+
+Für die direkte CA-Installation aus [Run 07B](../docs/experiment-logs/20261220-07/README.md) nach `Domain` in einem frischen Labor die folgende Reihenfolge verwenden. `CaTestFirst` legt den AD-CS-Modus fest. Der lokale Launcher verwendet ein eigenes Profil ohne eingebetteten Verteilungspunkt. Der Controller verteilt die signierte Sperrliste. Die Gäste prüfen die Kette lokal. `Rotate` ersetzt das Blattzertifikat samt Schlüssel unter derselben CA.
+
+```bash
+"$run" -Action CaTestFirst
+"$run" -Action Install
+"$run" -Action Test
+"$run" -Action Workloads
+"$run" -Action Rotate
+"$run" -Action Test
+"$run" -Action Workloads
+"$run" -Action SqlSessions  # Stichprobe der aktiven SQL-Sitzungen
 "$run" -Action Destroy
 "$run" -Action Check
 ```

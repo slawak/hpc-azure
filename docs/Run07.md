@@ -1,6 +1,8 @@
 # Run 07 · HPC Pack with AD CS
 
-**Proposal, 20 December 2026.** Reproduce the [Run 06 HPC proof](experiment-logs/20261220-06/README.md), migrate that running cluster to a CA-issued certificate, then rebuild from empty SQL databases and install directly with AD CS. Rotate the second cluster to another leaf with a new key under its own original CA. This tests leaf replacement. A CA root rollover would be a separate experiment.
+**[Final results and sanitized evidence](experiment-logs/20261220-07/README.md)** cover both deployments. The original plan below predates the access renewal, the new launcher actions and the standalone certificate profile. Its access window and implementation gaps describe the initial assessment.
+
+**Original proposal, 20 December 2026.** Reproduce the [Run 06 HPC proof](experiment-logs/20261220-06/README.md), migrate that running cluster to a CA-issued certificate, then rebuild from empty SQL databases and install directly with AD CS. Rotate the second cluster to another leaf with a new key under its own original CA. This tests leaf replacement. A CA root rollover would be a separate experiment.
 
 ## Can we reuse the lab?
 

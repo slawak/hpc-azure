@@ -16,6 +16,10 @@ function Assert-Blocked {
     throw "Expected rejection matching $Expected"
 }
 
+function Get-LabIssueExtensions($Info,$Id) {
+    if ($Id -ne 73 -or $sim.disposition -ne 5) { throw 'Wrong pending readback target' }
+    return $sim.readback.Clone()
+}
 function Set-LabPendingExtension($Info,$Id,$Extension,$Path) {
     if ($Id -ne 73 -or $sim.disposition -ne 5 -or $sim.approved) { throw 'Wrong extension target' }
     $bytes = [IO.File]::ReadAllBytes($Path)
@@ -29,6 +33,8 @@ function Set-LabPendingExtension($Info,$Id,$Extension,$Path) {
         }
         if ($sim.rejectExtension) { throw 'Pending extension rejected' }
     } else { throw 'Unexpected extension' }
+    $sim.readback[$Extension.oid] = @{flags=$Extension.flags;value=[Convert]::ToBase64String($bytes)}
+    if ($sim.mismatch) { $sim.readback[$Extension.oid].flags = 2 }
     $sim.extensions++
 }
 
@@ -148,7 +154,7 @@ try {
         generation='v1'; csr=$csr; revoke_thumbprint=$leaf.Thumbprint
     }
     $sim = @{
-        extensions=0; rejectExtension=$true; disposition=5; raw=$foreign; der=[Convert]::ToBase64String($wrong.RawData); duplicate=$false
+        readback=@{}; mismatch=$true; extensions=0; rejectExtension=$true; disposition=5; raw=$foreign; der=[Convert]::ToBase64String($wrong.RawData); duplicate=$false
         status=3; reason=4; submitted=0; approved=0; published=0; revoked=0
         submitError=$false; approvalError=$true; crlError=$true
     }
@@ -172,8 +178,11 @@ try {
     Assert-Blocked $issue '*Pending extension rejected*'
     if ($sim.approved -or (Test-Path "$directory/*.der")) { throw 'Unsafe pending extension failure' }
     $sim.rejectExtension=$false
+    Assert-Blocked $issue '*Pending extension mismatch*'
+    if ($sim.approved) { throw 'Approval despite incorrect readback' }
+    $sim.mismatch=$false
     Assert-Blocked $issue '*Approval interrupted*'
-    if ($sim.extensions -ne 3) { throw 'Missing fixed pending extensions' }
+    if ($sim.extensions -ne 5) { throw 'Missing fixed pending extensions' }
     Assert-Blocked $issue '*Unexpected leaf*'
     # Run 05 returned the right key and subject but omitted basicConstraints.
     $missing = New-LabHpcRequest -Rsa $leafKey
@@ -182,7 +191,7 @@ try {
     $incomplete = $missing.Create($issuer,$now,$now.AddDays(2),[byte[]](3,25,13))
     try {
         $sim.der = [Convert]::ToBase64String($incomplete.RawData)
-        Assert-Blocked $issue '*Unexpected leaf*'
+        Assert-Blocked $issue '*Unexpected leaf missingBC*'
         $receipt = Get-Content -Raw (Join-Path $directory.FullName 'issue-v1.json') | ConvertFrom-Json
         if ($receipt.stage -ne 'pending' -or $sim.submitted -ne 1 -or $sim.approved -ne 1) {
             throw 'Invalid leaf changed the receipt or triggered duplicate issuance'

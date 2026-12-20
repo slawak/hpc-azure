@@ -99,6 +99,12 @@ function Invoke-LabSqlScalar($ServerName, $Database, $Token, $Query, $Phase) {
         finally { $reader.Dispose() }
         if ($errors.Count) { throw "SQL syntax error in $Phase / $Database. $($errors[0].Message)" }
     }
+    if ($Query.Contains('sys.dm_exec_sessions')) {
+        Assert-DbTest ($Phase -eq 'Readback' -and $Token -eq 'admin-MARKER') 'Expected read-only admin observation'
+        Assert-DbTest ($Query.Contains('host_process_id IN (45)') -and $Query.Contains("original_security_id=$expectedSid")) 'Missing PID or identity filter'
+        Assert-DbTest ($Query -notmatch '(?i)GRANT |ALTER |DROP |CREATE |INSERT |DELETE |UPDATE ') 'Unexpected SQL write'
+        return '3:3:3'
+    }
     if ($Phase -in 'Guard','Provision') {
         Assert-DbTest ($Token -eq 'admin-MARKER') 'Expected Entra admin token.'
         Assert-DbTest ($Query.Contains('sys.objects')) 'Missing empty database guard.'
@@ -134,6 +140,17 @@ try {
     Assert-DbBlock { Test-LabEmptyDatabases $cfg } 'HN01'
     $env:COMPUTERNAME = 'HN01'
     $credentialMock = [pscustomobject]@{sql_token='admin-MARKER'}
+    function Get-NetTCPConnection($RemoteAddress,$RemotePort,$State) {
+        Assert-DbTest ($RemoteAddress -eq $cfg.sql_private_ip -and $RemotePort -eq 1433 -and $State -eq 'Established') 'Wrong socket filter'
+        [pscustomobject]@{OwningProcess=45}
+    }
+    function Get-CimInstance($ClassName,$Filter) {
+        [pscustomobject]@{ProcessId=45}
+        [pscustomobject]@{ProcessId=999}
+    }
+    $sessions = Invoke-LabDatabase SqlSessions $cfg $credentialMock
+    Assert-DbTest ($sessions.samples.Count -eq 7 -and $sessions.process_count -eq 1 -and $sessions.samples[0].sid_matches -eq 3) 'Incomplete session readback'
+    $trace.Clear()
     $denyLast = $true
     Assert-DbBlock { Invoke-LabDatabase Prepare $cfg $credentialMock } 'Existing schema'
     Assert-DbTest (($trace -join '') -eq ('Guard' * 7)) 'Provision ran before all guards had passed.'

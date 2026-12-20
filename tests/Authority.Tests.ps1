@@ -16,6 +16,9 @@ Expect-Error { Assert-WorkgroupCa $workgroup '10.77.0.5' } '*workgroup*'
 $standalone=$cfg.Clone()
 $standalone.node='CA01'
 Assert-True ((Get-AuthorityPlan $standalone).ConfigString -ceq 'CA01\HPC8364-hpcad8364-1234abcd') 'Wrong workgroup CA'
+$standalonePlan=Get-AuthorityPlan $standalone
+Assert-True ($standalonePlan.CaSettings.CRLPublicationURLs.Count -eq 1 -and
+    $standalonePlan.CaSettings.CRLPublicationURLs[0] -eq "1:$($standalonePlan.CrlPath)") 'CA01 local publication only'
 $plan=Get-AuthorityPlan $cfg
 Assert-True ($plan.ConfigString -ceq 'DC01\HPC8364-hpcad8364-1234abcd') 'Wrong local CA name'
 Assert-True ($plan.Cdp -ceq 'file:///C:/ProgramData/Hpc8364Lab/pki/HPC8364-hpcad8364-1234abcd.crl') 'Wrong CDP'

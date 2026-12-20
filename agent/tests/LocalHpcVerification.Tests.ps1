@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../access/LocalHpc.Verification.ps1"
 
 $manifest = @{
-    subscriptionId='sub'; resourceGroup='rg-test'; labId='lab-1234abcd'; location='swedencentral'
+    caNode='CA01'; subscriptionId='sub'; resourceGroup='rg-test'; labId='lab-1234abcd'; location='swedencentral'
     tenantId='tenant'; principalId='object'; clientId='application'; sqlServer='sql-lab-1234abcd'
 }
 $scope = '/subscriptions/sub/resourceGroups/rg-test/providers'
@@ -89,11 +89,14 @@ function Assert-Rejected($Stage,$Pattern) {
     throw "Expected $Stage to stop at $Pattern."
 }
 try {
-    Set-Content "$temp/Invoke-Lab.ps1" 'param($LabId,$Action,[switch]$AcceptHpcLicense,$CertificateMode,[switch]$PrepareCaInParallel)
+    Set-Content "$temp/Invoke-Lab.ps1" 'param($LabId,$Action,[switch]$AcceptHpcLicense,$CertificateMode,[switch]$PrepareCaInParallel,[switch]$UseLocalCrlProfile)
+        if (!$UseLocalCrlProfile) { throw "Missing local profile" }
         if ($Action -eq "Install") { return "$Action/$CertificateMode/$PrepareCaInParallel/$AcceptHpcLicense" }
         "$LabId/$Action/$AcceptHpcLicense"'
     $journal = [IO.Directory]::CreateDirectory("$temp/.lab/$($manifest.labId)").FullName
     Set-Content "$journal/state.json" '{"lab":"lab-1234abcd","phase":"v2","certificate_mode":"SelfSigned"}'
+    Assert-Rejected CaTestFirst 'requires an uninstalled domain'
+    $seen.Clear()
     $result = @(Invoke-LocalHpcController $manifest $temp CaTest)
     if ($result.Count -ne 8 -or $result[-1] -cne 'lab-1234abcd/CaTest/False' -or
         ($seen -join ',').Replace('nic-lab-1234abcd-','') -cne 'dc01,ca01,hn01,cn01,cn02') {
@@ -152,6 +155,9 @@ try {
     $head.sourceAddressPrefixes = @('10.77.0.10')
     Set-Content "$journal/state.json" '{"lab":"lab-1234abcd","phase":"domain"}'
     Assert-Rejected CaTest 'Run Install and Rotate first'
+    if ((Invoke-LocalHpcController $manifest $temp CaTestFirst)[-1] -cne 'lab-1234abcd/CaTest/False') {
+        throw 'Missing CA-first probe.'
+    }
     if ((Invoke-LocalHpcController $manifest $temp Install)[-1] -cne 'Install/SelfSigned/False/True' -or
         (Invoke-LocalHpcController $manifest $temp InstallWithCaPrep)[-1] -cne 'Install/SelfSigned/True/True') {
         throw 'Missing self-signed install or CA worker selection.'
