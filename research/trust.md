@@ -1,6 +1,6 @@
 # Vertrauen und Sperrprüfung auf den drei HPC-Servern
 
-[Trust.ps1](../src/guest/Trust.ps1) setzt einen isolierten Versuch mit [StandaloneRootCA](../src/guest/Authority.ps1) voraus. Die Mitgliedsserver HN01, CN01 und CN02 in `hpc.test` erhalten das öffentliche CA-Zertifikat und die signierte Basissperrliste (CRL). Der private CA-Schlüssel bleibt auf dem DC. Dieser ist zugleich Vertrauensanker und Domänencontroller. Wer den DC oder die Verteilung mit administrativen Rechten kontrolliert, kann die Vertrauenskette im Labor ersetzen. Kein Anschluss an eine produktive Domäne.
+[Trust.ps1](../src/guest/Trust.ps1) setzt einen isolierten Versuch mit [StandaloneRootCA](../src/guest/Authority.ps1) voraus. Die Mitgliedsserver HN01, CN01 und CN02 in `hpc.test` erhalten das öffentliche CA-Zertifikat und die signierte Basissperrliste (CRL). Der private CA-Schlüssel bleibt auf dem CA-Host (lokal CA01, bei vier VMs DC01). Wer den CA-Host oder die Verteilung mit administrativen Rechten kontrolliert, kann die Vertrauenskette im Labor ersetzen. Kein Anschluss an eine produktive Domäne.
 
 ## Was pro Maschine gelten muss
 

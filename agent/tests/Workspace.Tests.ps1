@@ -45,6 +45,19 @@ try {
         $vars.subscription_id -eq $manifest.subscriptionId) 'Missing variable'
     & terraform "-chdir=$target/infra" fmt -check -no-color
     Assert-Test ($LASTEXITCODE -eq 0) 'Invalid Terraform formatting'
+    $localManifest = $manifest.Clone()
+    $localManifest.authentication = 'LocalCertificate'
+    $localManifest.resourceGroup = 'rg-hpc-test-05'
+    $localJson = Join-Path $fixture 'local-manifest.json'
+    $localManifest | ConvertTo-Json | Set-Content $localJson
+    $local = & $converter -Manifest $localJson -Destination (Join-Path $fixture 'local lab')
+    $localHcl = Get-Content -Raw "$($local.destination)/infra/main.tf"
+    Assert-Test ($local.group -ceq 'rg-hpc-test-05' -and
+        $localHcl -cmatch 'data "azurerm_resource_group" "lab" \{\s+name\s*=\s*"rg-hpc-test-05"' -and
+        $localHcl.Contains("/subscriptions/$($localManifest.subscriptionId)/resourceGroups/rg-hpc-test-05")) 'Incorrect named local group binding'
+    $localManifest.resourceGroup = 'rg-hpc-test-05/providers/foreign'
+    $localManifest | ConvertTo-Json | Set-Content $localJson
+    Expect-Error { & $converter -Manifest $localJson -Destination (Join-Path $fixture 'invalid local lab') } '*Invalid local lab resource group name*'
     if ($LabZip) {
         $copy = Join-Path $fixture 'from-archive'
         $null = & $converter -Source $LabZip -Manifest $json -Destination $copy

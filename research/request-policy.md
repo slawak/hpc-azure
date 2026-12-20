@@ -1,6 +1,6 @@
 # Welche Anträge darf die Labor-CA signieren?
 
-[New-LabHpcRequest](../src/Certificates.ps1) erzeugt auf dem Steuerrechner bei Erstausstellung und Rotation einen PKCS#10-Antrag. Auf DC01 prüft [Assert-LabHpcCsr](../src/guest/RequestPolicy.ps1) das einzige erlaubte Antragsformat vor der Übergabe an AD CS. Eine Abweichung löst einen Fehler aus. Diese Prüfung gilt für den Pfad über [Issuance.ps1](../src/guest/Issuance.ps1). Wer direkt auf die CA zugreifen kann, unterliegt deren Berechtigungen und Richtlinien. Der Prüfer ist kein AD-CS-Richtlinienmodul.
+[New-LabHpcRequest](../src/Certificates.ps1) erzeugt auf dem Steuerrechner bei Erstausstellung und Rotation einen PKCS#10-Antrag. Auf dem CA-Host (lokal CA01, bei vier VMs DC01) prüft [Assert-LabHpcCsr](../src/guest/RequestPolicy.ps1) das einzige erlaubte Antragsformat vor der Übergabe an AD CS. Eine Abweichung löst einen Fehler aus. Diese Prüfung gilt für den Pfad über [Issuance.ps1](../src/guest/Issuance.ps1). Wer direkt auf die CA zugreifen kann, unterliegt deren Berechtigungen und Richtlinien. Der Prüfer ist kein AD-CS-Richtlinienmodul.
 
 ## Freigegebenes Profil
 

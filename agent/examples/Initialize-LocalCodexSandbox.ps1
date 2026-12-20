@@ -170,6 +170,7 @@ provider_installation {
 #!/bin/sh
 export TMPDIR=$scratchArg XDG_CACHE_HOME=$scratchArg XDG_CONFIG_HOME=$scratchArg XDG_DATA_HOME=$scratchArg
 export AZURE_CONFIG_DIR=$authArg
+export POWERSHELL_TELEMETRY_OPTOUT=1 AZURE_CORE_COLLECT_TELEMETRY=no
 exec $pwshArg -NoLogo -NoProfile -File $runnerArg "`$@"
 "@ -Executable
 }

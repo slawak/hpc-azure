@@ -7,7 +7,7 @@ Der Test zeigt, ob der Cluster nach einem Zertifikatswechsel weiter Jobs ausfüh
 ## Ablauf
 
 1. Wähle den Zugang, prüfe Kosten und Quoten und lege einen Löschtermin fest.
-2. Erstelle mit **Terraform** das Netzwerk, vier virtuelle Maschinen und sieben Datenbanken.
+2. Erstelle mit **Terraform** das Netzwerk, vier virtuelle Maschinen (im lokalen WSL-Profil fünf) und sieben Datenbanken.
 3. Starte das **PowerShell**-Skript. Es richtet die Domäne und DNS ein, nimmt die drei HPC-Server in die Domäne auf und installiert auf Wunsch die Zertifizierungsstelle.
 4. Installiere HPC Pack ohne Benutzereingaben und prüfe die ersten Jobs.
 5. Wechsle das Zertifikat von v1 auf v2. Prüfe die Jobs erneut, bevor du v1 entfernst.
@@ -33,7 +33,8 @@ Für lokale Codearbeit in WSL richte die [Codex-Sandbox](agent/README.md#lokale-
 
 | Komponente | Private IP | Aufgabe |
 |---|---|---|
-| DC01 | `10.77.0.4` | Domänencontroller für `hpc.test` (NetBIOS `HPCLAB`), DNS und optional die Zertifizierungsstelle |
+| DC01 | `10.77.0.4` | Domänencontroller für `hpc.test` (NetBIOS `HPCLAB`), DNS und bei vier VMs optional die Zertifizierungsstelle |
+| CA01 (nur [lokales WSL-Profil](agent/LocalCodex.md)) | `10.77.0.5` | Eigenständige Zertifizierungsstelle außerhalb der Domäne |
 | HN01 | `10.77.0.10` | Head Node. Verteilt Jobs und greift mit seiner verwalteten Identität auf SQL zu |
 | CN01 und CN02 | `10.77.0.11` und `10.77.0.12` | Compute Nodes. Jeder führt einen eigenen Testjob aus |
 | Azure SQL Database | `10.77.1.10` | Privater Endpunkt für einen logischen SQL-Server mit sieben Datenbanken |
@@ -50,7 +51,7 @@ Arbeite in einer PowerShell-Sitzung und stoppe beim ersten Fehler.
 
 - Nutze ein isoliertes Testabonnement in Azure Public Cloud. Halte es von produktiven Netzen und bestehenden Domänen getrennt. Lege ein Budget und einen Löschtermin fest. Beachte das [Supportende von HPC Pack 2019](https://learn.microsoft.com/en-us/powershell/high-performance-computing/hpc-pack-2019-retirement-migration-guide?view=hpc19-ps).
 - Installiere Git, [PowerShell ab 7.4](https://learn.microsoft.com/powershell/scripting/install/installing-powershell), [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) und [Terraform](https://developer.hashicorp.com/terraform/install) ab 1.11.4 und unter 2.0. Die [Provider-Versionen](infra/versions.tf) sind festgelegt.
-- Beginne in einem neuen, privaten Verzeichnis auf einem verschlüsselten Laufwerk. **Der Terraform-State enthält neun Kennwörter.** Schütze auch Pläne, Sicherungen und das Verzeichnis `.lab` mit den privaten Schlüsseln. Deaktiviere Debug-Protokolle und PowerShell-Transkripte.
+- Beginne in einem neuen, privaten Verzeichnis auf einem verschlüsselten Laufwerk. **Der Terraform-State enthält neun Kennwörter, im lokalen WSL-Profil zehn.** Schütze auch Pläne, Sicherungen und das Verzeichnis `.lab` mit den privaten Schlüsseln. Deaktiviere Debug-Protokolle und PowerShell-Transkripte.
 
 Wenn du noch keine Arbeitskopie hast, klone das Repository im geschützten Verzeichnis.
 
@@ -71,7 +72,7 @@ terraform -chdir=infra validate
 terraform -chdir=infra test '-filter=tests/lab.tftest.hcl'
 ```
 
-Erwarte vier erfolgreiche Terraform-Tests. Die [CI](.github/workflows/validate.yml) verwendet simulierte Azure-Ressourcen. Die [Abnahme in Azure](docs/Abnahme.md) steht noch aus.
+Erwarte fünf erfolgreiche Terraform-Tests. Die [CI](.github/workflows/validate.yml) verwendet simulierte Azure-Ressourcen. Die [Abnahme in Azure](docs/Abnahme.md) steht noch aus.
 
 <details>
 <summary>Zusatztests für Installationsmedium, SQL und Linux mit gesperrten Unix-Sockets</summary>
@@ -133,7 +134,9 @@ $lab | Format-List lab_id, resource_group, domain_fqdn, vm_names, sql_fqdn, sql_
 
 DC01 richtet die [Domäne und DNS](research/forest.md) ein. Danach treten HN01, CN01 und CN02 der Domäne bei. Warte auf **`State domain`**. Dann sind die [Beitritte](research/domain-join.md) geprüft und das auf 24 Stunden begrenzte Konto `hpcjoin` ist deaktiviert. Für die Installation verwendet das Skript `hpcsetup`, für die Jobs `hpcjob`.
 
-#### Optionale Zertifizierungsstelle auf DC01
+#### Optionale Zertifizierungsstelle
+
+Im [lokalen WSL-Profil](agent/LocalCodex.md) ist `CaTest` auf der separaten CA01 vor der Installation erforderlich. Die folgenden manuellen Befehle gelten für die Variante mit vier VMs. In [Versuch 04](docs/experiment-logs/20261219-04/README.md#where-the-ca-installation-failed) wollte Windows bei der CA-Einrichtung auf DC01 Stammvertrauen im AD veröffentlichen. Bei einer solchen Veröffentlichung den Versuch abbrechen.
 
 Für selbstsignierte Zertifikate gehe direkt zu Schritt 4. Für eine eigene Stamm-CA mit Active Directory Certificate Services (AD CS) führe **vor der ersten Installation** diesen Schritt aus. Die Auswahl gilt für das gesamte Labor.
 
@@ -144,7 +147,7 @@ $state.certificate_mode
 $state.pki.probeState
 ```
 
-Erwarte `Adcs` und `complete`. Alle drei HPC-Server müssen dasselbe Probezertifikat erst als gültig und nach der Sperrung als gesperrt erkennen. Die CA läuft auf DC01. Ihr privater Schlüssel bleibt dort. Für HPC wird ein separates Zertifikat ausgestellt.
+Erwarte `Adcs` und `complete`. Alle drei HPC-Server müssen dasselbe Probezertifikat erst als gültig und nach der Sperrung als gesperrt erkennen. Der private CA-Schlüssel bleibt auf dem jeweiligen CA-Host. Für HPC wird ein separates Zertifikat ausgestellt.
 
 [CA-Konfiguration](research/authority.md) · [Ausstellung und Sperrung](research/issuance.md) · [Vertrauen und Sperrlisten](research/trust.md)
 
@@ -195,7 +198,7 @@ Mit AD CS sperrt das Skript zusätzlich v1 und prüft die Sperrung auf allen dre
 <details>
 <summary>Weitere Optionen für Zertifikate und automatisierte Durchläufe</summary>
 
-- Für AD CS ohne separate Probe ergänze beim ersten `Install` den Parameter `-CertificateMode Adcs`. Falls du `CaTest` gestartet hast, schließe die Probe zuerst ab.
+- Bei vier VMs für AD CS ohne separate Probe ergänze beim ersten `Install` den Parameter `-CertificateMode Adcs`. Falls du `CaTest` gestartet hast, schließe die Probe zuerst ab.
 - Für längere Läufe mit AD CS führe `Test` täglich, spätestens alle fünf Tage aus. Damit aktualisierst du bei Bedarf die Sperrliste auf den drei Servern. Es gibt keinen Hintergrunddienst dafür.
 - Für einen vollständigen Lauf nach Terraform kannst du anstelle der Einzelschritte `./Invoke-Lab.ps1 -LabId $id -Action All -AcceptHpcLicense` verwenden. Das schließt die endgültige Entfernung von v1 ein. `All` unterstützt ebenfalls `-CertificateMode Adcs`. Im Zustand `done` startet ein erneuter Aufruf nur Prüfungen und Jobs.
 
@@ -228,7 +231,8 @@ Verwende dieselbe Arbeitskopie, denselben Terraform-State und das Journal `.lab/
 
 ```powershell
 $pending = Get-Content ".lab/$id/pending.json" -Raw | ConvertFrom-Json
-if ($pending.node -notin 'DC01','HN01','CN01','CN02' -or
+if ($pending.node -notin 'DC01','CA01','HN01','CN01','CN02' -or
+    $pending.node -notin $lab.vm_names.PSObject.Properties.Name -or
     $pending.command -notmatch '^hpc-[a-z]+-[a-f0-9]{12}$') { throw 'Eintrag prüfen' }
 . ./src/Azure.ps1
 $vm = Get-LabVmUri -Lab $lab -Node $pending.node

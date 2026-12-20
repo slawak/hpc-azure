@@ -6,6 +6,13 @@
     Run in the operator terminal using a trusted checkout and the operator's Azure
     CLI login. The agent's copy of this script has no access to the operator record.
     Stop the agent before modifying or removing its Azure handoff.
+.PARAMETER LifetimeMinutes
+    The certificate defaults to 360 minutes from Granting, allowing time for
+    handoff and a four-hour run including cleanup. Reuse the original lifetime
+    when resuming Prepare.
+.PARAMETER ResourceGroupName
+    Exact deployment group to create during Prepare. Omit for a generated name.
+    The authorization probe uses the separate, existing BoundaryResourceGroup.
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
@@ -16,7 +23,8 @@ param(
     [ValidatePattern('\A[a-z][a-z0-9]{1,14}\z')][string]$Prefix = 'hpcwsl',
     [ValidatePattern('\A[a-z][a-z0-9]{2,28}\z')][string]$Location = 'swedencentral',
     [ValidatePattern('\AStandard_[A-Za-z0-9_]{2,48}\z')][string]$VmSize = 'Standard_D4s_v5',
-    [ValidateRange(60,360)][int]$LifetimeMinutes = 180,
+    [ValidateRange(60,360)][int]$LifetimeMinutes = 360,
+    [ValidatePattern('\Arg-[a-z0-9][a-z0-9-]{0,86}\z')][string]$ResourceGroupName,
     [ValidatePattern('\A[a-z0-9][a-z0-9-]{0,89}\z')][string]$BoundaryResourceGroup = 'rg-hpc-test',
     [string]$ConfirmLab,
     [switch]$AcceptHpcLicense
@@ -36,6 +44,9 @@ Assert-AccessGuid "$SubscriptionId"
 Assert-AccessGuid "$TenantId"
 if (($Action -eq 'Prepare') -ne [bool]$AcceptHpcLicense) {
     throw 'Use -AcceptHpcLicense with Prepare after reviewing the HPC Pack terms for the unattended lab.'
+}
+if ($Action -ne 'Prepare' -and $PSBoundParameters.ContainsKey('ResourceGroupName')) {
+    throw 'ResourceGroupName is only used with Prepare. Other actions use the group from the operator record.'
 }
 $local = Get-LocalHpcPaths
 $null = Get-OperatorPath $local.Operator -OutsideGit
@@ -174,7 +185,8 @@ try {
         if ($Action -eq 'Prepare') {
             if ($record.phase -notin 'Preparing','Granting','Active' -or $record.prefix -cne $Prefix -or
                 $record.location -cne $Location -or $record.vmSizes[0] -cne $VmSize -or $record.lifetimeMinutes -ne $LifetimeMinutes -or
-                $record['boundaryResourceGroup'] -cne $BoundaryResourceGroup -or $record['hpcLicenseAccepted'] -ne $true) {
+                $record['boundaryResourceGroup'] -cne $BoundaryResourceGroup -or $record['hpcLicenseAccepted'] -ne $true -or
+                ($ResourceGroupName -and $ResourceGroupName -cne (Get-AccessResourceGroupName $record))) {
                 throw 'Use the original setup parameters, or finish teardown and archive the previous run.'
             }
         } elseif ($ConfirmLab -cne $record.labId) { throw "Supply -ConfirmLab $($record.labId)." }
@@ -195,21 +207,25 @@ try {
             grants=@{Group=[guid]::NewGuid().ToString()}; hashes=@{}
             applicationId=''; clientId=''; principalId=''
         }
+        if ($ResourceGroupName) { $record.resourceGroup = $ResourceGroupName }
         $record.hashes = Get-DefinitionHashes $record
     } else { throw 'No local lab operator record. Start with Prepare.' }
 
     $azure = Get-AccessPaths $record
+    $deploymentGroup = Get-AccessResourceGroupName $record
     $applicationName = "hpc-wsl-$($record.lease)"
     $operatorPem = Join-Path $local.Operator 'certificate.pem'
     $agentPem = Join-Path $local.Auth 'certificate.pem'
-    if (!$PSCmdlet.ShouldProcess("$($record.labId) in $SubscriptionId", $Action)) { return }
+    if ($Action -in 'Prepare','Audit') {
+        $probeGroup = $record['boundaryResourceGroup']
+        if ($probeGroup -cnotmatch '\A[a-z0-9][a-z0-9-]{0,89}\z' -or $probeGroup -eq $deploymentGroup) {
+            throw 'Supply a distinct existing group for the read-only authorization probe.'
+        }
+    }
+    if (!$PSCmdlet.ShouldProcess("$deploymentGroup for $($record.labId) in $SubscriptionId", $Action)) { return }
 
     Connect-BootstrapAccount $record
     if ($Action -in 'Prepare','Audit') {
-        $probeGroup = $record['boundaryResourceGroup']
-        if ($probeGroup -cnotmatch '\A[a-z0-9][a-z0-9-]{0,89}\z' -or $probeGroup -eq "rg-$($record.labId)") {
-            throw 'Supply a distinct existing group for the read-only authorization probe.'
-        }
         $probeId = "$($azure.Subscription)/resourceGroups/$probeGroup"
         $probe = Invoke-AdminArm GET $probeId '2022-09-01'
         if ($probe.id -ne $probeId) { throw 'The boundary probe group differs from the requested group.' }
@@ -271,11 +287,11 @@ try {
         $manifest = [ordered]@{
             authentication=$record.authentication; profile=$record.profile; labId=$record.labId; prefix=$record.prefix
             tenantId=$record.tenantId; subscriptionId=$record.subscriptionId; location=$record.location; vmSizes=@($record.vmSizes)
-            clientId=$record.clientId; principalId=$record.principalId; resourceGroup="rg-$($record.labId)"
+            clientId=$record.clientId; principalId=$record.principalId; resourceGroup=$deploymentGroup
             boundaryResourceGroup=$record.boundaryResourceGroup; hpcLicenseAccepted=$record.hpcLicenseAccepted
             accessResourceIds=@($azure.Guard, $azure.Assignments.Group.id)
             sqlServer="sql-$($record.labId)"; identityName="id-agent-$($record.labId)"
-            localExpiresUtc=$record.expiresUtc; localLease=$record.lease
+            caNode='CA01'; localExpiresUtc=$record.expiresUtc; localLease=$record.lease
         }
         Write-LocalHpcFile $local.Manifest ($manifest | ConvertTo-Json -Depth 8)
         $record.phase = 'Active'
@@ -340,7 +356,7 @@ try {
     }
 
     [pscustomobject]@{
-        LabId=$record.labId; Phase=$record.phase; SubscriptionId=$record.subscriptionId; Group="rg-$($record.labId)"
+        LabId=$record.labId; Phase=$record.phase; SubscriptionId=$record.subscriptionId; Group=$deploymentGroup
         Location=$record.location; VmSize=$record.vmSizes[0]; ExpiresUtc=$record.expiresUtc; OperatorRecord=$local.Control
     }
 } finally { $lock.Dispose() }

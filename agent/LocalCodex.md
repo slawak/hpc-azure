@@ -2,7 +2,7 @@
 
 Führe den vollständigen Azure-Test in einer lokalen Codex-Sitzung mit dem Profil `hpc-lab` aus. Die Arbeitskopie bleibt für Änderungen und kurze Wiederholungen verfügbar. Den geprüften Ablauf kannst du später in einem geschützten GitHub-Workflow reproduzieren. [GitHub-Zugang](README.md#1-arbeitsplätze-und-github-vorbereiten)
 
-Der Betreiber meldet sich im regulären WSL-Terminal mit seinem Azure-Konto an. Codex verwendet einen separaten Entra-Dienstprinzipal mit einem kurzlebigen Zertifikat. Seine benutzerdefinierte `Infra`-Rolle gilt an genau einer neuen Laborgruppe. Azure Policy begrenzt die Infrastruktur, und der Dienstprinzipal kann alle vier Labormaschinen einschließlich Domänencontroller und CA verwalten. Verwende ein isoliertes Testabonnement oder eine dafür freigegebene Testumgebung und verbinde das Labor ausschließlich mit seinen eigenen Ressourcen. [Rolle und Policy](research/guard.md)
+Der Betreiber meldet sich im regulären WSL-Terminal mit seinem Azure-Konto an. Codex verwendet einen separaten Entra-Dienstprinzipal mit einem kurzlebigen Zertifikat. Seine benutzerdefinierte `Infra`-Rolle gilt an genau einer neuen Laborgruppe. Azure Policy begrenzt die Infrastruktur, und der Dienstprinzipal kann alle fünf Labormaschinen einschließlich Domänencontroller und CA verwalten. Verwende ein isoliertes Testabonnement oder eine dafür freigegebene Testumgebung und verbinde das Labor ausschließlich mit seinen eigenen Ressourcen. [Rolle und Policy](research/guard.md)
 
 Die drei lokalen Bereiche sind getrennt. Das Betreiberjournal liegt unter `~/.local/state/hpc-azure-lab-operator`. Unter `~/.local/state/hpc-azure-lab` sieht der Agent die Werkzeuge, den Provider-Mirror und das Labormanifest lesend sowie `auth`, `work` und `tmp` schreibend. Der Azure-CLI-Cache des Lesetests und der Betreiber-Cache bleiben außerhalb des Profils. Unix-Sockets für Terraform sind in der isolierten Netzwerkumgebung erlaubt. Die Sandbox blendet die gemeinsamen temporären Verzeichnisse aus und behält die beiden Netzwerkziele `management.azure.com` und `login.microsoftonline.com` bei. In der Azure-Gruppe und in den Gästen gelten die eigenen Azure- und Netzwerkregeln. [Codex Linux Sandbox](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/linux-sandbox/README.md)
 
@@ -31,7 +31,7 @@ $launcher = $sandbox.LocalLabLauncher
 
 Lege die Programme und den Mirror aus der Betreiberkopie an. Terraform verwendet im Agentenprofil ausschließlich den Dateisystem-Mirror. Das Initialisieren des Moduls prüft die Pakete anhand der eingecheckten Lockdatei. Prüfe beim Herunterladen die Signaturen der offiziellen Provider in der Ausgabe. [HashiCorp Provider-Mirror und Lockdatei](https://developer.hashicorp.com/terraform/cli/commands/providers/lock)
 
-Prüfe die Sandbox vor der Azure-Freigabe. Der erste Aufruf prüft PowerShell, Terraform und einen Unix-Socket im privaten temporären Verzeichnis. Er liest die Azure-CLI-Version direkt aus dem installierten Paket, damit die CLI keine Updateprüfung startet. Der zweite Aufruf startet die offiziellen Provider und führt die vier Terraform-Tests mit simulierten Ressourcen und einem temporären Azure-CLI-Cache aus. Der Cache für die Laboranmeldung bleibt bis zur Einrichtung leer.
+Prüfe die Sandbox vor der Azure-Freigabe. Der erste Aufruf prüft PowerShell, Terraform und einen Unix-Socket im privaten temporären Verzeichnis. Er liest die Azure-CLI-Version direkt aus dem installierten Paket, damit die CLI keine Updateprüfung startet. Der zweite Aufruf startet die offiziellen Provider und führt die fünf Terraform-Tests mit simulierten Ressourcen und einem temporären Azure-CLI-Cache aus. Der Cache für die Laboranmeldung bleibt bis zur Einrichtung leer.
 
 ```powershell
 codex sandbox -C $agentRepo -P hpc-lab -- $launcher -Action Probe
@@ -39,15 +39,17 @@ codex sandbox -C $agentRepo -P hpc-lab -- $launcher -Action TestProviders
 codex sandbox -C $agentRepo -P hpc-lab -- /usr/bin/test '!' -r "$HOME/.azure/azureProfile.json"
 ```
 
-Erwarte vier bestandene Terraform-Tests und einen erfolgreichen letzten Aufruf ohne Ausgabe. `-EnableLocalLab` erzeugt den Starter unter `~/.local/state/hpc-azure-lab/tools/run-hpc-lab`. Er startet die PowerShell-Datei aus dem Agenten-Checkout mit dem privaten Azure-CLI-Cache und temporären Verzeichnis. Wiederhole den Initialisierer und die Prüfungen nach einem Wechsel von Codex, Node, PowerShell oder Terraform. Die erzeugte `.codex/config.toml` bleibt lokal.
+Erwarte fünf bestandene Terraform-Tests und einen erfolgreichen letzten Aufruf ohne Ausgabe. `-EnableLocalLab` erzeugt den Starter unter `~/.local/state/hpc-azure-lab/tools/run-hpc-lab`. Der Starter deaktiviert die Telemetrie von PowerShell und Azure CLI vor dem Start. Er startet die PowerShell-Datei aus dem Agenten-Checkout mit dem privaten Azure-CLI-Cache und temporären Verzeichnis. Wiederhole den Initialisierer und die Prüfungen nach einem Wechsel von Codex, Node, PowerShell oder Terraform. Die erzeugte `.codex/config.toml` bleibt lokal.
+
+**Beim Wechsel von Versuch 04 auf 05** zuerst den Agenten stoppen und die Phase `Cleaned` prüfen. Beide privaten Laborverzeichnisse gemeinsam unter einem nur für den Betreiber zugänglichen Verzeichnis (Modus 0700) archivieren. Beide Checkouts auf denselben geprüften Commit bringen und Abschnitt 1 wiederholen. Der Sandbox-Initialisierer ersetzt den Starter und erhält vorhandene Daten. Das neue Manifest für fünf VMs entsteht erst bei `Prepare`. [Übergabe für Versuch 05](../docs/experiment-logs/20261219-04/README.md#operator-handoff-for-run-05)
 
 ## 2. Azure vorbereiten und die Rechte prüfen
 
 Neue Labore verwenden standardmäßig `swedencentral`. Ein vorhandenes Labor behält die Region aus dem Betreiberjournal und dem Agentenmanifest. Schließe beim Regionswechsel die [bisherige Umgebung](#5-ausgangsumgebung-endgültig-stilllegen) ab und bereite eine neue Laborgruppe vor. Prüfe vor `Full`, dass `$lab.Location` den Wert `swedencentral` für das neue Labor anzeigt.
 
-Bleibe für die Azure-Vorbereitung in der regulären PowerShell-Sitzung im Stamm der Betreiberkopie. Wähle das Azure-Public-Testabonnement. Prüfe verfügbare vCPUs der VM-Familie und Region sowie Bereitstellbarkeit von Windows Server und Azure SQL. Das Labor erstellt vier VMs, sieben Datenbanken und ein NAT-Gateway. Plane die Kosten und genügend Zeit für Aufbau, Test und Abbau innerhalb der Zertifikatslaufzeit ein. Das Zertifikatsende begrenzt neue Anmeldungen. Laufende Azure-Ressourcen verursachen bis zur Löschung Kosten. [Azure-Voraussetzungen](../infra/README.md#vor-dem-ersten-plan)
+Bleibe für die Azure-Vorbereitung in der regulären PowerShell-Sitzung im Stamm der Betreiberkopie. Wähle das Azure-Public-Testabonnement. Prüfe verfügbare vCPUs der VM-Familie und Region sowie Bereitstellbarkeit von Windows Server und Azure SQL. Das lokale Labor erstellt fünf VMs, sieben Datenbanken und ein NAT-Gateway. Bei Standard_D4s_v5 müssen regional und in der DSv5-Familie jeweils 20 vCPUs frei sein. CA01 (10.77.0.5) bleibt in einer Arbeitsgruppe mit Azure-DNS. Nur die drei HPC-Mitglieder verwenden DC01 als DNS-Server. Plane die Kosten und genügend Zeit für Aufbau, Test und Abbau innerhalb der Zertifikatslaufzeit ein. Das Zertifikatsende begrenzt neue Anmeldungen. Laufende Azure-Ressourcen verursachen bis zur Löschung Kosten. [Azure-Voraussetzungen](../infra/README.md#vor-dem-ersten-plan)
 
-Das Betreiberkonto braucht Rechte für die Ressourcengruppe, benutzerdefinierte Rolle, Rollenzuweisung und Policy sowie für die Entra-Anwendung und ihren Dienstprinzipal. Als Ziel für den negativen Lesetest verwende eine zweite, bestehende Gruppe im selben Abonnement. Im Beispiel ist das `rg-hpc-test` aus dem Reader-Versuch. Der Initialisierer liest diese Gruppe mit dem Betreiberkonto und erstellt eine separate Laborgruppe für den Aufbau. Registriere erforderliche Ressourcenanbieter vorab auf Abonnementsebene. Lies vor `Prepare` die HPC-Pack-Lizenzbedingungen und gib `-AcceptHpcLicense` bei Zustimmung einmal für den unbeaufsichtigten Test an. [Entra-Zertifikate](https://learn.microsoft.com/en-us/graph/applications-how-to-add-certificate) · [HPC-Pack-Lizenzbedingungen](https://www.microsoft.com/en-us/download/details.aspx?id=108895)
+Das Betreiberkonto braucht Rechte für die Ressourcengruppe, benutzerdefinierte Rolle, Rollenzuweisung und Policy sowie für die Entra-Anwendung und ihren Dienstprinzipal. `BoundaryResourceGroup` bezeichnet eine bestehende Gruppe im selben Abonnement für den negativen Lesetest. Im Beispiel ist das `rg-hpc-test-probe`. Der Initialisierer legt die separate Laborgruppe `rg-hpc-test-05` aus `ResourceGroupName` an. Lass den Namen vor der ersten Einrichtung frei. Bei einem Wiederholungsversuch muss die vorhandene Gruppe zum Betreiberjournal passen. Ohne `ResourceGroupName` erzeugt der Initialisierer den Gruppennamen aus der Laborkennung wie bisher. Registriere erforderliche Ressourcenanbieter vorab auf Abonnementsebene. Lies vor `Prepare` die HPC-Pack-Lizenzbedingungen und gib `-AcceptHpcLicense` bei Zustimmung einmal für den unbeaufsichtigten Test an. [Entra-Zertifikate](https://learn.microsoft.com/en-us/graph/applications-how-to-add-certificate) · [HPC-Pack-Lizenzbedingungen](https://www.microsoft.com/en-us/download/details.aspx?id=108895)
 
 ```powershell
 az account set --subscription '<ID des Testabonnements>'
@@ -58,11 +60,12 @@ $azure = @{
     TenantId = $account.tenantId
 }
 $settings = @{
-    Prefix = 'hpcwsl'
+    Prefix = 'hpcwsl05'
     Location = 'swedencentral'
     VmSize = 'Standard_D4s_v5'
     LifetimeMinutes = 360
-    BoundaryResourceGroup = 'rg-hpc-test'
+    ResourceGroupName = 'rg-hpc-test-05'
+    BoundaryResourceGroup = 'rg-hpc-test-probe'
     AcceptHpcLicense = $true
 }
 az vm list-usage --subscription $account.id --location $settings.Location -o table
@@ -76,6 +79,9 @@ Prüfe vor `Prepare` die [SQL-Verfügbarkeit für dieses Abonnement](https://lea
 ```powershell
 ./agent/tests/Infra.Tests.ps1 -CheckOperationsInSubscription $account.id -IncludeLocalLab
 ./agent/tests/Guard.Tests.ps1 -CheckAliasesInSubscription $account.id
+if ((az group exists --subscription $account.id --name $settings.BoundaryResourceGroup -o tsv) -eq 'false') {
+    az group create --subscription $account.id --name $settings.BoundaryResourceGroup --location $settings.Location -o none
+}
 ./agent/examples/Initialize-LocalAzureLab.ps1 @azure @settings -Action Prepare -WhatIf
 ```
 
@@ -84,7 +90,9 @@ Führe `Prepare` erst nach Prüfung des Abonnements und der Kosten aus. Der Init
 ```powershell
 $lab = ./agent/examples/Initialize-LocalAzureLab.ps1 @azure @settings -Action Prepare
 $lab
-if ($lab.Phase -cne 'Active') { throw 'Bereite das Labor bis zur Phase Active vor.' }
+if ($lab.Phase -cne 'Active' -or $lab.Group -cne $settings.ResourceGroupName) {
+    throw 'Prüfe die Phase und den Namen der Laborgruppe.'
+}
 $target = @{ ConfirmLab = $lab.LabId }
 ./agent/examples/Initialize-LocalAzureLab.ps1 @azure @target -Action Audit
 codex sandbox -C $agentRepo -P hpc-lab -- $launcher -Action Check
@@ -106,6 +114,8 @@ Starte Codex aus dem Betreiberterminal mit dem Agenten-Checkout als Arbeitsverze
 codex -C $agentRepo
 ```
 
+Plane für Versuch 05 **vier Stunden ab `Apply` oder dem Start von `Full`** ein. Beginne den Abbau möglichst nach 220 Minuten. Die Zeitplanung liegt beim Betreiber. Die 360 Minuten Zertifikatslaufzeit im Beispiel schließen die vorherige Übergabe ein. Für eine Entscheidung vor jedem Schritt nutze die Einzelaktionen in Abschnitt 4.
+
 Wähle in Codex `hpc-lab` über `/permissions`. Gib dem Agenten den von der Einrichtung ausgegebenen Pfad zu `run-hpc-lab`. Der Aufruf von `Full` startet die kostenpflichtige Bereitstellung. Du kannst diesen Auftrag verwenden.
 
 > Führe `Full` für das zugewiesene Labor aus. Prüfe Active Directory, AD CS und HPC einschließlich Jobs, Rotation, Rollback und Sperrung. Behebe Fehler innerhalb der Laborgruppe und wiederhole erforderliche Schritte selbständig. Entferne alle bereitgestellten Laborressourcen, verifiziere das leere Azure-Inventar und dokumentiere den Versuch mit bereinigter Konsolenausgabe. Bewahre die Laborgruppe und den Dienstprinzipal für weitere Läufe auf.
@@ -117,7 +127,11 @@ log="$HOME/.local/state/hpc-azure-lab/work/full-$(date -u +%Y%m%dT%H%M%SZ).log"
 "$run" -Action Full 2>&1 | tee "$log"
 ```
 
-`Full` beginnt mit einer leeren Laborgruppe, richtet bei Bedarf den geprüften Ausgangsstand in `work/runtime` ein, plant und wendet den Aufbau an. Danach folgen `Domain`, `CaTest`, `Install`, `Test`, `Rotate`, `Test`, `Rollback`, `Test`, `Rotate`, `Test`, `Retire` und der abschließende `Test`. An jedem Prüfpunkt müssen Jobs auf CN01 und CN02 unter `HPCLAB\hpcjob` erfolgreich sein. `CaTest` prüft die CA und die Sperrung eines Probezertifikats. `Retire` sperrt anschließend das alte HPC-Zertifikat und prüft die aktuelle Generation. [Abnahmekriterien für AD, CA und HPC](../docs/Abnahme.md)
+`Full` beginnt mit einer leeren Laborgruppe, richtet bei Bedarf den geprüften Ausgangsstand in `work/runtime` ein, plant und wendet den Aufbau an. Danach folgen `Domain`, `CaTest`, `Install`, `Test`, `Rotate`, `Test`, `Rollback`, `Test`, `Rotate`, `Test`, `Retire`, `Test` und `All`. Der lokale Runner erlaubt `All` nur als Wiederholungsprüfung in Phase `done`. An jedem Prüfpunkt müssen Jobs auf CN01 und CN02 unter `HPCLAB\hpcjob` erfolgreich sein.
+
+`CaTest` liest zuerst die [SQL-Servereinstellungen](https://learn.microsoft.com/en-us/rest/api/sql/servers/get?view=rest-sql-2023-08-01), die [Verbindungsrichtlinie](https://learn.microsoft.com/en-us/rest/api/sql/server-connection-policies/get?view=rest-sql-2023-08-01) und den privaten Endpunkt aus Azure. Erwartet werden ausschließlich Entra-Anmeldung mit der zugewiesenen Objekt-ID als Administrator, TLS 1.2, Proxy, deaktivierter öffentlicher Zugriff und eine genehmigte Verbindung zu diesem Server. Anschließend prüft der Runner die [effektiven NSG-Regeln](https://learn.microsoft.com/en-us/rest/api/virtualnetwork/network-interfaces/list-effective-network-security-groups) aller fünf VM-Netzwerkkarten. Bei fehlenden Rechten oder Abweichungen stoppt der Lauf vor der CA-Einrichtung.
+
+Danach prüft `CaTest` die SQL-Isolation der Compute-Knoten und den lesenden Zugriff des Head Nodes auf sieben leere Datenbanken. Anschließend prüft es die eigenständige CA auf CA01, das AD-Veröffentlichungsverbot auf DC01 und die Sperrung eines Probezertifikats. `Retire` sperrt anschließend das alte HPC-Zertifikat und prüft die aktuelle Generation. [Abnahmekriterien für AD, CA und HPC](../docs/Abnahme.md)
 
 Der Runner versucht den Abbau im selben Lauf auch nach einem Testfehler. `Destroy` erzeugt einen eigenen Terraform-Löschplan für die in der Laborgruppe verwalteten Ressourcen. Danach prüft er das Azure-Ressourceninventar. Erfolg erfordert eine leere Laborgruppe mit den ursprünglichen Zugriffskontrollen. Die Ressourcengruppe selbst sowie der Dienstprinzipal bleiben für einen weiteren Durchlauf erhalten. [Terraform-Löschplan](https://developer.hashicorp.com/terraform/cli/commands/destroy) · [Azure-Ressourceninventar](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/manage-resources-rest)
 
@@ -127,6 +141,7 @@ Für gezielte Wiederholungen kann der Agent die Aktionen einzeln ausführen. `Pl
 
 ```bash
 "$run" -Action Check
+"$run" -Action Initialize  # Nur einmal für eine neue Übergabe ohne work/runtime
 "$run" -Action Plan
 "$run" -Action Apply
 "$run" -Action Domain
@@ -141,11 +156,12 @@ Für gezielte Wiederholungen kann der Agent die Aktionen einzeln ausführen. `Pl
 "$run" -Action Test
 "$run" -Action Retire
 "$run" -Action Test
+"$run" -Action All
 "$run" -Action Destroy
 "$run" -Action Check
 ```
 
-Wenn `Full` noch nie in dieser Laufzeit gestartet wurde, verwende vor dem ersten einzelnen Plan `Initialize`. Bewahre State und Controller-Journal zusammen auf. Korrigiere Laborskripte im privaten Runtime-Verzeichnis und übernimm geprüfte Änderungen in den Agenten-Checkout. Aktualisiere die [Dateiprüfsummen](access/Lab.files.json) nach Review für einen neuen Ausgangsstand.
+Führe die Schritte einzeln aus. Bei einem Fehler keine weiteren Teststufen starten. Vorhandene Laufzeiten bei der Wiederaufnahme weiterverwenden. Bei Abbruch immer `Destroy` und `Check` ausführen. Bewahre State und Controller-Journal zusammen auf. Korrigiere Laborskripte im privaten Runtime-Verzeichnis und übernimm geprüfte Änderungen in den Agenten-Checkout. Aktualisiere die [Dateiprüfsummen](access/Lab.files.json) nach Review für einen neuen Ausgangsstand.
 
 Lege pro Versuch `docs/experiment-logs/YYYYMMDD-NN/README.md` und `console.txt` an. Erfasse UTC-Zeitpunkte, geprüften Commit, Werkzeugversionen, aufgerufene Schritte, Rückgabecodes, bereinigte Konsolenauszüge, Fehlerursachen, Wiederholungen und Ergebnis pro Abnahmepunkt einschließlich des abschließenden Azure-Inventars. Vergleiche die Konsolenausgabe mit `work/runtime/.lab/<LAB-ID>/evidence.jsonl`. Beim nächsten `Full` wird das bisherige Journal nach `work/previous-evidence-*` verschoben. Übernimm ausgewählte Nachweise für Domänenbeitritt, CA und CRL, Zertifikatsgeneration und erfolgreiche Jobs. Entferne vor dem Commit Kennwörter, Token, private Schlüssel, PFX, vollständige Pläne, Terraform-State, Azure-Kontokennungen und sonstige vertrauliche Werte. Bewahre Rohdaten im privaten Laufzeitverzeichnis auf. [Reader-Versuch](../docs/experiment-logs/20261219-01/README.md) · [Verifikation des Bereitstellungszugangs](../docs/experiment-logs/20261219-02/README.md)
 

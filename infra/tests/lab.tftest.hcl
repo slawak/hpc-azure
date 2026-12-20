@@ -96,11 +96,11 @@ run "lab_contract" {
 
   assert {
     condition = (
-      output.lab.location == "swedencentral" &&
+      output.lab.location == var.location &&
       azurerm_mssql_server.lab.location == output.lab.location &&
       alltrue([for vm in azurerm_windows_virtual_machine.node : vm.location == output.lab.location])
     )
-    error_message = "The default lab, SQL server and all four VMs must use Sweden Central."
+    error_message = "The lab, SQL server and all four VMs must use the configured region."
   }
 
   assert {
@@ -286,4 +286,31 @@ run "reject_unpinnable_image" {
     image_version = "preview"
   }
   expect_failures = [var.image_version]
+}
+
+run "workgroup_ca" {
+  command = apply
+  variables {
+    workgroup_ca = true
+  }
+  override_resource {
+    target = azurerm_network_interface.node["CA01"]
+    values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/networkInterfaces/nic-ca01" }
+  }
+  assert {
+    condition     = output.lab.location == "swedencentral"
+    error_message = "The default lab region must be Sweden Central."
+  }
+  assert {
+    condition = (
+      length(output.lab.vm_names) == 5 &&
+      output.lab.private_ips.CA01 == "10.77.0.5" &&
+      length(azurerm_network_interface.node["CA01"].dns_servers) == 0 &&
+      azurerm_network_interface.node["CA01"].ip_configuration[0].public_ip_address_id == null &&
+      length(azurerm_windows_virtual_machine.node["CA01"].identity) == 0 &&
+      !contains(values(local.hpc_nodes), output.lab.private_ips.CA01) &&
+      length(random_password.lab) == 10
+    )
+    error_message = "CA01 needs a separate private address, Azure DNS and no HPC membership or managed identity."
+  }
 }

@@ -51,7 +51,7 @@ function Invoke-LabArm {
 }
 
 function Get-LabVmUri {
-    param($Lab, [ValidateSet('HN01','CN01','CN02','DC01')][string]$Node)
+    param($Lab, [ValidateSet('HN01','CN01','CN02','DC01','CA01')][string]$Node)
     $vm = $Lab.vm_names.$Node
     if ($vm -notmatch '^[a-zA-Z0-9-]{1,64}$' -or $Lab.resource_group -notmatch '^[a-zA-Z0-9._-]{1,90}$') {
         throw 'Unexpected VM or resource group name.'
@@ -63,7 +63,9 @@ function Get-LabVmUri {
 # A name may refer to a replacement VM after a portal operation. Compare platform IDs.
 function Assert-LabAzureInventory {
     param($Lab)
-    foreach ($node in 'DC01','HN01','CN01','CN02') {
+    $nodes = @('DC01','HN01','CN01','CN02')
+    if ($Lab.vm_names.PSObject.Properties['CA01']) { $nodes += 'CA01' }
+    foreach ($node in $nodes) {
         $endpoint = (Get-LabVmUri -Lab $Lab -Node $node) + '?api-version=2025-04-01'
         $resource = Invoke-LabArm -Method GET -Uri $endpoint -Subscription $Lab.subscription_id
         if ($resource.properties.vmId -ne $Lab.vm_ids.$node -or
@@ -99,8 +101,8 @@ function New-GuestSource {
     $modules = switch ($Config.action) {
         { $_ -in 'Promote','Directory','Seal','DirectoryCheck' } { 'Forest' }
         { $_ -in 'DomainJoin','Member' } { 'Member' }
-        { $_ -in 'Prepare','Verify','Setup' } { 'Database' }
-        { $_ -in 'CaInstall','CaCheck','CaCrl' } { 'Authority' }
+        { $_ -in 'SqlProbe','Prepare','Verify','Setup' } { 'Database' }
+        { $_ -in 'CaInstall','CaCheck','CaCrl','PkiAudit' } { 'Authority' }
         { $_ -in 'CaIssue','CaRevoke' } { 'Authority'; 'RequestPolicy'; 'Issuance' }
         { $_ -in 'TrustCa','CheckIssued','CheckRevoked' } { 'Trust' }
         { $_ -in 'Stage','Check','Switch','Retire' } {
@@ -141,10 +143,13 @@ function Invoke-GuestCommand {
     }
     # No DC administrator password leaves the Terraform state through this controller.
     # Forest, member provisioning, and transport identity run as the guest SYSTEM.
-    $pkiActions = @('CaInstall','CaCheck','CaCrl','CaIssue','CaRevoke','TrustCa','CheckIssued','CheckRevoked')
+    $pkiActions = @('PkiAudit','CaInstall','CaCheck','CaCrl','CaIssue','CaRevoke','TrustCa','CheckIssued','CheckRevoked')
     $systemActions = @('Bootstrap','Transport','Boot','Promote','Directory','Seal','DirectoryCheck','DomainJoin','Member') + $pkiActions
-    $dcActions = @('Promote','Directory','Seal','DirectoryCheck','CaInstall','CaCheck','CaCrl','CaIssue','CaRevoke')
-    if (($Node -eq 'DC01' -and $Config.action -notin ($dcActions + 'Transport' + 'Boot')) -or
+    $dcActions = @('Promote','Directory','Seal','DirectoryCheck','PkiAudit')
+    $issuer = if ($lab.vm_names.PSObject.Properties['CA01'] -or ($lab.vm_names -is [hashtable] -and $lab.vm_names['CA01'])) { 'CA01' } else { 'DC01' }
+    if ($Config.action -in 'CaInstall','CaCheck','CaCrl','CaIssue','CaRevoke') {
+        if ($Node -ne $issuer) { throw 'Wrong VM for this action.' }
+    } elseif ($Node -eq 'CA01' -or ($Node -eq 'DC01' -and $Config.action -notin ($dcActions + 'Transport' + 'Boot')) -or
         ($Node -ne 'DC01' -and $Config.action -in $dcActions)) { throw 'Wrong VM for this action.' }
     if ($Values.Count -and $Config.action -in $pkiActions) {
         throw 'PKI actions only accept public data.'
@@ -189,10 +194,12 @@ function Invoke-GuestCommand {
             if (!$terminal) { throw "Unexpected execution state for $command." }
             $output = [string]$view.PSObject.Properties['output']?.Value
             if ($view.executionState -ne 'Succeeded' -or $view.exitCode -ne 0) {
-                $reason = [regex]::Match($output,'(?m)^LAB_ERROR:[A-Za-z]+ line=\d+ type=\w+ hresult=-?\d+( setup=-?\d+| sql=HPC\w+\.\w+\.(-?\d+|no-result))?\s*$').Value
+                $reason = [regex]::Match($output,'(?m)^LAB_ERROR:[A-Za-z]+ line=\d+ type=\w+ hresult=-?\d+( setup=-?\d+| publication=(baseline|feature|setup|policy|restart|crl|check)\.\d+| sql=HPC\w+\.\w+\.(-?\d+|no-result))?\s*$').Value
                 throw "Run Command $command failed on $Node. $reason See protected guest logs."
             }
-            $match = [regex]::Match($output,'(?m)^LAB_RESULT:([A-Za-z0-9+/=]+)\s*$')
+            # RunAs can insert a line break after column 256. Decode all
+            # contiguous Base64 lines as one value and retain response binding.
+            $match = [regex]::Match($output,'(?m)^LAB_RESULT:([A-Za-z0-9+/]+(?:\r?\n[A-Za-z0-9+/]+)*={0,2})\s*$')
             if (!$match.Success) { throw "Missing or truncated guest result for $command." }
             $result = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($match.Groups[1].Value)) | ConvertFrom-Json
             if ($result.node -ne $Node -or $result.action -ne $Config.action) { throw 'Guest response mismatch.' }

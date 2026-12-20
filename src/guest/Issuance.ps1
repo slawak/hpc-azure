@@ -1,4 +1,4 @@
-# Windows PowerShell 5.1, SYSTEM on DC01 only. No private HPC key ever reaches the CA.
+# Windows PowerShell 5.1, SYSTEM on the assigned CA host. No private HPC key ever reaches the CA.
 # COM constants: https://github.com/microsoft/win32metadata/tree/main/generation/WinSDK/RecompiledIdlHeaders/um
 function Get-IssueDigest {
     param([string]$Base64)
@@ -97,7 +97,7 @@ function Invoke-LabIssue {
     # Get-LabCaInfo verifies the actual SYSTEM token, domain, receipt and local CA.
     $info = Get-LabCaInfo -Config $Config
     $generation = $Config.generation
-    if ($generation -isnot [string] -or $Config.node -ne 'DC01' -or $Config.domain_fqdn -ne 'hpc.test' -or
+    if ($generation -isnot [string] -or $Config.node -notin 'DC01','CA01' -or $Config.domain_fqdn -ne 'hpc.test' -or
         $Config.domain_netbios -ne 'HPCLAB' -or $generation -cnotin 'probe','v1','v2' -or
         $Config.ca_thumbprint -notmatch '\A[0-9A-F]{40}\z' -or $Config.ca_thumbprint -ne $info.Thumbprint -or
         $info.Name -ne "HPC8364-$($Config.lab_id)") { throw 'Unexpected lab CA or generation.' }

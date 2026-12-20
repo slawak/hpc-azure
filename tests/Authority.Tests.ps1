@@ -9,6 +9,13 @@ function Expect-Error([scriptblock]$Block,$Pattern) {
 }
 
 $cfg=@{lab_id='hpcad8364-1234abcd';node='DC01';domain_fqdn='hpc.test';domain_netbios='HPCLAB';ca_thumbprint=''}
+$workgroup=@{Name='CA01';PartOfDomain=$false;DomainRole=2}
+Assert-WorkgroupCa $workgroup '10.77.0.5'
+$workgroup.PartOfDomain=$true
+Expect-Error { Assert-WorkgroupCa $workgroup '10.77.0.5' } '*workgroup*'
+$standalone=$cfg.Clone()
+$standalone.node='CA01'
+Assert-True ((Get-AuthorityPlan $standalone).ConfigString -ceq 'CA01\HPC8364-hpcad8364-1234abcd') 'Wrong workgroup CA'
 $plan=Get-AuthorityPlan $cfg
 Assert-True ($plan.ConfigString -ceq 'DC01\HPC8364-hpcad8364-1234abcd') 'Wrong local CA name'
 Assert-True ($plan.Cdp -ceq 'file:///C:/ProgramData/Hpc8364Lab/pki/HPC8364-hpcad8364-1234abcd.crl') 'Wrong CDP'

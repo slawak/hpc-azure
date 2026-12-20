@@ -63,7 +63,7 @@ Bewahre den ausgegebenen `OperatorRecord` mit den Kennungen für Wiederaufnahme 
 | Welche Daten erhält er? | [Reduzierte Übergabe](research/operate.md) mit drei Kennwörtern, Zertifikaten und Journal | Terraform-State mit allen Kennwörtern sowie separate Zertifikate und Journal |
 | Wer verwaltet SQL? | Der Betreiber bleibt SQL-Administrator. | Der Agent wird Entra-Administrator des SQL-Servers. |
 
-**Beide Profile erlauben beliebige Befehle auf allen vier VMs.** Wer DC01 kontrolliert, kontrolliert auch die Labordomäne und ihre Zertifizierungsstelle. Über HN01 kann der Agent auf SQL zugreifen. Gib daher nur ein isoliertes, entbehrliches Labor frei. Ein Wechsel von `Infra` zu `Operate` macht gespeicherte Kennwörter oder Änderungen an den VMs nicht rückgängig.
+**Beide Profile erlauben beliebige Befehle auf allen vier VMs.** Wer DC01 kontrolliert, kontrolliert die Labordomäne und eine dort installierte CA. Im lokalen WSL-Profil hat der Agent zusätzlich Zugriff auf die separate CA01. Über HN01 kann der Agent auf SQL zugreifen. Gib daher nur ein isoliertes, entbehrliches Labor frei. Ein Wechsel von `Infra` zu `Operate` macht gespeicherte Kennwörter oder Änderungen an den VMs nicht rückgängig.
 
 Die [Rollen](research/infra-actions.md) erlauben dem Agenten keine eigenen Rollenzuweisungen und keinen Zugriff auf die Kontrollgruppe. Prüfe getrennt, ob er über andere Gruppen oder Identitäten zusätzliche Rechte erhält.
 

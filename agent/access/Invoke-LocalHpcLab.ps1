@@ -9,7 +9,7 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [Parameter(Mandatory)][ValidateSet('Probe','TestProviders','Check','Initialize','Plan','Apply','Domain','CaTest',
-        'Install','Test','Rotate','Rollback','Retire','Destroy','Full')][string]$Action
+        'Install','Test','Rotate','Rollback','Retire','All','Destroy','Full')][string]$Action
 )
 
 Set-StrictMode -Version Latest
@@ -21,6 +21,7 @@ $env:AZURE_CORE_COLLECT_TELEMETRY = 'no'
 $env:HPC_LAB_SKIP_DIRECTORY_LOOKUP = '1'
 . "$PSScriptRoot/Operator.Common.ps1"
 . "$PSScriptRoot/LocalHpc.Common.ps1"
+. "$PSScriptRoot/LocalHpc.Verification.ps1"
 . "$PSScriptRoot/Access.Model.ps1"
 
 if (!$IsLinux) { throw 'The local HPC runner requires WSL or Linux.' }
@@ -100,9 +101,12 @@ $manifest = Read-OperatorJson $paths.Manifest
 foreach ($id in $manifest.subscriptionId, $manifest.tenantId, $manifest.principalId, $manifest.clientId) { Assert-AccessGuid $id }
 if ($manifest.authentication -cne 'LocalCertificate' -or $manifest.profile -cne 'Infra' -or
     $manifest.labId -cnotmatch '\A[a-z][a-z0-9]{1,14}-[a-f0-9]{8}\z' -or
-    $manifest.resourceGroup -cne "rg-$($manifest.labId)" -or $manifest.clientId -eq $manifest.principalId -or
+    $manifest.resourceGroup -cne (Get-AccessResourceGroupName $manifest) -or $manifest.clientId -eq $manifest.principalId -or
     $manifest['hpcLicenseAccepted'] -isnot [bool] -or !$manifest.hpcLicenseAccepted) {
     throw 'Expected an operator-issued local lab manifest.'
+}
+if ($Action -notin 'Check','Destroy' -and $manifest['caNode'] -cne 'CA01') {
+    throw 'The operator must prepare the five-VM workgroup CA allocation first.'
 }
 if ([datetimeoffset]$manifest.localExpiresUtc -le [datetimeoffset]::UtcNow) { throw 'Local lab access expired.' }
 if (!$PSCmdlet.ShouldProcess($manifest.labId, "Run local HPC $Action")) { return }
@@ -169,6 +173,12 @@ try {
     }
     $runtime = Get-OperatorPath $paths.Runtime -OutsideGit
     $module = Get-OperatorPath "$runtime/infra" -OutsideGit
+    if ($Action -ne 'Destroy') {
+        $runtimeVars = Read-OperatorJson (Join-Path $module 'agent.auto.tfvars.json')
+        if ($runtimeVars['workgroup_ca'] -ne $true -or $runtimeVars.prefix -cne $manifest.prefix) {
+            throw 'Expected a fresh five-VM runtime for this allocation.'
+        }
+    }
     $plan = Join-Path $module 'lab.tfplan'
     $manifestHash = (Get-FileHash -LiteralPath $paths.Manifest -Algorithm SHA256).Hash
     $diagnostics = Join-Path $paths.Work 'terraform.log'
@@ -306,9 +316,7 @@ try {
         $lab = Invoke-LabTerraform @('output','-json','lab') -ReadJson
         if ($lab.subscription_id -ne $manifest.subscriptionId -or $lab.resource_group -cne $manifest.resourceGroup -or
             $lab.lab_id -cne $manifest.labId) { throw 'Terraform state belongs to another lab.' }
-        $controller = Get-OperatorPath "$runtime/Invoke-Lab.ps1"
-        Write-Output "$([datetimeoffset]::UtcNow.ToString('o')) HPC $Stage"
-        & $controller -LabId $manifest.labId -Action $Stage -AcceptHpcLicense:($Stage -eq 'Install')
+        Invoke-LocalHpcController $manifest $runtime $Stage
     }
 
     switch ($Action) {
@@ -331,7 +339,7 @@ try {
                 Initialize-LabTerraform
                 New-LabPlan
                 Invoke-LabApply
-                foreach ($stage in 'Domain','CaTest','Install','Test','Rotate','Test','Rollback','Test','Rotate','Test','Retire','Test') {
+                foreach ($stage in 'Domain','CaTest','Install','Test','Rotate','Test','Rollback','Test','Rotate','Test','Retire','Test','All') {
                     Invoke-LabGuestStage $stage
                 }
             } catch { $failure = $_ }

@@ -19,6 +19,12 @@ terraform {
   }
 }
 
+# Exercise the default four-VM topology and its nine passwords.
+variable "workgroup_ca" {
+  type    = bool
+  default = false
+}
+
 locals {
 $($nodes.Value)
 }

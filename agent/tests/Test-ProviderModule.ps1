@@ -157,7 +157,7 @@ try {
         # A reviewed test fixture is essential because terraform test can call
         # real providers. Never run arbitrary .tftest.hcl files in this mode.
         $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($mockSuite))
-        if ([Convert]::ToHexString($digest) -ne 'b6b3dca481b59684d344e90475a055d0ec928985868d7fc8a8ad2ef8fb61726c') {
+        if ([Convert]::ToHexString($digest) -ne '07196938e62311b232f114ff7bd2980df5bf5f6589e6913787f1b0a24c219534') {
             throw 'Review the complete Terraform mock fixture before approving its new hash.'
         }
         $context = New-LoopbackContext $root $LoopbackArchive -WithOpenTofu:$WithOpenTofu

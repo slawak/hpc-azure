@@ -1,4 +1,4 @@
-# Admin only. Control records contain IDs, not user-supplied ARM paths.
+# Control records contain IDs and validated names.
 # https://learn.microsoft.com/azure/role-based-access-control/best-practices
 function Test-IsVS50($Plan) { return ($Plan['edition'] -ceq 'VisualStudio50') }
 
@@ -68,11 +68,23 @@ function Assert-AccessPlan($Plan,[switch]$ForRevocation) {
     }
 }
 
+function Get-AccessResourceGroupName($Plan) {
+    if ($Plan['authentication'] -ceq 'LocalCertificate' -and $Plan.profile -ceq 'Infra' -and
+        $Plan.Contains('resourceGroup')) {
+        $name = $Plan.resourceGroup
+        if ($name -isnot [string] -or $name -cnotmatch '\Arg-[a-z0-9][a-z0-9-]{0,86}\z') {
+            throw 'Invalid local lab resource group name.'
+        }
+        return $name
+    }
+    return "rg-$($Plan.labId)"
+}
+
 function Get-AccessPaths($Plan) {
     $short = $Plan.lease.Substring(0,8)
     $sub = "/subscriptions/$($Plan.subscriptionId)"
     $auth = 'providers/Microsoft.Authorization'
-    $lab = "$sub/resourceGroups/rg-$($Plan.labId)"
+    $lab = "$sub/resourceGroups/$(Get-AccessResourceGroupName $Plan)"
     $control = "$sub/resourceGroups/rg-hpcctl-$short"
     $identity = "$control/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-agent-$($Plan.labId)"
     $assignments = @{}
@@ -100,7 +112,9 @@ function Get-AgentActions($Plan) {
         $list += @(Get-Content -Raw -LiteralPath "$PSScriptRoot/Infra.actions.json" | ConvertFrom-Json)
         if ($Plan['authentication'] -ceq 'LocalCertificate') {
             # List the contents of the scoped group to verify autonomous teardown.
-            $list += 'Microsoft.Resources/subscriptions/resourceGroups/resources/read'
+            $list += 'Microsoft.Resources/subscriptions/resourceGroups/resources/read',
+                'Microsoft.Sql/locations/connectionPoliciesAzureAsyncOperation/read',
+                'Microsoft.Network/networkInterfaces/effectiveNetworkSecurityGroups/action'
         }
     }
     foreach ($action in $list) {
@@ -137,6 +151,15 @@ function Get-PolicyBodies($Plan,$Paths) {
     if (Test-IsVS50 $Plan) {
         . "$PSScriptRoot/VS50.Guard.ps1"
         $rules = Get-VS50Guard $Plan $Paths $rules
+    } elseif ($Plan['authentication'] -ceq 'LocalCertificate') {
+        # Extend only the VM name gate. DC01 alone retains its data disk exception.
+        $vm = @($rules['if'].anyOf | Where-Object { $_['allOf'] -and $_.allOf[0]['equals'] -ceq 'Microsoft.Compute/virtualMachines' })
+        if ($vm.Count -ne 1) { throw 'Expected one VM policy.' }
+        $names = $vm[0].allOf[1].anyOf[0]
+        if ($names.allOf.Count -ne 4 -or $names.allOf[3].notEquals -cne "[concat(parameters('labId'), '-dc01')]") {
+            throw 'Unexpected VM name policy.'
+        }
+        $names.allOf += @{field='name';notEquals="[concat(parameters('labId'), '-ca01')]"}
     }
     $values = @{
         labId=$Plan.labId; location=$Plan.location; vmSizes=@($Plan.vmSizes); sqlSkus=@('S0','S1','S3')

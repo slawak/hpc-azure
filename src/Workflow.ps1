@@ -91,7 +91,7 @@ function Invoke-LabStep {
     Write-Host "[$($Context.Journal.phase)] $id"
     $config = Get-PhaseConfig $Context $Node $Action $Generation $Old
     $values = @{}
-    if ($Action -in 'Promote','Directory','DomainJoin','Stage','Job','Configure','Prepare') {
+    if ($Action -in 'Promote','Directory','DomainJoin','Stage','Job','Configure','Prepare','SqlProbe') {
         Connect-LabGuest $Context $Node $config
         switch ($Action) {
             'Promote' { $values.dsrm_password = $Context.Credentials.dsrm_password }
@@ -109,7 +109,7 @@ function Invoke-LabStep {
                 }
                 $values.pfx = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file))
             }
-            'Prepare' { $values.sql_token = Get-OperatorToken $Context.Lab.subscription_id 'https://database.windows.net/' }
+            { $_ -in 'Prepare','SqlProbe' } { $values.sql_token = Get-OperatorToken $Context.Lab.subscription_id 'https://database.windows.net/' }
             'Configure' { $values.admin_password = $Context.Credentials.setup_password }
             'Job' { $values.job_password = $Context.Credentials.job_password }
         }
@@ -124,6 +124,11 @@ function Invoke-LabStep {
     }
     if ($Action -in 'Directory','DirectoryCheck','Member','DomainCheck' -and $result.ready -ne $true) {
         throw "$Action verification failed on $Node."
+    }
+    if ($Action -eq 'SqlProbe' -and ($result.empty -ne 7 -or $result.sql_ip -ne $Context.Lab.sql_private_ip -or
+        $result.imds -ne $true)) { throw 'Private SQL preflight failed.' }
+    if ($Action -eq 'SqlIsolation' -and $result.isolation -notin 'timeout','refused-or-timeout') {
+        throw 'Compute isolation not verified.'
     }
     if ($Action -eq 'Seal' -and $result.sealed -ne $true) { throw 'Temporary join access still open.' }
     if ($Action -eq 'Setup') {
@@ -275,6 +280,16 @@ function Invoke-LabWorkflow {
         return
     } elseif ($Action -in 'Install','All' -and $state.phase -in 'domain','installing') {
         Confirm-LabDomain $Context
+    }
+    if (Test-LabWorkgroupCa $Context.Lab) {
+        if ($Action -in 'Install','All' -and $state.phase -eq 'domain' -and
+            (!$state['pki'] -or $state.pki.probeState -ne 'complete')) {
+            throw 'Run CaTest to verify SQL and the workgroup CA before installing HPC.'
+        }
+        if ($Action -eq 'CaTest' -and $state.phase -eq 'domain') {
+            foreach ($node in 'CN01','CN02') { Invoke-LabStep $Context $node SqlIsolation ad }
+            Invoke-LabStep $Context HN01 SqlProbe ad
+        }
     }
     if ($Action -eq 'CaTest') {
         if ($state.phase -ne 'domain') { throw 'Run CaTest after Domain and before Install.' }

@@ -33,6 +33,13 @@ variable "location" {
   }
 }
 
+variable "workgroup_ca" {
+  description = "Add an isolated CA01 VM outside the AD domain."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "vm_size" {
   type        = string
   description = "Check Trusted Launch support, regional quota and availability before deployment."

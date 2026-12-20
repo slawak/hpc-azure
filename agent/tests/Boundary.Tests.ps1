@@ -18,7 +18,8 @@ function Invoke-WebRequest {
     param($Uri,$Method,$Authentication,$Token,$MaximumRedirection,$SkipHttpErrorCheck,$TimeoutSec,$Verbose,$Debug)
     if ($Method -ne 'GET' -or $MaximumRedirection -ne 0 -or $Token -isnot [securestring]) { throw 'Unexpected request.' }
     $id=([uri]$Uri).AbsolutePath
-    if ($id.EndsWith($spec.controlResourceGroup)) {
+    $probe = if ($spec['authentication'] -ceq 'LocalCertificate') { $spec.boundaryResourceGroup } else { $spec.controlResourceGroup }
+    if ($id.EndsWith("/$probe")) {
         return @{StatusCode=$http;Content='{"error":{"code":"AuthorizationFailed"}}'}
     }
     if ($id.Contains("/$($spec.controlResourceGroup)/providers/")) {
@@ -29,6 +30,10 @@ function Invoke-WebRequest {
         return @{StatusCode=$viewHttp;Content=[Text.Encoding]::UTF8.GetBytes('{"statuses":[{"code":"PowerState/running"}]}')}
     }
     $body=@{id=$id;location=$spec.location}
+    if ($spec['authentication'] -ceq 'LocalCertificate') {
+        if (!$id.EndsWith("/$($spec.resourceGroup)")) { throw 'Expected to read the exact deployment group.' }
+        $body.tags=@{hpcLease=$spec.localLease;hpcLab=$spec.labId}
+    }
     if ($spec['edition']) {
         $body.tags=@{hpcLease='abcdef12-d4bf-4e45-a28b-249a853ead6b';hpcLab=$spec.labId;hpcExpiry=$expiry}
     }
@@ -52,6 +57,16 @@ try {
     foreach ($http in 200,404,401,500) { Test-Smoke '*explicit authorization*' }
     $http=403
     Test-Smoke
+    $spec.authentication='LocalCertificate'
+    $spec.resourceGroup='rg-hpc-test-05'
+    $spec.boundaryResourceGroup='rg-hpc-test-probe'
+    $spec.localLease=[guid]::NewGuid().ToString()
+    Test-Smoke
+    $http=200
+    Test-Smoke '*explicit authorization denial on the probe group*'
+    $http=403
+    $spec.Remove('authentication')
+    $spec.resourceGroup='rg-lab-12345678'
     $spec.edition='VisualStudio50'
     $deadline=[datetimeoffset]::UtcNow.AddHours(1)
     $spec.expiresUtc=$deadline.UtcDateTime.ToString('o')

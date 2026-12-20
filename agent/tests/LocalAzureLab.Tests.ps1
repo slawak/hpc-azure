@@ -7,11 +7,12 @@ $temp = [IO.Directory]::CreateTempSubdirectory('local-azure-lab-test-').FullName
 $labPaths = @{
     Operator="$temp/operator"; Handoff="$temp/handoff"; Auth="$temp/auth"; Work="$temp/work"
     Control="$temp/operator/control.json"; Manifest="$temp/handoff/agent.json"
+    Runtime="$temp/work/runtime"
 }
 $plan = @{
     format=1; profile='Infra'; authentication='LocalCertificate'; phase='Active'
     labId='hpcwsl-1234abcd'; location='westeurope'; vmSizes=@('Standard_D4s_v5')
-    boundaryResourceGroup='rg-probe'
+    resourceGroup='rg-hpc-test-05'; boundaryResourceGroup='rg-hpc-test-probe'
     subscriptionId=[guid]::NewGuid().ToString(); tenantId=[guid]::NewGuid().ToString()
     role=[guid]::NewGuid().ToString(); lease=[guid]::NewGuid().ToString()
     grants=@{Group=[guid]::NewGuid().ToString()}
@@ -123,10 +124,23 @@ function Remove-AdminObject($Path,$Version) {
     foreach ($directory in $labPaths.Operator, $labPaths.Handoff, $labPaths.Auth, $labPaths.Work) {
         $null = [IO.Directory]::CreateDirectory($directory, [IO.UnixFileMode]'UserRead,UserWrite,UserExecute')
     }
+    $setup = @{
+        SubscriptionId=$plan.subscriptionId; TenantId=$plan.tenantId; Action='Prepare'; AcceptHpcLicense=$true
+        ResourceGroupName=$plan.resourceGroup; BoundaryResourceGroup=$plan.boundaryResourceGroup
+    }
+    & $entry @setup -WhatIf
+    if (Test-Path -LiteralPath $labPaths.Control) { throw 'Preview wrote a control record.' }
     $now = [datetimeoffset]::UtcNow
     Write-CertificateFixture ($now.AddMinutes(-5)) ($now.AddHours(1))
     $result = & $entry @arguments -Action Audit
-    if ($result.Phase -cne 'Active' -or $mock.graphReads -ne 1) { throw 'Audit did not read the recorded certificate.' }
+    if ($result.Phase -cne 'Active' -or $result.Group -cne 'rg-hpc-test-05' -or $mock.graphReads -ne 1) {
+        throw 'Audit did not verify the named group and recorded certificate.'
+    }
+    $plan.boundaryResourceGroup = $plan.resourceGroup
+    Write-LocalHpcFile $labPaths.Control ($plan | ConvertTo-Json)
+    Assert-AuditFails '*distinct existing group*'
+    $plan.boundaryResourceGroup = $setup.BoundaryResourceGroup
+    Write-LocalHpcFile $labPaths.Control ($plan | ConvertTo-Json)
     $expectedKeys = $mock.credentials.keyCredentials
     $mock.credentials.keyCredentials = @()
     Assert-AuditFails '*certificate readback differed*'
