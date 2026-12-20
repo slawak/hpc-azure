@@ -2,19 +2,32 @@
 
 [Plan](../../Run07.md) · [Baseline](../20261220-06/README.md) · [Sanitized timeline](console.txt)
 
-## Results available at 19:49 UTC (20:49 CET)
+## Final results · 20:18 UTC (21:18 CET)
 
-**07A passed the full functional test and was destroyed. 07B status · Rotation passed. Independent v2 testing is underway.** The original strict certificate profile failed in 07A. The successful CA results use a separate profile with locally distributed certificate revocation lists (CRLs). This distinction matters for production design.
+**Both deployments passed all 30 planned jobs and 182 executions. Both were destroyed. The final scoped inventory was empty.** The original strict certificate profile failed in 07A. The successful CA results use a separate profile with locally distributed certificate revocation lists (CRLs). This distinction matters for production design.
 
 | Question | Observed result | Evidence |
 |---|---|---|
 | Can the Run 06 result be repeated? | Yes. Nine jobs and 47 task executions on self-signed v1 and v2, including three verified restarts. | [07A tasks](A/jobs.csv) |
 | Can that running installation move to an issued certificate? | Yes. Seven additional jobs and 45 task executions passed on v3 after another three restarts. No second installer invocation. | [07A events](A/events.csv) |
 | Was the head operational? | Yes. Two running head services, both computes Online/OK, three scheduled workload types per tested generation. | [07A snapshots](A/cluster.json) |
-| Did the database services use the intended identity? | All 13 observed sessions matched its SID. Six of seven catalogs had active sessions at sampling time. | [Aggregate SQL observations](A/sql-sessions.json) |
-| Did the CA reject a revoked probe? | Both deployments showed three positive Windows chain checks before revocation and three explicit Revoked verdicts afterwards. | [07A](A/events.csv) and [07B](B/events.csv) |
+| Did the database services use the intended identity? | All 27 sampled sessions matched the expected head identity in both current and original security contexts. Six of seven catalogs were active in each deployment. | [07A](A/sql-sessions.json) and [07B](B/sql-sessions.json) |
+| Did Windows reject the revoked probe? | Both deployments showed three positive Windows chain checks before revocation and three explicit Revoked verdicts afterwards. | [07A](A/events.csv) and [07B](B/events.csv) |
 | Was 07B really rebuilt? | Yes. Empty group between deployments, five new VM identities, different head identity and root, fresh credentials and seven empty catalogs. | [Timeline](console.txt) |
-| Does CA-first HPC setup and rotation work? | Yes. All three members installed directly on issued v1, switched to issued v2, rebooted and passed the first two v2 jobs. | [07B events](B/events.csv) |
+| Does CA-first HPC setup and rotation work? | Yes. All five scenarios passed on both CA-issued generations. Three setup receipts and three rotation reboots were recorded. | [07B events](B/events.csv) |
+
+### Combined HPC result
+
+| Scenario | Jobs | Executions | CN01 | CN02 |
+|---|---:|---:|---:|---:|
+| Explicit CN01 | 9 | 9 | 9 | 0 |
+| Explicit CN02 | 9 | 9 | 0 | 9 |
+| Scheduler chooses | 4 | 4 | 4 | 0 |
+| Eight independent tasks | 4 | 32 | 16 | 16 |
+| Parametric sweep | 4 | 128 | 64 | 64 |
+| **Total** | **30** | **182** | **93** | **89** |
+
+All 182 executions finished with exit code 0. Across four unpinned test rounds the scheduler chose CN01 for each single task. Those four choices alone cannot establish fairness. The larger jobs demonstrated participation by both computes in every round. The evidence covers functionality and placement. It provides no throughput, scalability or availability guarantee.
 
 ### What the cluster does
 
@@ -28,9 +41,13 @@ All event times are controller UTC timestamps. A job pair shares the time when b
 
 Job IDs, request numbers and certificate labels are scoped to one deployment. For example, 07A v1 is self-signed while 07B v1 was issued by a different root. The event CSV replaces certificate identifiers with generation labels. It contains selected receipt fields only. An empty cell means the action did not report that field. No passwords, tokens, private keys, signed certificates, connection strings, cloud account identifiers, raw Terraform output or raw guest logs are included.
 
+Run `python3 verify.py` from this report directory to [cross-check the published evidence](verify.py) offline. The script checks receipts, boot changes, job counts, node allocation, inputs, calculations, service snapshots and SQL counts. It cannot authenticate the original journal or revalidate private certificate data.
+
 ## Starting conditions
 
 The renewed access certificate and the handoff had matching expiry times. The group was empty, the probe group denied access and the old Terraform state contained no managed resources. No pending commands remained. The previous private runtime, Terraform log and plan review were archived before initializing a new workspace from 26 manifest-bound sources. The linked Git metadata is inaccessible in this sandbox.
+
+The controller environment used Azure CLI 2.85.0, PowerShell 7.7.1, Terraform 1.17.3, AzureRM 5.16.0 and Random 3.9.1.
 
 The initial local controller suite had 24 PASS lines. Windows crypt32, the Windows PowerShell PFX fixture and the standalone media check were skipped on Linux. Source, workspace and local verification tests passed. Simulations do not count as live jobs.
 
@@ -55,7 +72,7 @@ The first CaIssue stopped with missingBC. A read-only check matched the CSR dige
 
 The local five-VM launcher selects a separate profile. Without that selection, the original profile still rejects this certificate. A v3 X.509 certificate with absent Basic Constraints cannot authorize certificate signing under [RFC 5280 section 4.2.1.9](https://www.rfc-editor.org/rfc/rfc5280.html#section-4.2.1.9). The alternative requires an exact five-extension set. Key Usage is critical and permits only digital signature and key encipherment. EKUs are server and client authentication. The six SANs, SKI derived from the leaf, and AKI matching the pinned issuer are checked byte for byte. Extra extensions, CA permissions, alternate endpoints, bad key identifiers and bad signatures fail. The original signed CSR, public key, serial, issuer and trust checks remain in force.
 
-No URL is present for autonomous revocation refresh. The controller transfers a signed, time-checked CRL, checks monotonic updates, installs it in the local machine store and verifies the serial independently of Windows offline chain evaluation. All three guests accepted the probe with CRL 2. Only that probe was revoked. All three then required an explicit Revoked verdict with CRL 3. CaTest completed at 15:41:12. No probe PFX was produced. This demonstrates controlled offline distribution. It does not prove automatic renewal, continuous service-side revocation enforcement or an enterprise CDP.
+No URL is present for autonomous revocation refresh. The controller transfers a signed, time-checked CRL, checks monotonic updates, installs it in the local machine store and verifies the serial independently of Windows offline chain evaluation. All three guests accepted the probe with CRL 2. Only that probe was revoked. All three then required an explicit Revoked verdict with CRL 3. CaTest completed at 15:41:12. 07A repeated the revoked checks on all three guests during migration and again during the independent test. No probe PFX was produced. This demonstrates controlled offline distribution. It does not prove automatic renewal, continuous service-side revocation enforcement or an enterprise CDP.
 
 ### Migration · PASS
 
@@ -94,7 +111,7 @@ The controller recorded each pre-switch boot value and required a different valu
 
 ## 07B · Direct CA installation
 
-[Current event ledger](B/events.csv)
+[07B event ledger](B/events.csv)
 
 | UTC | Milestone | Result |
 |---|---|---|
@@ -121,7 +138,33 @@ The controller recorded each pre-switch boot value and required a different valu
 
 A separate read of the signed certificates verified each signature against the pinned issuer. Both 07B HPC certificates chain to the same 07B root. Their serials, thumbprints and RSA public keys differ. The two roots, two disposable probes and three CA-issued HPC leaves used seven distinct public keys. Each issued leaf carried the expected five extension types and six SAN entries. The comparison used public certificate data from the private journals. Only the results are published here.
 
-### Why these changes were made
+### 07B workload results
+
+[Task evidence](B/jobs.csv) · [Service snapshots](B/cluster.json)
+
+| Completed UTC | Certificate | Test | Job IDs | CN01 | CN02 | Result |
+|---|---|---|---|---:|---:|---|
+| 18:54:45 | Issued v1 | Targeted after initial setup | 1–2 | 1 | 1 | Passed |
+| 19:12:22 | Issued v1 | Independent test | 3–4 | 1 | 1 | Passed |
+| 19:16:05 | Issued v1 | Automatic, eight tasks, sweep | 5–7 | 21 | 20 | Passed |
+| 19:49:25 | Issued v2 | Targeted after rotation | 8–9 | 1 | 1 | Passed |
+| 20:06:42 | Issued v2 | Independent test | 10–11 | 1 | 1 | Passed |
+| 20:11:07 | Issued v2 | Automatic, eight tasks, sweep | 12–14 | 21 | 20 | Passed |
+| | | **Total** | **14 jobs** | **46** | **44** | **90 exit codes of 0** |
+
+Both automatic jobs ran on CN01. The two multi-task jobs each split 4/4. Both 32-input sweeps split 16/16. All six service snapshots show a running scheduler and management service, HN01 reserved for its head role and both computes Online/OK.
+
+### 07B service identity
+
+At 20:14:26 the [second SQL sample](B/sql-sessions.json) found seven HPC service processes and 14 sessions across six catalogs. The current and original SID of all 14 matched the new head identity. The witness again had no active session. All seven catalog probes and persisted mappings had passed at 20:04:19. The final live preflight reconfirmed Entra-only SQL administration, TLS 1.2, an approved private endpoint, disabled public SQL access and all five effective NSG checks.
+
+### 07B cleanup and cost window
+
+Destroy started at 20:14:36 and completed at 20:17:43. Terraform removed 44 resources and retained zero managed instances. After a fresh login, separate Azure resource and VM queries both returned zero by 20:18:00. Check returned 0 at 20:18:08, confirmed the empty scope and verified access denial for the probe group. No pending commands remained. The authorized group and access allocation were left in place.
+
+Apply to completed destruction took 3h28m59s for 07B and 7h06m23s across both deployments. These elapsed windows include provisioning and removal. Actual charges were unavailable. The planned runs retained the preceding certificate for recovery until teardown. Neither rollback nor retirement of an HPC leaf was exercised. Only disposable probes were revoked.
+
+## Implementation changes
 
 - **CA-first entry point.** The previous local launcher required an existing self-signed deployment. CaTestFirst explicitly selects the AD CS path on an uninstalled domain and rejects changing a running installation's mode.
 - **Request diagnostics.** A generic error in Run 06 hid the failing certificate field. Separate error codes, checks of the pending extension flags and a read-only comparison with the CA database identified exactly where the issued profile differed.
@@ -131,7 +174,9 @@ A separate read of the signed certificates verified each signature against the p
 
 ## Production assessment
 
-The strongest evidence so far is that a working scheduler can change from a self-signed certificate to a new issued key and continue dispatching correct work after a complete member reboot. That result applies to this isolated single-head design and the exact standalone profile described above.
+Both deployment paths passed their functional acceptance tests. The evidence supports a pilot using this isolated single-head configuration and the exact standalone profile described above. Production sign-off remains open. Each switch required a scheduler drain and three reboots. The run did not measure uninterrupted service or preserve a running job across a switch.
+
+The next priority is to put a disposable CA and a representative peer in a separate test environment. Require the intended Basic Constraints and a reachable CRL distribution point in the final signed leaf before installing HPC. Verify unattended CRL refresh, simulate a stale distribution point and capture actual HPC connection behavior before and after revoking the disposable peer. Keep the current compatibility profile separate so a failed strict issuance remains visible.
 
 | Remaining question | What would establish it |
 |---|---|

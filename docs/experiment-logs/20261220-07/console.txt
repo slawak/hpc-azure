@@ -50,3 +50,11 @@ Run 07B
 19:39:54 CN01, CN02 and HN01 switched and rebooted.
 19:48:15 Resume succeeded after health, certificate and SQL checks.
 19:49:25 Jobs 8 and 9 passed on v2. Rotate exit 0.
+20:06:42 Independent Test exit 0. Jobs 10 and 11 passed on v2.
+20:11:07 Workloads exit 0. Jobs 12–14 passed. Automatic CN01, Multi 4/4, Sweep 16/16.
+20:14:26 SqlSessions exit 0. All 14 sampled sessions matched the expected SID.
+20:14:36 Destroy launched. No pending command.
+20:17:43 Destroy exit 0. 44 destroyed. Managed instances 0.
+20:17:54 Fresh scoped login succeeded.
+20:18:00 Resource and VM counts 0. No pending command.
+20:18:08 Check exit 0. Empty scoped inventory. Probe group access denied.
