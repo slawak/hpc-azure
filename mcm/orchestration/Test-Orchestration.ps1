@@ -102,6 +102,10 @@ Expect-Failure { Assert-Run08Receipt $receipt $plan $plan.Steps[0] $sample } 'wi
     }
     $server='["Display=\\CM01.hpc.test\"]MSWNET:["SMS_SITE=H08"]\\CM01.hpc.test\'
     if ((Wait-Run08Distribution $plan 'H080001A') -ne 4) { throw 'Invalid source version.' }
+    $server='\\CM01\'
+    if ((Wait-Run08Distribution $plan 'H080001A') -ne 4) { throw 'Unexpected short site name.' }
+    $server='["Display=\\CM01.hpc.test\"]MSWNET:["SMS_SITE=H08"]\\other.hpc.test\'
+    Expect-Failure { Wait-Run08Distribution $plan 'H080001A' } 'distribution point'
     $server='\\other.hpc.test\'
     Expect-Failure { Wait-Run08Distribution $plan 'H080001A' } 'distribution point'
     $collection='H0800001'

@@ -10,6 +10,35 @@ function Assert-Fails([scriptblock]$Action) {
     throw "Expected a rejection for $Action"
 }
 
+& {
+    $fixture = @{ profile='Domain'; clients=@('10.77.0.10'); ports=@('1433') }
+    function Get-NetFirewallRule {
+        param($Name,$PolicyStore)
+        if ($PolicyStore -ne 'ActiveStore') { throw 'Expected effective firewall policy.' }
+        [pscustomobject]@{Name=$Name;Enabled='True';Direction='Inbound';Profile=$fixture.profile;Action='Allow'}
+    }
+    function Get-NetFirewallPortFilter {
+        param($AssociatedNetFirewallRule)
+        [pscustomobject]@{Protocol='TCP';LocalPort=$fixture.ports}
+    }
+    function Get-NetFirewallAddressFilter {
+        param($AssociatedNetFirewallRule)
+        [pscustomobject]@{RemoteAddress=$fixture.clients}
+    }
+    Assert-SiteFirewall H08-SQL
+    Assert-Fails { Assert-SiteFirewall H08-MCM }
+    $fixture.clients = @('10.77.0.7','10.77.0.11','10.77.0.12','10.77.0.10')
+    Assert-Fails { Assert-SiteFirewall H08-SQL }
+    $fixture.ports = @('10123','80','443','445')
+    Assert-SiteFirewall H08-MCM
+    $fixture.profile = 'Any'
+    Assert-Fails { Assert-SiteFirewall H08-MCM }
+    $fixture.profile = 'Domain'
+    $fixture.ports += '3389'
+    Assert-Fails { Assert-SiteFirewall H08-MCM }
+    Write-Host 'PASS active firewall filters for MCM and SQL, excess addresses, ports and profiles'
+}
+
 foreach ($phase in 'Prerequisites','Sql','SqlTls','PinSqlTls','Site','Boundary','Client','Validate','EnableSqlInit','RevokeSqlInit') {
     foreach ($hostName in 'DC01','CA01','CN03') { Assert-Fails { Assert-SiteTarget $phase $hostName 'HPCLAB\McmAdmin' } }
 }

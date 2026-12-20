@@ -112,10 +112,12 @@ function Export-SiteClientKey {
             -Profile Domain -Action Allow -Protocol TCP -LocalPort 80,443,445,10123 `
             -RemoteAddress 10.77.0.7,10.77.0.10,10.77.0.11,10.77.0.12 | Out-Null
     }
+    Assert-SiteFirewall H08-MCM
 }
 
 function Invoke-SiteConfiguration {
     param([string]$Phase)
+    if ($Phase -eq 'Validate') { Assert-SiteFirewall H08-MCM }
     Import-Module "${env:SMS_ADMIN_UI_PATH}\..\ConfigurationManager.psd1" -ErrorAction Stop
     if (!(Get-PSDrive -Name H08 -ErrorAction SilentlyContinue)) {
         $null = New-PSDrive -Name H08 -PSProvider CMSite -Root CM01.hpc.test

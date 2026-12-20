@@ -21,6 +21,30 @@ function Assert-SiteTarget {
     }
 }
 
+# Read the effective rule and filters, including GPO overrides. A matching name
+# in the persistent policy alone is insufficient. Do not repair drift silently.
+function Assert-SiteFirewall {
+    param([ValidateSet('H08-MCM','H08-SQL')][string]$Name)
+    if ($Name -eq 'H08-SQL') {
+        $ports = @('1433')
+        $clients = @('10.77.0.10')
+    } else {
+        $ports = @('80','443','445','10123')
+        $clients = @('10.77.0.7','10.77.0.10','10.77.0.11','10.77.0.12')
+    }
+    $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Name $Name -ErrorAction Stop)
+    if ($rules.Count -ne 1 -or [string]$rules[0].Enabled -ne 'True' -or
+        $rules[0].Direction -ne 'Inbound' -or $rules[0].Profile -ne 'Domain' -or
+        $rules[0].Action -ne 'Allow') { throw "Invalid active firewall rule $Name." }
+    $port = @(Get-NetFirewallPortFilter -AssociatedNetFirewallRule $rules[0] -ErrorAction Stop)
+    $address = @(Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $rules[0] -ErrorAction Stop)
+    if ($port.Count -ne 1 -or $address.Count -ne 1 -or $port[0].Protocol -notin 'TCP','6' -or
+        (($port[0].LocalPort | Sort-Object) -join ',') -ne (($ports | Sort-Object) -join ',') -or
+        (($address[0].RemoteAddress | Sort-Object) -join ',') -ne (($clients | Sort-Object) -join ',')) {
+        throw "Unexpected port or address on firewall rule $Name."
+    }
+}
+
 # Canonical SHA-256 over all file names and bytes. Include cabinets, nested MSIs
 # and the site public root. Do not build a new baseline on the destination.
 function Get-SiteMediaHash {

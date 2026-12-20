@@ -56,7 +56,14 @@ foreach ($file in Get-McmFiles) {
         default      { Join-Path $PSScriptRoot $file }
     }
     $dest = Join-Path $path $file
-    Copy-Item -LiteralPath $source -Destination $dest
+    # https://learn.microsoft.com/intune/configmgr/osd/understand/task-sequence-steps#run-powershell-script
+    # Windows PowerShell reads the UTF-16LE BOM before enforcing AllSigned.
+    # Convert before signing so the client verifies exactly the published bytes.
+    if ($file.EndsWith('.ps1')) {
+        [IO.File]::WriteAllText($dest,[IO.File]::ReadAllText($source),[Text.Encoding]::Unicode)
+    } else {
+        Copy-Item -LiteralPath $source -Destination $dest
+    }
     if ($SigningThumbprint -and $file.EndsWith('.ps1')) {
         $signature = Set-AuthenticodeSignature -FilePath $dest -Certificate $signer -HashAlgorithm SHA256
         if ($signature.Status -ne 'Valid') { throw "Signature verification failed for $file." }

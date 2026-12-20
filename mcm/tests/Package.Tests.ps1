@@ -62,6 +62,11 @@ try {
     $build.MediaPath=$MediaPath
     $proof = & $builder @build -AcceptHpcLicense
     $path = $proof.SourcePath
+    foreach ($script in Get-ChildItem -LiteralPath $path -File -Recurse -Filter '*.ps1') {
+        $bytes = [IO.File]::ReadAllBytes($script.FullName)
+        if ($bytes[0] -ne 0xff -or $bytes[1] -ne 0xfe) { throw 'Expected a UTF-16LE script with BOM.' }
+        $null = [scriptblock]::Create([IO.File]::ReadAllText($script.FullName))
+    }
     if ($proof.LastStep -ne '32-sweep' -or $proof.Pauses.Count -ne 4) { throw 'Incorrect package.' }
     $opts = @{SourcePath=$path;ExpectedRevision=$proof.Revision}
     $s = Get-Content -LiteralPath "$path/Plan.json" -Raw

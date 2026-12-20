@@ -142,6 +142,7 @@ function Set-SiteSqlTls {
         New-NetFirewallRule -Name H08-SQL -DisplayName 'H08 SQL from HN01' -Direction Inbound -Profile Domain `
             -Action Allow -Protocol TCP -LocalPort 1433 -RemoteAddress 10.77.0.10 | Out-Null
     }
+    Assert-SiteFirewall H08-SQL
 }
 
 # Just-in-time, lab-only grant. Never grant this on CM01.
@@ -150,6 +151,7 @@ function Set-SiteSqlInit {
     if ($env:COMPUTERNAME -ne 'SQL01') { throw 'Wrong database server.' }
     Assert-SiteSqlEngine
     if ($Enable) {
+        Assert-SiteFirewall H08-SQL
         Assert-SiteSqlEngine -VerifyTls
         $null = Invoke-SiteAdminSql @'
 IF EXISTS (SELECT 1 FROM sys.databases WHERE database_id > 4)

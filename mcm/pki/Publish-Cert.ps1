@@ -21,7 +21,10 @@ if (($Phase -eq 'Issue') -ne [bool]$ConfirmProbePassed -or ($Phase -eq 'Probe' -
 . "$PSScriptRoot/../../src/Workflow.ps1"
 . "$PSScriptRoot/Bridge.ps1"
 . "$PSScriptRoot/../common/Plan.ps1"
+. "$PSScriptRoot/../common/Operator.ps1"
 
+$InventoryPath = Assert-McmPrivatePath $InventoryPath
+$runtime = Assert-McmPrivatePath $RuntimePath -Directory
 $tf = Get-Content -Raw -LiteralPath $InventoryPath | ConvertFrom-Json
 $lab = $tf.lab.value
 Assert-McmInventory $lab
@@ -37,9 +40,12 @@ if ($LASTEXITCODE -or $account.id -ne $lab.subscription_id -or $account.environm
     throw 'Select the Terraform subscription in the public Azure cloud first.'
 }
 Assert-LabAzureInventory -Lab $lab
-$runtime = (Get-Item -LiteralPath $RuntimePath -Force).FullName
-$dir = [IO.Directory]::CreateDirectory((Join-Path $runtime 'pki')).FullName
-if (!$IsWindows) { [IO.File]::SetUnixFileMode($dir,[IO.UnixFileMode]'UserRead,UserWrite,UserExecute') }
+$dir = Join-Path $runtime 'pki'
+if (!(Test-Path -LiteralPath $dir)) {
+    if ($IsWindows) { $null = [IO.Directory]::CreateDirectory($dir) }
+    else { $null = [IO.Directory]::CreateDirectory($dir,[IO.UnixFileMode]'UserRead,UserWrite,UserExecute') }
+}
+$dir = Assert-McmPrivatePath $dir -Directory
 $lock = [IO.File]::Open("$runtime/controller.lock",'OpenOrCreate','ReadWrite','None')
 try {
     foreach ($path in "$runtime/pending.json","$runtime/state.new","$dir/pending.json","$dir/state.new") {

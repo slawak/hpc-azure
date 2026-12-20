@@ -14,7 +14,7 @@ function Initialize-McmMembers {
         $raw = $Config | ConvertTo-Json -Compress -Depth 6
         $data = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($raw))
         $parts = @(
-            'param([string]$Envelope="")'
+            if ($HasEnvelope) { 'param([string]$Envelope="")' } else { '$Envelope=""' }
             'Set-StrictMode -Version Latest'
             '$ErrorActionPreference="Stop"'
             '$WarningPreference=$ProgressPreference="SilentlyContinue"'

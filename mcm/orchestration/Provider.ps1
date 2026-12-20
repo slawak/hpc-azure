@@ -86,7 +86,8 @@ function Wait-Run08Distribution {
         if ($rows.Count -gt 1) { throw 'Unexpected distribution point.' }
         if ($rows.Count -eq 1) {
             $dp = $rows[0]
-            if ($dp.SiteCode -cne 'H08' -or $dp.ServerNALPath -notlike '*\\CM01.hpc.test\*' -or
+            # Match the actual NAL endpoint, not a Display label elsewhere in the string.
+            if ($dp.SiteCode -cne 'H08' -or $dp.ServerNALPath -notmatch '(^|\])\\\\CM01(\.hpc\.test)?\\\z' -or
                 $dp.State -in 3,4,5,6) { throw 'Wrong distribution point or failed distribution.' }
             if ($dp.State -eq 0 -and $dp.SourceVersion -gt 0 -and $dp.SourceVersion -eq $package.SourceVersion) {
                 return [int]$dp.SourceVersion

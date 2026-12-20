@@ -20,8 +20,27 @@ foreach ($script in $scripts) {
     if ($errors) { throw "$($script.Name) $errors" }
 }
 Write-Host "PASS parsed $($scripts.Count) Run 08 PowerShell files."
+# Parse examples without executing them. Validate links against the checked-out
+# tree, including on Linux where file and directory names are case-sensitive.
+$examples = 0
+$links = 0
+foreach ($doc in Get-ChildItem "$PSScriptRoot/.." -Recurse -Filter '*.md' -File |
+    Where-Object FullName -NotMatch '[\\/]\.(git|lab|terraform)[\\/]') {
+    $body = [IO.File]::ReadAllText($doc.FullName)
+    foreach ($sample in [regex]::Matches($body,'(?s)\x60{3}powershell\s*\n(.*?)\x60{3}')) {
+        $null = [scriptblock]::Create($sample.Groups[1].Value)
+        $examples++
+    }
+    $body = $body -replace '(?s)\x60{3}.*?\x60{3}', ''
+    foreach ($link in [regex]::Matches($body,'\[[^\]\n]+\]\((?!https?://)([^)#\s]+)')) {
+        $path = Join-Path $doc.DirectoryName $link.Groups[1].Value
+        if (!(Test-Path -LiteralPath $path)) { throw "Broken local link in $($doc.Name) to $path" }
+        $links++
+    }
+}
+Write-Host "PASS parsed $examples PowerShell examples and checked $links relative links."
 $suites = @($scripts | Where-Object { $_.Name -like '*.Tests.ps1' -or $_.Name -eq 'Test-Orchestration.ps1' } | Sort-Object Name)
-if ($suites.Count -lt 8) { throw 'Missing Run 08 tests.' }
+if ($suites.Count -lt 9) { throw 'Missing Run 08 tests.' }
 foreach ($suite in $suites) {
     $options = @()
     if ($MediaPath -and $suite.Name -in 'Sql.Tests.ps1','Package.Tests.ps1') { $options += @('-MediaPath',$MediaPath) }

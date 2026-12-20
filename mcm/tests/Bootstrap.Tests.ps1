@@ -8,6 +8,7 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot/../../src/Workflow.ps1"
 . "$PSScriptRoot/../common/Plan.ps1"
 . "$PSScriptRoot/../bootstrap/Controller.ps1"
+. "$PSScriptRoot/../common/Operator.ps1"
 
 $tf = New-TestInventory
 $lab = $tf.lab.value
@@ -38,6 +39,7 @@ function Invoke-GuestCommand {
     $body = New-GuestSource $Config -HasEnvelope:($Values.Count -gt 0)
     $null = [scriptblock]::Create($body)
     if ($Node -in 'CM01','SQL01','DC01') {
+        if ($body.StartsWith('param(') -ne ($Values.Count -gt 0)) { throw 'Unexpected Run Command parameter.' }
         if (!$body.Contains('Start-McmJoin $config $Envelope') -or !$uri.EndsWith($lab.vm_names.$Node)) { throw 'Missing bootstrap adapter.' }
     } elseif ($body.Contains('Start-McmJoin')) { throw 'MCM bootstrap adapter leaked out of scope.' }
     if ($action -in 'Transport','HpcTransport') {
@@ -66,6 +68,16 @@ function Read-FixtureEnvelope($Entry,$Cert) {
     [Text.Encoding]::UTF8.GetString($cms.ContentInfo.Content) | ConvertFrom-Json
 }
 try {
+    Assert-Blocked { Assert-McmPrivatePath $PSScriptRoot -Directory } 'outside'
+    Assert-Blocked { Assert-McmPrivatePath $HOME -Directory } 'dedicated'
+    if (!$IsWindows) {
+        $check = "$dir/test-file"
+        [IO.File]::WriteAllText($check,'fixture')
+        [IO.File]::SetUnixFileMode($check,[IO.UnixFileMode]'UserRead,UserWrite,OtherRead')
+        Assert-Blocked { Assert-McmPrivatePath $check } 'Restrict'
+        [IO.File]::SetUnixFileMode($check,[IO.UnixFileMode]'UserRead,UserWrite')
+        if ((Assert-McmPrivatePath $check) -ne $check) { throw 'Private path rejected.' }
+    }
     Initialize-McmMembers $ctx
     if (($actions -join ',') -cne ('DC01/Transport,DC01/Directory,CM01/Transport,CM01/DomainJoin,CM01/Restart,CM01/Boot,CM01/Member,' +
         'SQL01/Transport,SQL01/DomainJoin,SQL01/Restart,SQL01/Boot,SQL01/Member,DC01/Seal')) { throw "Wrong order $actions" }

@@ -15,7 +15,10 @@ if ($env:TF_LOG -or $env:TF_LOG_PATH -or $env:AZURE_CORE_LOG_LEVEL -eq 'debug' -
 . "$PSScriptRoot/../src/Workflow.ps1"
 . "$PSScriptRoot/common/Plan.ps1"
 . "$PSScriptRoot/bootstrap/Controller.ps1"
+. "$PSScriptRoot/common/Operator.ps1"
 
+$InventoryPath = Assert-McmPrivatePath $InventoryPath
+$dir = Assert-McmPrivatePath $RuntimePath -Directory
 $tf = Get-Content -LiteralPath $InventoryPath -Raw | ConvertFrom-Json
 $lab = $tf.lab.value
 Assert-McmInventory $lab
@@ -30,11 +33,6 @@ if ($LASTEXITCODE -or $account.id -ne $lab.subscription_id -or $account.environm
 }
 # The shared Get-PhaseConfig also reads these fields for AD actions.
 $lab | Add-Member -NotePropertyMembers @{sql_admin='';head_principal_id=''}
-$folder = Get-Item -LiteralPath $RuntimePath -Force
-if (!$folder.PSIsContainer -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-    $folder.FullName -eq $folder.Root.FullName -or $folder.FullName -eq $HOME) { throw 'Use a dedicated private directory.' }
-$dir = $folder.FullName
-if (!$IsWindows) { [IO.File]::SetUnixFileMode($dir,[IO.UnixFileMode]'UserRead,UserWrite,UserExecute') }
 $lock = [IO.File]::Open("$dir/controller.lock",'OpenOrCreate','ReadWrite','None')
 try {
     $ctx = @{
@@ -49,7 +47,12 @@ try {
     if (Test-Path -LiteralPath "$dir/state.json") {
         $ctx.Journal = Get-Content -Raw -LiteralPath "$dir/state.json" | ConvertFrom-Json -AsHashtable
         if ($ctx.Journal.binding -cne $binding) { throw 'Wrong lab, RunId or replacement VM.' }
-    } else { Save-LabJournal $ctx }
+    } else {
+        if (Get-ChildItem -LiteralPath $dir -Force | Where-Object Name -ne 'controller.lock') {
+            throw 'Start in an empty private runtime directory.'
+        }
+        Save-LabJournal $ctx
+    }
     Assert-LabAzureInventory $lab
     if ($ctx.Journal.phase -eq 'joining') {
         Invoke-LabStep $ctx DC01 Promote ad -Once
