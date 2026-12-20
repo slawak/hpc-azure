@@ -44,3 +44,5 @@ utc,generation,job_id,scenario,requested_node,allocated_node,hostname,identity,s
 2026-12-20T19:16:05Z,v1,7,Sweep,,CN01,CN01,verified job account,Finished,0,30,900
 2026-12-20T19:16:05Z,v1,7,Sweep,,CN02,CN02,verified job account,Finished,0,31,961
 2026-12-20T19:16:05Z,v1,7,Sweep,,CN01,CN01,verified job account,Finished,0,32,1024
+2026-12-20T19:49:25Z,v2,8,Pinned,CN01,CN01,CN01,verified job account,Finished,0,,
+2026-12-20T19:49:25Z,v2,9,Pinned,CN02,CN02,CN02,verified job account,Finished,0,,

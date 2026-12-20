@@ -45,3 +45,8 @@ Run 07B
 18:54:45 Targeted jobs 1 and 2 passed. Install exit 0.
 19:12:22 Independent Test exit 0. Jobs 3–4 passed on v1.
 19:16:05 Workloads exit 0. Automatic CN01, Multi 4/4, Sweep 16/16.
+19:24:24 Request 4 issued. New v2 key and serial, unchanged 07B root.
+19:30:47 Scheduler drained.
+19:39:54 CN01, CN02 and HN01 switched and rebooted.
+19:48:15 Resume succeeded after health, certificate and SQL checks.
+19:49:25 Jobs 8 and 9 passed on v2. Rotate exit 0.

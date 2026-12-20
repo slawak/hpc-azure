@@ -2,9 +2,9 @@
 
 [Plan](../../Run07.md) · [Baseline](../20261220-06/README.md) · [Sanitized timeline](console.txt)
 
-## Results available at 19:16 UTC (20:16 CET)
+## Results available at 19:49 UTC (20:49 CET)
 
-**07A passed the full functional test and was destroyed. 07B status · All five scenarios passed on CA-issued v1. Rotation is running.** The original strict certificate profile failed in 07A. The successful CA results use a separate profile with locally distributed certificate revocation lists (CRLs). This distinction matters for production design.
+**07A passed the full functional test and was destroyed. 07B status · Rotation passed. Independent v2 testing is underway.** The original strict certificate profile failed in 07A. The successful CA results use a separate profile with locally distributed certificate revocation lists (CRLs). This distinction matters for production design.
 
 | Question | Observed result | Evidence |
 |---|---|---|
@@ -14,7 +14,7 @@
 | Did the database services use the intended identity? | All 13 observed sessions matched its SID. Six of seven catalogs had active sessions at sampling time. | [Aggregate SQL observations](A/sql-sessions.json) |
 | Did the CA reject a revoked probe? | Both deployments showed three positive Windows chain checks before revocation and three explicit Revoked verdicts afterwards. | [07A](A/events.csv) and [07B](B/events.csv) |
 | Was 07B really rebuilt? | Yes. Empty group between deployments, five new VM identities, different head identity and root, fresh credentials and seven empty catalogs. | [Timeline](console.txt) |
-| Does CA-first HPC setup and rotation work? | Direct installation passed all seven v1 jobs. Rotation to v2 has started. | [07B events](B/events.csv) |
+| Does CA-first HPC setup and rotation work? | Yes. All three members installed directly on issued v1, switched to issued v2, rebooted and passed the first two v2 jobs. | [07B events](B/events.csv) |
 
 ### What the cluster does
 
@@ -111,6 +111,15 @@ The controller recorded each pre-switch boot value and required a different valu
 | 18:53:34–18:54:45 | Registration and jobs | Both computes registered. [Jobs 1 and 2](B/jobs.csv) executed on their requested hosts with verified process identity and exit 0. Install returned 0. |
 | 19:12:22 | Independent Test | All three members passed checks. The head verified seven databases. Jobs 3 and 4 passed on their requested hosts. |
 | 19:14:21–19:16:05 | [Workloads](B/jobs.csv) | Job 5 landed on CN01, job 6 split 4/4 and job 7 split 16/16. All 45 v1 executions passed. [Service snapshots](B/cluster.json) show both head services running and both computes Online/OK for each scenario. |
+| 19:24:24–19:30:47 | Issue, stage and drain | Request 4 produced v2. All three guests staged it. HN01 drained the scheduler. |
+| 19:31:32–19:33:30 | CN01 | Switched to v2 and confirmed a changed boot marker. |
+| 19:34:35–19:36:42 | CN02 | Switched to v2 and confirmed a changed boot marker. |
+| 19:37:53–19:39:54 | HN01 | Switched to v2 and confirmed a changed boot marker. |
+| 19:40:53–19:49:25 | Verification and resume | All three health and certificate checks passed. HN01 verified seven SQL catalogs, resumed scheduling at 19:48:15 and returned successful jobs 8 and 9. Rotate returned 0. |
+
+### Independent certificate comparison
+
+A separate read of the signed certificates verified each signature against the pinned issuer. Both 07B HPC certificates chain to the same 07B root. Their serials, thumbprints and RSA public keys differ. The two roots, two disposable probes and three CA-issued HPC leaves used seven distinct public keys. Each issued leaf carried the expected five extension types and six SAN entries. The comparison used public certificate data from the private journals. Only the results are published here.
 
 ### Why these changes were made
 
