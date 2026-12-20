@@ -1,0 +1,49 @@
+#requires -Version 7.4
+# Each process has its own mocks. Never read an Azure account or operator state.
+[CmdletBinding()]
+param(
+    [string]$MediaPath,[string]$ScriptDomDll,
+    [switch]$LoopbackProviders,[string]$LoopbackArchive,[switch]$WithOpenTofu
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+if ($LoopbackProviders -or $LoopbackArchive -or $WithOpenTofu) {
+    . "$PSScriptRoot/../../tests/Loopback.ps1"
+    Assert-LoopbackOptions $LoopbackProviders
+}
+$engine = (Get-Process -Id $PID).Path
+$scripts = @(Get-ChildItem "$PSScriptRoot/.." -Recurse -Filter '*.ps1' -File |
+    Where-Object FullName -NotMatch '[\\/]\.(git|lab|terraform)[\\/]')
+foreach ($script in $scripts) {
+    $errors=$null
+    [void][Management.Automation.Language.Parser]::ParseFile($script.FullName,[ref]$null,[ref]$errors)
+    if ($errors) { throw "$($script.Name) $errors" }
+}
+Write-Host "PASS parsed $($scripts.Count) Run 08 PowerShell files."
+$suites = @($scripts | Where-Object { $_.Name -like '*.Tests.ps1' -or $_.Name -eq 'Test-Orchestration.ps1' } | Sort-Object Name)
+if ($suites.Count -lt 8) { throw 'Missing Run 08 tests.' }
+foreach ($suite in $suites) {
+    $options = @()
+    if ($MediaPath -and $suite.Name -in 'Sql.Tests.ps1','Package.Tests.ps1') { $options += @('-MediaPath',$MediaPath) }
+    if ($ScriptDomDll -and $suite.Name -eq 'Sql.Tests.ps1') { $options += @('-ScriptDomDll',$ScriptDomDll) }
+    & $engine -NoLogo -NoProfile -File $suite.FullName @options
+    if ($LASTEXITCODE) { throw "Failed $($suite.Name)." }
+}
+Write-Host "PASS $($suites.Count) isolated Run 08 suites. Review SKIP messages."
+if ($LoopbackProviders) {
+    $root = [IO.Directory]::CreateTempSubdirectory('hpc08-tf-').FullName
+    try {
+        $loop = New-LoopbackContext $root $LoopbackArchive -WithOpenTofu:$WithOpenTofu
+        $module = "$root/mcm/infra"
+        $null = [IO.Directory]::CreateDirectory("$module/tests")
+        $source = "$PSScriptRoot/../infra"
+        foreach ($file in Get-ChildItem -LiteralPath $source -Force -File) {
+            if ($file.Name -cmatch '^([a-z0-9_]+\.tf|\.terraform\.lock\.hcl)$') {
+                [IO.File]::Copy($file.FullName,(Join-Path $module $file.Name))
+            }
+        }
+        $test = 'profile.tftest.hcl'
+        Copy-Item -LiteralPath "$source/tests/$test" -Destination "$module/tests/$test"
+        Test-LoopbackModule $loop $module $test 5
+    } finally { Remove-Item -Recurse -Force -LiteralPath $root }
+}
