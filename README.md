@@ -4,6 +4,17 @@ Mit diesem Labor installierst du **HPC Pack 2019 Update 3 (6.3.8364.0)** auf Win
 
 Der Test zeigt, ob der Cluster nach einem Zertifikatswechsel weiter Jobs ausführt. Vor und nach dem Wechsel muss auf jedem Compute-Knoten ein Job unter `HPCLAB\hpcjob` mit Exitcode 0 enden. Mit einer eigenen Zertifizierungsstelle kannst du zusätzlich die Sperrung des alten Zertifikats prüfen.
 
+## Installation im eigenen Rechenzentrum
+
+Das [Betriebshandbuch](docs/on-premises/HPC8364-Betriebshandbuch-OnPremises.md) beschreibt den Aufbau mit einem Head, acht Rechenknoten, einem eigenen SQL Server und einer Unternehmens-CA. Die [Firewall-Freigaben](docs/on-premises/HPC8364-Betriebshandbuch-OnPremises.md#k53) sind nach Quelle, Ziel und Dienst gegliedert. Gleiche die Regeln vor dem Domänenbeitritt mit dem Netzwerkteam ab und prüfe sie nach der Installation und jedem Zertifikatswechsel.
+
+| Dokument | Bearbeitbare Quelle | PDF |
+|---|---|---|
+| Installation, Betrieb und Abnahme | [Markdown](docs/on-premises/HPC8364-Betriebshandbuch-OnPremises.md) | [Handbuch](docs/on-premises/HPC8364-Betriebshandbuch-OnPremises.pdf) |
+| Ergebnisse und Entscheidung für den Standort | [PowerPoint](docs/on-premises/HPC8364-Management-OnPremises.pptx) | [Präsentation](docs/on-premises/HPC8364-Management-OnPremises.pdf) |
+
+Im Labor mit zwei Rechenknoten gelangen die direkte Installation mit einem AD-CS-Zertifikat, dessen Erneuerung und die Umstellung eines bestehenden Clusters auf die eigene CA. Die [Messwerte](docs/on-premises/HPC8364-Betriebshandbuch-OnPremises.md#k44) zeigen, welche Funktionen geprüft wurden. Die [Standortabnahme](docs/on-premises/HPC8364-Betriebshandbuch-OnPremises.md#k41) umfasst zusätzlich die eigene Infrastruktur und die Fachanwendung.
+
 ## Ablauf
 
 1. Wähle den Zugang, prüfe Kosten und Quoten und lege einen Löschtermin fest.
