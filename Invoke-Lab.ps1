@@ -9,14 +9,19 @@
     ./Invoke-Lab.ps1 -Action CaTest -LabId $lab.lab_id
     ./Invoke-Lab.ps1 -Action Install -LabId $lab.lab_id -AcceptHpcLicense
 .PARAMETER CertificateMode
-    Select Adcs for the isolated standalone CA. CaTest also selects Adcs.
-    The persisted choice applies to every later generation. Default is SelfSigned.
+    Select Adcs for the isolated standalone CA. A pre-install CaTest selects Adcs.
+    For the five-VM self-signed proof, explicitly select SelfSigned on Install.
+    After v2, CaTest uses a separate CA journal and RotateCa can switch to v3.
+    The original choice remains locked for v1 and v2. Default is SelfSigned.
+.PARAMETER PrepareCaInParallel
+    During self-signed Install, prepare the independent CA and probe on CA01.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Domain','CaTest','Install','Test','Rotate','Rollback','Retire','All')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Domain','CaTest','Install','Test','Rotate','Rollback','Retire','All','RotateCa','RollbackCa')][string]$Action,
     [Parameter(Mandatory)][ValidatePattern('^[a-z0-9-]{3,48}$')][string]$LabId,
     [ValidateSet('SelfSigned','Adcs')][string]$CertificateMode,
+    [switch]$PrepareCaInParallel,
     [switch]$AcceptHpcLicense
 )
 Set-StrictMode -Version Latest
@@ -26,6 +31,9 @@ if ($Action -in 'All','Install' -and !$AcceptHpcLicense) {
 }
 if ($CertificateMode -and $Action -notin 'Install','All','CaTest') {
     throw 'Select the certificate mode with Install, All or CaTest.'
+}
+if ($PrepareCaInParallel -and ($Action -ne 'Install' -or $CertificateMode -ne 'SelfSigned')) {
+    throw 'Parallel CA preparation requires Install with explicit SelfSigned mode.'
 }
 if ($Action -eq 'CaTest' -and $CertificateMode -eq 'SelfSigned') { throw 'CaTest requires AD CS.' }
 if ($env:TF_LOG -or $env:TF_LOG_PATH -or $env:AZURE_CORE_LOG_LEVEL -eq 'debug' -or
@@ -69,7 +77,7 @@ if (!$IsWindows) {
 $lock = [IO.File]::Open((Join-Path $dir 'controller.lock'),'OpenOrCreate','ReadWrite','None')
 try {
     $context = @{
-        Directory=$dir; Lab=$lab; RequestedMode=$CertificateMode; Credentials=$tf.credentials.value; Transport=@{}; HeadClientId=''
+        ParallelCa=[bool]$PrepareCaInParallel; Directory=$dir; Lab=$lab; RequestedMode=$CertificateMode; Credentials=$tf.credentials.value; Transport=@{}; HeadClientId=''
     }
     $journal = Join-Path $dir 'state.json'
     if (Test-Path -LiteralPath $journal) {
@@ -88,7 +96,7 @@ try {
         }
         Save-LabJournal $context
     }
-    if (Test-Path -LiteralPath (Join-Path $dir 'pending.json')) {
+    if ((Test-Path -LiteralPath (Join-Path $dir 'pending.json')) -or (Test-Path -LiteralPath (Join-Path $dir 'ca/pending.json'))) {
         throw 'Unresolved previous Run Command. Reconcile pending.json as described in README.md.'
     }
     Assert-LabAzureInventory -Lab $lab

@@ -38,6 +38,10 @@ $leaf = $csr.Create($issuer,$now.AddHours(-1),$now.AddDays(3),[byte[]](42,1))
 $serial = $leaf.Thumbprint
 
 Assert-LabCdp $leaf $public
+# Run 05 AD CS emitted file://C:/... instead of the required file:///C:/...
+$unexpected = [CertificateRevocationListBuilder]::BuildCrlDistributionPointExtension(
+    [string[]]@("file://C:/ProgramData/Hpc8364Lab/pki/$name.crl"),$false)
+Expect-Failure { Assert-LabCdp @{Extensions=@($unexpected)} $public } '*single local lab CDP*'
 Expect-Failure { Assert-LabCdp $public $public } '*single local lab CDP*'
 Expect-Failure { Assert-LabCdp $leaf $leaf } '*single local lab CDP*'
 Assert-LabAnchorProfile $public $pin $name

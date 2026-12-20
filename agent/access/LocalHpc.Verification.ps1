@@ -5,7 +5,7 @@ function Read-LocalHpcAzure([string]$Subscription, [string[]]$Arguments, [string
         $raw = & /usr/bin/az @Arguments --subscription $Subscription --only-show-errors --output json 2>$null
         if ($LASTEXITCODE) { throw 'Azure CLI failed.' }
         return ($raw -join "`n") | ConvertFrom-Json -AsHashtable -NoEnumerate -Depth 30
-    } catch { throw "Cannot read $Check. Check deployment readiness and the scoped role before retrying CaTest." }
+    } catch { throw "Cannot read $Check. Check deployment readiness and the scoped role before retrying this step." }
 }
 
 function Assert-LocalHpcSql($Manifest, [string]$Scope) {
@@ -52,6 +52,11 @@ function Test-LocalHpcRuleValues($Rule, [string]$Field, [string]$Expected) {
     $plural = if ($Field.EndsWith('Prefix')) { "${Field}es" } else { "${Field}s" }
     $values = $Rule[$plural]
     if (!$values) { $values = $Rule[$Field] }
+    # The CLI expands * to both address families on the deny rules.
+    if ($Field.EndsWith('Prefix') -and @($values).Count -eq 2 -and
+        '0.0.0.0/0' -in $values -and '::/0' -in $values) {
+        return $Expected -eq '*'
+    }
     $normalized = foreach ($value in $values) {
         switch -Regex ($value) {
             '^(0-65535|0\.0\.0\.0/0)$' { '*' }
@@ -66,6 +71,31 @@ function Test-LocalHpcRuleValues($Rule, [string]$Field, [string]$Expected) {
 function Assert-LocalHpcNsg($Effective, [string]$Network, [string]$Id, [string]$Node) {
     $groups = $Effective
     if ($Effective -is [Collections.IDictionary]) { $groups = $Effective.value }
+    # Azure can also report a Network Manager IPv6 deny alongside the subnet NSG.
+    # Accept only this additional restriction, never another allow or NIC NSG.
+    if ($groups.Count -eq 2) {
+        $manager = @($groups | Where-Object { $_.association['networkManager'] })
+        if ($manager.Count -ne 1) { throw "Unexpected effective subnet or NSG on $Node." }
+        $entry = $manager[0]
+        $deny = $entry.effectiveSecurityRules
+        if ($entry.association.Count -ne 1 -or $entry.networkSecurityGroup.Count -ne 0 -or
+            $entry.association.networkManager.id -notmatch ('^' + [regex]::Escape($Network) + '/adminNetworkSecurityGroups/[^/]+$') -or
+            $deny.Count -ne 1 -or $deny[0].name -ne 'securityRules/DefaultIPv6OutboundDeny' -or
+            $deny[0].access -ne 'Deny' -or $deny[0].direction -ne 'Outbound' -or $deny[0].priority -ne '0' -or
+            $deny[0].protocol -ne 'All' -or !(Test-LocalHpcRuleValues $deny[0] sourceAddressPrefix '::/0') -or
+            !(Test-LocalHpcRuleValues $deny[0] sourcePortRange '*') -or
+            !(Test-LocalHpcRuleValues $deny[0] destinationPortRange '*')) {
+            throw "Unexpected Network Manager rule on $Node."
+        }
+        $targets = $deny[0].destinationAddressPrefixes
+        if (!$targets -or @($targets | Where-Object {
+            $_ -notmatch '^[0-9a-f:]+/128$' -or
+                [Uri]::CheckHostName(($_ -split '/')[0]) -ne [UriHostNameType]::IPv6
+        }).Count) {
+            throw "Unexpected Network Manager destinations on $Node."
+        }
+        $groups = @($groups | Where-Object { !$_.association['networkManager'] })
+    }
     if ($groups.Count -ne 1 -or $groups[0].networkSecurityGroup.id -ne "$Network/networkSecurityGroups/nsg-$Id-nodes" -or
         $groups[0].association.subnet.id -ne "$Network/virtualNetworks/vnet-$Id/subnets/hpc") {
         throw "Unexpected effective subnet or NSG on $Node."
@@ -73,7 +103,7 @@ function Assert-LocalHpcNsg($Effective, [string]$Network, [string]$Id, [string]$
     # Only custom priorities can precede the two catch-all denies.
     $rules = @{}
     foreach ($rule in $groups[0].effectiveSecurityRules) {
-        if ($rule.priority -gt 4096) { continue }
+        if ([int]$rule.priority -gt 4096) { continue }
         $name = ($rule.name -split '/')[-1]
         if ($rules.ContainsKey($name)) { throw "Duplicate effective rule on $Node." }
         $rules[$name] = $rule
@@ -122,7 +152,25 @@ function Confirm-LocalHpcInfrastructure($Manifest) {
 function Invoke-LocalHpcController($Manifest, [string]$Runtime, [string]$Stage) {
     $controller = Get-OperatorPath "$Runtime/Invoke-Lab.ps1"
     Write-Output "$([datetimeoffset]::UtcNow.ToString('o')) HPC $Stage"
-    if ($Stage -eq 'CaTest') { Confirm-LocalHpcInfrastructure $Manifest }
+    $options = @{}
+    if ($Stage -in 'Install','InstallWithCaPrep','CaTest','RotateCa') {
+        Confirm-LocalHpcInfrastructure $Manifest
+    }
+    if ($Stage -in 'Install','InstallWithCaPrep','CaTest') {
+        $state = Read-OperatorJson "$Runtime/.lab/$($Manifest.labId)/state.json"
+        if ($state.lab -cne $Manifest.labId) { throw 'Unexpected installation journal.' }
+        if ($Stage -eq 'CaTest' -and !$state['certificate_mode']) {
+            throw 'Run Install and Rotate first. Local CaTest follows the self-signed v2 proof.'
+        }
+    }
+    if ($Stage -in 'Install','InstallWithCaPrep') {
+        # Existing AD CS journals remain locked to their original mode.
+        if ($state['certificate_mode'] -ne 'Adcs') { $options.CertificateMode = 'SelfSigned' }
+        if ($Stage -eq 'InstallWithCaPrep') {
+            $options.PrepareCaInParallel = $true
+            $Stage = 'Install'
+        }
+    }
     if ($Stage -eq 'All') {
         # Earlier phases let the controller install, rotate or retire on its own.
         $state = Read-OperatorJson "$Runtime/.lab/$($Manifest.labId)/state.json"
@@ -130,5 +178,5 @@ function Invoke-LocalHpcController($Manifest, [string]$Runtime, [string]$Stage) 
             throw 'All is the final rerun. Finish Retire and Test first.'
         }
     }
-    & $controller -LabId $Manifest.labId -Action $Stage -AcceptHpcLicense:($Stage -in 'Install','All')
+    & $controller @options -LabId $Manifest.labId -Action $Stage -AcceptHpcLicense:($Stage -in 'Install','All')
 }

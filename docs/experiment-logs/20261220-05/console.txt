@@ -1,0 +1,95 @@
+Selected console lines and summaries checked against the controller journal.
+All times UTC. The calendar date changes during Domain.
+
+19 December 2026
+23:26:51 Check. PASS Infra lab read and explicit probe group denial.
+         Lab resources in the scoped inventory: 0.
+23:27:09 Probe. Azure CLI 2.85.0, PowerShell 7.7.1, Terraform 1.17.3.
+23:27:20 Initialize once. 26 files. Five-VM allocation including CA01.
+23:27:30 Plan. Success! The configuration is valid.
+         Plan: 44 to add, 0 to change, 0 to destroy.
+23:28:08 Apply started. 5 private VMs in swedencentral, 7 HPC DBs.
+23:28:24 Terraform fmt -check -recursive exit 0. TestProviders rejected
+         inherited TF_CLI_CONFIG_FILE. Clean launcher retry 5 passed, 0 failed.
+23:32    ARM readback. 5 VMs succeeded, 6 disks, 6 private NICs including PE,
+         0 VNet peers, 1 NAT public IP, 2 NSGs. All HPC catalogs Online.
+         HPCScheduler, HPCManagement, HPCReporting, HPCMonitoring,
+         HPCDiagnostics, HPCHAStorage, HPCHAWitness. System master separate.
+23:32:53 Apply complete! Resources: 44 added, 0 changed, 0 destroyed.
+23:32:56 Domain started.
+23:40:03 DC01 Promote reboot=true. 23:42:02 Boot changed.
+23:43:21 DC01 Directory ready=true quota=0.
+23:46:48 HN01 DomainJoin. 23:48:57 Boot changed. 23:49:56 Member ready.
+23:53:01 CN01 DomainJoin. 23:54:49 Boot changed. 23:55:49 Member ready.
+23:58:32 CN02 DomainJoin.
+
+20 December 2026
+00:00:37 CN02 Boot changed. 00:01:37 Member ready.
+00:02:55 Seal ready=true sealed=true quota=0. DirectoryCheck 00:03:55.
+00:04:56 / 00:05:27 / 00:06:19 HN01 / CN01 / CN02 DomainCheck
+         HPCLAB\hpcsetup, secure_channel=true, sql_ip=10.77.1.10.
+00:06:19 Completed Domain. State domain.
+00:07:09 DC01 read-only audit exit 0. Exactly three OU members, setup/job
+         enabled, join disabled, publications=0. Kerberos 4768/4769 successes
+         for hpcsetup from HN01=2 CN01=2 CN02=2.
+00:07:27 CaTest stopped after SQL readback. Unexpected effective subnet or NSG
+         on DC01. Captured response had two entries, including a separate
+         DefaultIPv6OutboundDeny. Verifier regression and replay passed.
+00:08:49 CaTest retry. SQL ready, assigned Entra-only administrator, TLS 1.2,
+         Proxy, public access disabled, private endpoint approved.
+         Verified effective NSG on DC01, CA01, HN01, CN01, CN02.
+00:10:34 CN01 SqlIsolation timeout. 00:11:58 CN02 SqlIsolation timeout.
+00:13:49 HN01 SqlProbe empty=7 sql_ip=10.77.1.10 imds=true.
+00:14:37–00:17:55 DirectoryCheck and all three DomainChecks passed again.
+00:20:36 DC01 PkiAudit publications=0.
+00:28:24 DC01 PkiAudit publications=0. CA01 CaInstall recorded.
+00:29:25 CA01 CaCheck. Identical SHA-256 and full pinned DER.
+00:31:26 DC01 PkiAudit publications=0.
+00:32:45 / 00:34:04 / 00:34:55 HN01 / CN01 / CN02 TrustCa crl_number=2.
+00:35:59 LAB_ERROR:CaIssue line=446 type=RuntimeException hresult=-2146233087
+00:37    CA01 audit exit 0. DomainRole=2 PartOfDomain=false. Request 2
+         receipt pending, issued DER present, CSR/key/issuer/subject matched.
+         No basicConstraints. CDP has two leading slashes instead of three.
+         Offline replay: Missing required HPC certificate extension.
+         Expected a single local lab CDP.
+00:38:40–00:41:24 Independent diagnostic exit 0. HN01, CN01, CN02 each
+         CRL 2, valid=true, status=[], pinned chain, public root only.
+00:41:29–00:42:34 Rejected probe revocation exit 0. Reason 4, CRL 3.
+00:43:58 DC01 audit exit 0. Publications=0 matching private root=0.
+00:44:08 Final standalone SQL and effective NSG readback exit 0, five NICs.
+00:45:21 / 00:46:19 / 00:47:05 HN01 / CN01 / CN02 diagnostics exit 0.
+         CRL 3, signedRevoked=true, valid=false, status=[Revoked].
+         Identical hashes, exact single serial, reason Superseded.
+00:47:15 Zero managed Run Commands on all five VMs. No pending.json.
+00:47:18 Destroy started. Plan: 0 to add, 0 to change, 44 to destroy.
+00:50:22 Apply complete! Resources: 0 added, 0 changed, 44 destroyed.
+         Cleanup verified: the scoped resource group is empty of lab resources.
+00:50:31 Check. PASS Infra lab read and explicit probe group denial.
+         Lab resources in the scoped inventory: 0.
+00:50:42 Fresh certificate authentication and independent read exit 0.
+         Assigned object, client, tenant, group and lease matched.
+         Complete unfiltered group inventory 0. No VMs, disks, NICs, public
+         IPs, NAT gateways, SQL servers, DBs, endpoints or network remnants.
+         Terraform managed instances 0, state list empty, pending commands 0.
+         Group, access controls, service principal and probe group preserved.
+
+Runner actions in start order. TestProviders ran offline during Apply.
+Start UTC             End UTC               Duration  Action          Exit
+2026-12-19T23:26:51Z  2026-12-19T23:27:01Z  0:00:10   Check           0
+2026-12-19T23:27:09Z  2026-12-19T23:27:11Z  0:00:02   Probe           0
+2026-12-19T23:27:20Z  2026-12-19T23:27:25Z  0:00:05   Initialize      0
+2026-12-19T23:27:30Z  2026-12-19T23:27:51Z  0:00:21   Plan            0
+2026-12-19T23:28:08Z  2026-12-19T23:32:53Z  0:04:45   Apply           0
+2026-12-19T23:28:24Z  2026-12-19T23:28:26Z  0:00:02   TestProviders   1
+2026-12-19T23:28:36Z  2026-12-19T23:28:44Z  0:00:08   TestProviders   0
+2026-12-19T23:32:56Z  2026-12-20T00:06:19Z  0:33:23   Domain          0
+2026-12-20T00:07:12Z  2026-12-20T00:07:27Z  0:00:15   CaTest          1
+2026-12-20T00:08:49Z  2026-12-20T00:35:59Z  0:27:10   CaTest          1
+2026-12-20T00:47:18Z  2026-12-20T00:50:22Z  0:03:04   Destroy         0
+2026-12-20T00:50:26Z  2026-12-20T00:50:31Z  0:00:05   Check           0
+
+Other offline checks, all exit 0
+  LocalHpcVerification.Tests.ps1, captured NSG replay, Issuance.Tests.ps1,
+  Trust.Tests.ps1 and tests/Run.ps1. 82 PowerShell files parsed.
+  Full media ZIP, Windows crypt32 and Windows CSP bridge tests skipped.
+  Mock jobs excluded from live acceptance.

@@ -64,7 +64,7 @@ try {
                 'DomainJoin' {'join_password'}
                 'Job' {'job_password'}
                 'Configure' {'admin_password'}
-                'Prepare' {'sql_token'}
+                { $_ -in 'Prepare','SqlProbe' } {'sql_token'}
                 'Stage' {'pfx,pfx_password'}
                 default { throw 'Unexpected secret transfer.' }
             }
@@ -104,6 +104,8 @@ try {
             }
             { $_ -in 'Promote','DomainJoin' } { return @{reboot=$true;boot="$($fake.reboot)"} }
             { $_ -in 'Directory','Member','DomainCheck','DirectoryCheck' } { return @{ready=$true} }
+            'SqlIsolation' { return @{isolation='timeout'} }
+            'SqlProbe' { return @{empty=7;imds=$true;sql_ip=$lab.sql_private_ip} }
             'Seal' { return @{sealed=$true} }
             'Setup' {
                 $cmd = (Get-HpcSetupArguments $Config) -join ' '
@@ -144,6 +146,11 @@ try {
         Assert-True (@($events | Where-Object { $_ -eq $marker }).Count -eq 1) "Repeated $marker"
     }
     Assert-True ($ctx.Journal.phase -eq 'domain' -and $fake.reboot -eq 4) 'Wrong AD milestone'
+    $lab.private_ips.CA01='10.77.0.5'
+    $ctx.RequestedMode='SelfSigned'
+    $fake.fail='HN01/SqlProbe'
+    Expect-Error { Invoke-LabWorkflow $ctx Install } '*interruption*'
+    Assert-True ($ctx.Journal.phase -eq 'domain' -and $events -notcontains 'HN01/Stage') 'SQL failure allowed staging'
     $fake.fail='CN02/Setup'
     Expect-Error { Invoke-LabWorkflow $ctx Install } '*interruption*'
     Assert-True ($ctx.Journal.phase -eq 'installing' -and $fake.reboot -eq 5) 'Setup/3010 recovery'
@@ -152,7 +159,12 @@ try {
     $ctx.Transport=@{}
     Invoke-LabWorkflow $ctx Install
     Assert-True (($events | Where-Object { $_ -eq 'HN01/Setup' } | Measure-Object).Count -eq 1) 'Head was reinstalled'
-    Assert-True ($ctx.Journal.phase -eq 'v1') 'v1 not installed'
+    $ctx.RequestedMode=''
+    Assert-True ($ctx.Journal.phase -eq 'v1' -and $ctx.Journal.certificate_mode -eq 'SelfSigned' -and
+        $events -contains 'CN01/SqlIsolation' -and $events -contains 'CN02/SqlIsolation' -and
+        $events -notcontains 'CA01/CaInstall') 'Self-signed install failed or required AD CS'
+    $fake.nextJob=1
+    Expect-Error { Invoke-LabStep $ctx HN01 Job v1 } '*Reused job evidence*'
     $ctx.Journal.restart['CN01'] = "$($fake.reboot)"
     Expect-Error { Invoke-LabStep $ctx CN01 Boot v1 } '*No reboot observed*'
     $ctx.Journal.restart.Remove('CN01')

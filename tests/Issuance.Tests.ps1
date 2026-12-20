@@ -16,6 +16,22 @@ function Assert-Blocked {
     throw "Expected rejection matching $Expected"
 }
 
+function Set-LabPendingExtension($Info,$Id,$Extension,$Path) {
+    if ($Id -ne 73 -or $sim.disposition -ne 5 -or $sim.approved) { throw 'Wrong extension target' }
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ($Extension.oid -eq '2.5.29.19') {
+        if ($Extension.flags -ne 1 -or [BitConverter]::ToString($bytes) -ne '30-00') { throw 'Wrong end entity' }
+    } elseif ($Extension.oid -eq '2.5.29.31') {
+        $cdp = [Security.Cryptography.X509Certificates.CertificateRevocationListBuilder]::BuildCrlDistributionPointExtension(
+            [string[]]@("file:///C:/ProgramData/Hpc8364Lab/pki/$($Info.Name).crl"),$false)
+        if ($Extension.flags -ne 0 -or [Convert]::ToBase64String($bytes) -cne [Convert]::ToBase64String($cdp.RawData)) {
+            throw 'Unexpected pending CDP'
+        }
+        if ($sim.rejectExtension) { throw 'Pending extension rejected' }
+    } else { throw 'Unexpected extension' }
+    $sim.extensions++
+}
+
 function Get-LabCaInfo { param($Config) return $caInfo }
 function Publish-LabCaCrl {
     param($Info)
@@ -125,14 +141,14 @@ try {
     $wrong = $other.Create($issuer,$now,$now.AddDays(2),[byte[]](3,25,12))
     $caInfo = [pscustomobject]@{
         Directory=$directory.FullName; Thumbprint=$issuer.Thumbprint; PublicDer=[Convert]::ToBase64String($issuer.RawData)
-        ConfigString='DC01\HPC8364-test'; Name='HPC8364-test'
+        ConfigString='CA01\HPC8364-test'; Name='HPC8364-test'
     }
     $cfg = [pscustomobject]@{
-        node='DC01'; domain_fqdn='hpc.test'; domain_netbios='HPCLAB'; lab_id='test'; ca_thumbprint=$issuer.Thumbprint
+        node='CA01'; domain_fqdn='hpc.test'; domain_netbios='HPCLAB'; lab_id='test'; ca_thumbprint=$issuer.Thumbprint
         generation='v1'; csr=$csr; revoke_thumbprint=$leaf.Thumbprint
     }
     $sim = @{
-        disposition=5; raw=$foreign; der=[Convert]::ToBase64String($wrong.RawData); duplicate=$false
+        extensions=0; rejectExtension=$true; disposition=5; raw=$foreign; der=[Convert]::ToBase64String($wrong.RawData); duplicate=$false
         status=3; reason=4; submitted=0; approved=0; published=0; revoked=0
         submitError=$false; approvalError=$true; crlError=$true
     }
@@ -153,8 +169,25 @@ try {
     Assert-Blocked $issue '*ambiguous*'
     if ($sim.approved) { throw 'Unexpected approval' }
     $sim.duplicate = $false
+    Assert-Blocked $issue '*Pending extension rejected*'
+    if ($sim.approved -or (Test-Path "$directory/*.der")) { throw 'Unsafe pending extension failure' }
+    $sim.rejectExtension=$false
     Assert-Blocked $issue '*Approval interrupted*'
+    if ($sim.extensions -ne 3) { throw 'Missing fixed pending extensions' }
     Assert-Blocked $issue '*Unexpected leaf*'
+    # Run 05 returned the right key and subject but omitted basicConstraints.
+    $missing = New-LabHpcRequest -Rsa $leafKey
+    $bc = $missing.CertificateExtensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' }
+    if (!$missing.CertificateExtensions.Remove($bc)) { throw 'Missing test extension' }
+    $incomplete = $missing.Create($issuer,$now,$now.AddDays(2),[byte[]](3,25,13))
+    try {
+        $sim.der = [Convert]::ToBase64String($incomplete.RawData)
+        Assert-Blocked $issue '*Unexpected leaf*'
+        $receipt = Get-Content -Raw (Join-Path $directory.FullName 'issue-v1.json') | ConvertFrom-Json
+        if ($receipt.stage -ne 'pending' -or $sim.submitted -ne 1 -or $sim.approved -ne 1) {
+            throw 'Invalid leaf changed the receipt or triggered duplicate issuance'
+        }
+    } finally { $incomplete.Dispose() }
     $sim.der = [Convert]::ToBase64String($leaf.RawData)
     1..2 | ForEach-Object {
         $result = @(& $issue)
@@ -169,6 +202,8 @@ try {
     $cfg.csr = $csr
     $cfg.generation = 'v2'
     Assert-Blocked $issue '*key reuse*'
+    Assert-Blocked $revoke '*retired v1*'
+    $cfg.generation = 'v3'
     Assert-Blocked $revoke '*retired v1*'
     if ($sim.submitted -ne 1 -or $sim.approved -ne 1) { throw 'Duplicate request or approval' }
     $cfg.generation = 'v1'

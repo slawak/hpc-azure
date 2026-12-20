@@ -44,6 +44,36 @@ function Submit-LabCsr {
     return $id
 }
 
+# Run 05 AD CS stripped basicConstraints and rewrote the file URI.
+# Supply fixed DER only for the already matched, pending request. The signed
+# response must still pass the independent issuer, profile and exact CDP checks.
+# https://learn.microsoft.com/windows-server/administration/windows-commands/certutil#setextension
+function Set-LabPendingExtension {
+    param($Info,$Id,$Extension,$Path)
+    $null = & "$env:windir\System32\certutil.exe" -config $Info.ConfigString -setextension $Id $Extension.oid $Extension.flags "@$Path"
+    if ($LASTEXITCODE -ne 0) { throw "Pending extension rejected: $($Extension.oid)" }
+}
+
+function Set-LabPendingProfile {
+    param($Info,[int]$Id)
+    if ($Id -le 0 -or $Info.ConfigString -cne "CA01\$($Info.Name)" -or
+        $Info.Name -cnotmatch '\AHPC8364-[a-z0-9-]{3,48}\z') { throw 'Unexpected pending request target.' }
+    $uri = [Text.Encoding]::ASCII.GetBytes("file:///C:/ProgramData/Hpc8364Lab/pki/$($Info.Name).crl")
+    $n = $uri.Length
+    if ($n + 8 -ge 128) { throw 'Unexpected CDP length.' }
+    $cdp = [byte[]](0x30,($n+8),0x30,($n+6),0xA0,($n+4),0xA0,($n+2),0x86,$n) + $uri
+    foreach ($extension in @(
+        @{oid='2.5.29.19'; flags=1; der=[byte[]](0x30,0)}
+        @{oid='2.5.29.31'; flags=0; der=[byte[]]$cdp}
+    )) {
+        $path = Join-Path $Info.Directory ("pending-" + [guid]::NewGuid().ToString('N') + '.der')
+        try {
+            [IO.File]::WriteAllBytes($path,$extension.der)
+            Set-LabPendingExtension $Info $Id $extension $path
+        } finally { [IO.File]::Delete($path) }
+    }
+}
+
 # https://learn.microsoft.com/en-us/windows/win32/api/certadm/nf-certadm-icertadmin-resubmitrequest
 # https://learn.microsoft.com/en-us/windows/win32/api/certcli/nf-certcli-icertrequest-retrievepending
 function Get-IssuedLabLeaf {
@@ -51,6 +81,7 @@ function Get-IssuedLabLeaf {
     $request = New-Object -ComObject CertificateAuthority.Request
     $status = $request.RetrievePending($Id,$Info.ConfigString)
     if ($status -eq 5 -and $MayApprove) {
+        if ($Info.ConfigString -like 'CA01\*') { Set-LabPendingProfile $Info $Id }
         $admin = New-Object -ComObject CertificateAuthority.Admin
         if ($admin.ResubmitRequest($Info.ConfigString,$Id) -ne 3) { throw 'Lab request was not issued.' }
         $status = $request.RetrievePending($Id,$Info.ConfigString)
@@ -98,7 +129,7 @@ function Invoke-LabIssue {
     $info = Get-LabCaInfo -Config $Config
     $generation = $Config.generation
     if ($generation -isnot [string] -or $Config.node -notin 'DC01','CA01' -or $Config.domain_fqdn -ne 'hpc.test' -or
-        $Config.domain_netbios -ne 'HPCLAB' -or $generation -cnotin 'probe','v1','v2' -or
+        $Config.domain_netbios -ne 'HPCLAB' -or $generation -cnotin 'probe','v1','v2','v3' -or
         $Config.ca_thumbprint -notmatch '\A[0-9A-F]{40}\z' -or $Config.ca_thumbprint -ne $info.Thumbprint -or
         $info.Name -ne "HPC8364-$($Config.lab_id)") { throw 'Unexpected lab CA or generation.' }
     $issuing = $Action -eq 'CaIssue'
@@ -107,7 +138,7 @@ function Invoke-LabIssue {
         # The strict PKCS#10 verifier checks proof of possession and the complete fixed profile.
         $keyHash = Get-IssueDigest (Assert-LabHpcCsr -Csr $Config.csr -PassThru)
         $csrHash = Get-IssueDigest $Config.csr
-    } elseif ($generation -eq 'v2' -or $Config.revoke_thumbprint -isnot [string] -or
+    } elseif ($generation -notin 'probe','v1' -or $Config.revoke_thumbprint -isnot [string] -or
         $Config.revoke_thumbprint -notmatch '\A[0-9A-F]{40}\z') {
         throw 'Only the probe or the retired v1 can be revoked.'
     }
@@ -116,7 +147,7 @@ function Invoke-LabIssue {
     try {
         if (![IO.File]::Exists($file)) {
             if (!$issuing) { throw 'Cannot revoke without local issue receipt.' }
-            foreach ($other in 'v1','v2','probe') {
+            foreach ($other in 'v1','v2','v3','probe') {
                 $prior = Join-Path $info.Directory "issue-$other.json"
                 if ([IO.File]::Exists($prior) -and ([IO.File]::ReadAllText($prior) | ConvertFrom-Json).keyHash -ceq $keyHash) {
                     throw 'Public key reuse across generations.'

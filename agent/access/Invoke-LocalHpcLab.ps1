@@ -9,7 +9,7 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [Parameter(Mandatory)][ValidateSet('Probe','TestProviders','Check','Initialize','Plan','Apply','Domain','CaTest',
-        'Install','Test','Rotate','Rollback','Retire','All','Destroy','Full')][string]$Action
+        'Install','InstallWithCaPrep','Test','Rotate','Rollback','RotateCa','RollbackCa','Retire','All','Destroy','Full')][string]$Action
 )
 
 Set-StrictMode -Version Latest
@@ -288,6 +288,11 @@ try {
 
     function Remove-LabDeployment {
         [IO.File]::Delete($plan)
+        foreach ($pending in 'pending.json','ca/pending.json') {
+            if (Test-Path -LiteralPath "$runtime/.lab/$($manifest.labId)/$pending") {
+                throw "Reconcile $pending before destroying the deployment."
+            }
+        }
         $destroyPlan = Join-Path $module 'destroy.tfplan'
         [IO.File]::Delete($destroyPlan)
         try {
@@ -339,7 +344,7 @@ try {
                 Initialize-LabTerraform
                 New-LabPlan
                 Invoke-LabApply
-                foreach ($stage in 'Domain','CaTest','Install','Test','Rotate','Test','Rollback','Test','Rotate','Test','Retire','Test','All') {
+                foreach ($stage in 'Domain','Install','Rotate','Test') {
                     Invoke-LabGuestStage $stage
                 }
             } catch { $failure = $_ }

@@ -18,7 +18,7 @@ function Confirm-LabPkiDirectory($Context) {
 }
 
 function Initialize-LabCertificateMode {
-    param($Context,[string]$Action)
+    param($Context,[string]$Action,[switch]$PrepareOnly)
     $state = $Context.Journal
     $requested = $Context['RequestedMode']
     if ($Action -eq 'CaTest') { $requested = 'Adcs' }
@@ -61,6 +61,11 @@ function Initialize-LabCertificateMode {
         throw 'Missing CA binding. Do not initialize a replacement CA.'
     }
     if (!$pki.pin) { Confirm-LabPkiDirectory $Context }
+    if (!$pki.pin -and $Context['SeparateCa']) {
+        if ($pki['installAttempted']) { throw 'Unconfirmed CA setup. Inspect CA01 without adopting a partial installation.' }
+        $pki.installAttempted = $true
+        Save-LabJournal $Context
+    }
     $operation = if ($pki.pin) { 'CaCheck' } else { 'CaInstall' }
     $config = Get-PhaseConfig $Context $Context.CaNode $operation ad
     $result = Invoke-GuestCommand $Context $Context.CaNode $config
@@ -84,7 +89,7 @@ function Initialize-LabCertificateMode {
         if ($check.thumbprint -cne $pki.pin -or $check.der -cne $pki.root_der) { throw 'CA pin readback failed.' }
         Write-LabEvent $Context CA01 CaCheck @{ca_sha256=$issuer.GetCertHashString('SHA256')}
     }
-    Sync-LabTrust $Context
+    if (!$PrepareOnly) { Sync-LabTrust $Context }
 }
 
 function Sync-LabTrust {
@@ -107,6 +112,8 @@ function Sync-LabTrust {
         $number = [long]$result.crl_number
         Write-LabEvent $Context $node TrustCa @{issuer=$pki.pin; crl_number=$result.crl_number}
     }
+    $pki.crlNumber = $number
+    Save-LabJournal $Context
 }
 
 # Offline controller verifies key, signature and path to this exact private root.
@@ -150,9 +157,13 @@ namespace HpcLab {
 }
 
 function Get-AdcsLabGeneration {
-    param($Context,[ValidateSet('probe','v1','v2')]$Generation,[switch]$Create)
+    param($Context,[ValidateSet('probe','v1','v2','v3')]$Generation,[switch]$Create)
     $state = $Context.Journal
     $pki = $state.pki
+    if ($Generation -eq 'v3' -and (!$Context['SeparateCa'] -or $pki.probeState -ne 'complete' -or
+        !$pki.issued['probe'] -or $pki.issued.probe.revoked -ne $true)) {
+        throw 'CA rotation requires a verified revoked probe.'
+    }
     $keyFile = Join-Path $Context.Directory "$Generation.key"
     $file = Join-Path $Context.Directory "$Generation.pfx"
     $password = $Context.Credentials.pfx_password
@@ -271,10 +282,87 @@ function Invoke-LabCaProbe {
         $null = Get-AdcsLabGeneration $Context probe -Create
         Confirm-LabPublicLeaf $Context probe
         # A retry after CA revocation must never demand a positive verdict again.
+        $pki.beforeRevocation = $pki.crlNumber
         $pki.probeState = 'revoking'
         Save-LabJournal $Context
     }
     Revoke-LabGeneration $Context probe
+    if ($pki.Contains('beforeRevocation') -and $pki.crlNumber -le $pki.beforeRevocation) {
+        throw 'Expected a newer CRL after probe revocation.'
+    }
     $pki.probeState = 'complete'
     Save-LabJournal $Context
+}
+
+# The main controller lock covers both journals. Only preparation may overlap
+# installation. Its guest commands are restricted to CA01 and DC01 audits.
+function Open-LabCaContext($Context) {
+    $main = $Context.Journal
+    if (!(Test-LabWorkgroupCa $Context.Lab) -or $main.certificate_mode -ne 'SelfSigned' -or $main['pki']) {
+        throw 'Expected a self-signed cluster with a separate workgroup CA.'
+    }
+    $path = Join-Path $Context.Directory 'ca'
+    $null = [IO.Directory]::CreateDirectory($path)
+    foreach ($name in 'pending.json','state.new') {
+        if (Test-Path -LiteralPath "$path/$name") { throw "Reconcile ca/$name first." }
+    }
+    $binding = @('lab','machines','subscription','group','identity','sql')
+    if (Test-Path -LiteralPath "$path/state.json") {
+        $state = Get-Content -Raw -LiteralPath "$path/state.json" | ConvertFrom-Json -AsHashtable
+        foreach ($field in $binding) {
+            if (!$main[$field] -or $state[$field] -cne $main[$field]) { throw 'Foreign CA journal.' }
+        }
+        if ($state.phase -ne 'domain' -or $state.certificate_mode -ne 'Adcs' -or !$state['pki']) {
+            throw 'Invalid CA journal.'
+        }
+    } else {
+        $state = @{phase='domain';certs=@{}}
+        foreach ($field in $binding) {
+            if (!$main[$field]) { throw 'Missing CA deployment binding.' }
+            $state[$field] = $main[$field]
+        }
+    }
+    return @{
+        Directory=$path; Journal=$state; SeparateCa=$true; Lab=$Context.Lab; HeadClientId=''
+        Credentials=@{pfx_password=$Context.Credentials.pfx_password}
+    }
+}
+
+function Invoke-LabCaPreparation($Ca) {
+    $Ca.PreparingCa = $true
+    try {
+        Initialize-LabCertificateMode $Ca CaTest -PrepareOnly
+        # Diagnose issuance early, without installing trust on any cluster node.
+        if ($Ca.Journal.pki.probeState -eq 'started') {
+            $null = Get-AdcsLabGeneration $Ca probe -Create
+        }
+        Write-LabEvent $Ca CA01 CaPreparation @{ready=$true}
+    } catch {
+        Write-LabEvent $Ca CA01 CaPreparation @{ready=$false; errorType=$_.Exception.GetType().Name}
+        throw
+    } finally { if ($Ca['Issuer']) { $Ca.Issuer.Dispose() } }
+}
+
+function Start-LabCaPreparation($Context) {
+    $ca = Open-LabCaContext $Context
+    Start-ThreadJob -ArgumentList $PSScriptRoot,$ca -ScriptBlock {
+        param($Source,$Ca)
+        Set-StrictMode -Version Latest
+        $ErrorActionPreference = 'Stop'
+        . "$Source/Azure.ps1"
+        . "$Source/Certificates.ps1"
+        . "$Source/Workflow.ps1"
+        Invoke-LabCaPreparation $Ca
+    }
+}
+
+function Complete-LabCaPreparation($Job) {
+    try {
+        $null = Wait-Job -Job $Job
+        Receive-Job -Job $Job -ErrorAction Stop
+        if ($Job.State -ne 'Completed') { throw 'CA preparation interrupted.' }
+        Write-Host 'CA preparation completed. Member trust and revocation still require CaTest.'
+    } catch {
+        Write-Warning "Optional CA preparation failed. Review ca/state.json and ca/evidence.jsonl. $($_.Exception.Message)"
+    } finally { Remove-Job -Job $Job }
 }

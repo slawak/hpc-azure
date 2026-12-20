@@ -132,6 +132,10 @@ function New-GuestSource {
 
 function Invoke-GuestCommand {
     param($Context, [string]$Node, [hashtable]$Config, [hashtable]$Values = @{})
+    if ($Context['PreparingCa'] -and !(($Node -eq 'DC01' -and $Config.action -eq 'PkiAudit') -or
+        ($Node -eq 'CA01' -and $Config.action -in 'CaInstall','CaCheck','CaIssue'))) {
+        throw 'Unexpected parallel CA preparation command.'
+    }
     $lab = $Context.Lab
     $vmUri = Get-LabVmUri $lab $Node
     $command = 'hpc-' + $Config.action.ToLowerInvariant() + '-' + [guid]::NewGuid().ToString('N').Substring(0,12)
