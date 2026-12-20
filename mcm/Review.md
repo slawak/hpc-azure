@@ -1,6 +1,6 @@
 # Prüfbericht für Lauf 08
 
-[Zum Ablauf](README.md) · [Referenzstand 07B](https://github.com/slawak/hpc-azure/tree/d8f9242bede1163a8f44820ecb25ea6da40cb9ee) · [CI für diesen Branch](https://github.com/slawak/hpc-azure/actions/workflows/validate.yml?query=branch%3Acodex%2Flocal-lab-run-08-mcm)
+[Zum Ablauf](README.md) · [Referenzstand 07B](https://github.com/slawak/hpc-azure/tree/c7855baff1f7520eedcc756150d1f3a45716c516) · [CI für diesen Branch](https://github.com/slawak/hpc-azure/actions/workflows/validate.yml?query=branch%3Acodex%2Flocal-lab-run-08-mcm)
 
 **Ergebnis der statischen Prüfung**. Der Ablauf lässt sich offline zusammenstellen, simulieren und auswerten. Es liegt noch kein Nachweis vor, dass H08 die Tasksequenzen auf realen Windows-Clients ausgeführt hat. Die vorliegenden Messwerte aus [Lauf 07](../docs/experiment-logs/20261220-07/README.md) gelten nur für das dort beschriebene Labor. Für Lauf 08 sind die Jobzahlen Sollwerte.
 
@@ -14,7 +14,7 @@
 | Installation | [Setup.ps1](../src/guest/Setup.ps1) und [Main.ps1](../src/guest/Main.ps1) | Das [Paket](New-McmPackage.ps1) liefert das ZIP. Der Download ist im [Adapter](guest/Hpc.ps1) gesperrt. MCM steuert den Neustart und prüft danach mit einem eigenen Schritt den Bootzeitpunkt. |
 | Cluster und Jobs | [Cluster.ps1](../src/guest/Cluster.ps1) | Der MCM-Client startet den [lokalen Worker](Invoke-Worker.ps1) unter dem Setupkonto. Jobs laufen unter einer getrennten Identität. Die [Auswertung](Results.md) korreliert Gerätemeldungen, Site-IDs und Jobdaten. |
 
-Der [Stand von 07B](../docs/experiment-logs/20261220-07/B/events.csv) belegt die Rotation und die ersten v2-Jobs. Lauf 08 übernimmt zusätzlich die ausführlichen Lasttests aus [07A](../docs/experiment-logs/20261220-07/A/jobs.csv). Im Standardplan werden sechs Neustarts erwartet, einschließlich der drei zusätzlichen, bewusst erzwungenen Neustarts nach dem Setup.
+Der [Abschluss von 07B](../docs/experiment-logs/20261220-07/B/events.csv) belegt sieben Jobs mit 45 Tasks je Zertifikatsgeneration. Die [Referenzprüfung](../docs/experiment-logs/20261220-07/verify.py) für beide 07-Läufe bestand. Der [Vergleichstest](tests/Evidence.Tests.ps1) prüft die Reihenfolge der HPC-Aktionen und vergleicht die 90 simulierten Aufgaben zeilenweise mit [07B](../docs/experiment-logs/20261220-07/B/jobs.csv). Zeitstempel und die freie Rechnerwahl des Schedulers dürfen abweichen. Im Standardplan werden sechs Neustarts erwartet, einschließlich der drei zusätzlichen, bewusst erzwungenen Neustarts nach dem Setup.
 
 ## Was bereits geprüft wurde
 
@@ -26,8 +26,8 @@ Der [Stand von 07B](../docs/experiment-logs/20261220-07/B/events.csv) belegt die
 | [Inhalt](tests/Package.Tests.ps1) | Lokaler Test mit dem echten 8364-ZIP. SHA-256, 372 Archiveinträge und sieben Komponenten in der Basissuite geprüft. Das Laborpaket ließ sich bauen und in der Vorschau lesen. Veränderte Skripte und Pläne sowie zusätzliche Dateien wurden abgewiesen. |
 | [SQL](tests/Sql.Tests.ps1) | Hashes des DBA-Skripts und von vier SQL-Dateien stimmen mit dem Vollmedium überein. ScriptDom hat die vier Dateien und 38 unterschiedliche SQL-Batches mit der SQL-Server-2022-Grammatik akzeptiert. Rechte, Zielbindung und Fehlerfälle wurden simuliert. |
 | [Zertifikate](tests/Cert.Tests.ps1) | Lokale Schlüssel, Anträge, ausgestellte Testzertifikate, CMS, Sperrlisten und Zuordnung der Belege geprüft. CA-Dienst und Windows-Speicher wurden für diesen Ablauf simuliert. |
-| [Site](site/Site.Tests.ps1) und [Tasksequenzen](orchestration/Test-Orchestration.ps1) | Aufbau der Befehle, Gerätefilter, Firewall, Statuskorrelation, vier Haltepunkte, Wiederaufnahme und Ablehnung veränderter Belege geprüft. Der Standardplan erzeugte 53 simulierte Zuweisungen für 32 Schritte. |
-| [Auswertung](orchestration/Export-McmResults.ps1) | Vier Varianten mit synthetischen Ergebnissen geprüft. Der Standard verlangt 9 Jobs mit 47 Tasks und 6 Neustarts. Mit Rückwechsel und Stilllegung sind es 15 Jobs mit 53 Tasks und 12 Neustarts. |
+| [Site](site/Site.Tests.ps1) und [Tasksequenzen](orchestration/Test-Orchestration.ps1) | Aufbau der Befehle, Gerätefilter, Firewall, Statuskorrelation, vier Haltepunkte, Wiederaufnahme und Ablehnung veränderter Belege geprüft. Der Standardplan erzeugte 64 simulierte Zuweisungen für 39 Schritte. |
+| [Auswertung](orchestration/Export-McmResults.ps1) | Vier Varianten mit synthetischen Ergebnissen geprüft. Der Standard verlangt 14 Jobs mit 90 Tasks und 6 Neustarts. Mit Rückwechsel und Stilllegung sind es 20 Jobs mit 96 Tasks und 12 Neustarts. |
 | Bestehender Pfad | [Basistests](../tests/Run.ps1), [Agententests](../agent/tests/Run.ps1) und Prüfung des bisherigen Provider-Moduls bestanden. Die gesonderten Linux-Läufe überspringen Windows-Authenticode, CryptoAPI und den Windows-CSP-PFX-Test. |
 
 Beim Review wurden die Paketdateien auf [Unicode vor der Signatur](https://learn.microsoft.com/en-us/intune/configmgr/osd/understand/task-sequence-steps#run-powershell-script) umgestellt. Die Site prüft bei ihren eigenen Firewallregeln jetzt auch aktives Profil, Richtung, Aktion, Protokoll, Ports und Quelladressen. Die Betreiberwerkzeuge prüfen private Pfade, bevor sie das Domänen- oder CA-Journal schreiben. Diese Prüfungen ersetzen keine Auswertung sämtlicher wirksamer Firewallregeln und Gruppenrichtlinien.
@@ -66,6 +66,10 @@ Bei eingeschränkter lokaler Kommunikation kann der MCM-Test mit `-LoopbackProvi
 5. **Vor dem Head-Setup** für alle drei HPC-Mitglieder die gültige und danach ausdrücklich gesperrte Probe bestätigen. Auf SQL01 die sieben leeren Kataloge, Rollen und den Rechteentzug nachweisen. Der zeitweilige SQL-Administratorzugriff von SYSTEM bleibt bei ausgefallenem Client bis zum lokalen Entzug möglich. Auch im Fehlerfall sofort `RevokeSqlInit` ausführen.
 6. **Mit dem ersten Setup** Rückgabecode, MCM-Neustart, Token nach dem Neustart und tatsächliche Dienste prüfen. Bei jeder Generation SQL-Zugriffe als Computerkonto, Zertifikatsbindungen und erfolgreiche Jobs je Compute nachweisen. Rückwechsel und Stilllegung getrennt freigeben.
 7. **Vor Fristende** Ergebnisexport und Logprüfung auf vertrauliche Inhalte abschließen. Gruppenlöschung, Löschung der Steuergruppe und der Rolle sowie die realen Kosten nachprüfen.
+
+## Unterschiede zur SQL-Prüfung in 07B
+
+Das Labor erteilt dem HPC-Konto keine zusätzlichen serverweiten Rechte zum Lesen fremder SQL-Sitzungen. Es prüft die Verbindungen und Rollen in allen sieben Katalogen als Head-Computer sowie aktive SQL-Verbindungen von HPC-Diensten auf HN01. Das ist kein serverseitiger SID-Abgleich der in 07B erfassten Fremdsitzungen. Bei der Abnahme sollte der DBA die aktiven Sitzungen auf SQL01 unabhängig mit dem erwarteten Konto abgleichen.
 
 ## Grenzen für den Unternehmenseinsatz
 

@@ -93,20 +93,21 @@ Auf CM01 zuerst die **Vorschau** aus der [Steuerungsanleitung](orchestration/REA
 | 2 | Betreiber erzeugt `Probe`. Die drei Übergaben auf CM01 importieren | Bis `02-probe`. Auf allen HPC-Knoten muss die Probe gültig sein |
 | 3 | Betreiber gleicht die drei Belege ab und bestätigt `Issue`. Die CA sperrt die Probe. Neue Sperrliste, v1 und v2 übertragen | Bis `04-stage`. Alle drei Geräte müssen die Sperrung erkennen und v1 importieren |
 | 4 | Auf SQL01 die [temporären SQL-Rechte](Sql.md) mit `EnableSqlInit` freigeben | Nur bis `05-sql`. Sieben leere Datenbanken und Rechteentzug nachweisen |
-| 5 | Auf SQL01 **auch bei Abbruch** `RevokeSqlInit` ausführen. Erst nach bestätigtem Entzug fortfahren | Bis `$lastStep`. Standard ist `32-sweep` |
+| 5 | Auf SQL01 **auch bei Abbruch** `RevokeSqlInit` ausführen. Erst nach bestätigtem Entzug fortfahren | Bis `$lastStep`. Standard ist `39-machine-sql` |
 
-Der [Plan](common/Plan.ps1) umfasst im Standard **32 Schritte mit 53 gerätebezogenen Tasksequenzen**. Mehrere Geräte dürfen denselben Schritt parallel bearbeiten. Der nächste Schritt beginnt erst, wenn Site-Status und zugehörige Gerätebelege übereinstimmen. Setup und Bindungswechsel verwenden den nativen MCM-Neustart mit anschließender Prüfung des Bootzeitpunkts.
+Der [Plan](common/Plan.ps1) umfasst im Standard **39 Schritte mit 64 gerätebezogenen Tasksequenzen**. Mehrere Geräte dürfen denselben Schritt parallel bearbeiten. Der nächste Schritt beginnt erst, wenn Site-Status und zugehörige Gerätebelege übereinstimmen. Setup und Bindungswechsel verwenden den nativen MCM-Neustart mit anschließender Prüfung des Bootzeitpunkts.
 
 | Schritte | Was Configuration Manager ausführt |
 |---|---|
-| 06–14 | Head installieren, SQL prüfen, Cluster konfigurieren, CN01 und CN02 nacheinander installieren, Bindungen und Mitgliedschaft prüfen, erste Jobs und SQL-Zugriff als Computerkonto testen |
-| 15–25 | v2 bereitstellen, Computes offline nehmen, CN01, CN02 und HN01 nacheinander umstellen, Dienste, Bindung und Datenbanken prüfen, Computes freigeben, Jobs und SQL-Zugriff wiederholen |
-| 26–32 | Unabhängige Prüfung unter v2 mit gezielten Jobs, automatischer Zuteilung, mehreren Tasks und Parameter-Sweep |
+| 06–13 | Head installieren, SQL prüfen, Cluster konfigurieren, CN01 und CN02 nacheinander installieren, Bindungen und Mitgliedschaft prüfen, erste gezielte Jobs starten |
+| 14–21 | Unter v1 Dienste, Bindung und Datenbanken prüfen. Gezielte Jobs, automatische Zuteilung, acht Tasks und Parameter-Sweep ausführen. SQL-Zugriff als Computerkonto testen |
+| 22–31 | v2 bereitstellen, Computes offline nehmen, CN01, CN02 und HN01 nacheinander umstellen, Dienste, Bindung und Datenbanken prüfen, Computes freigeben, gezielte Jobs wiederholen |
+| 32–39 | Unter v2 alle Prüfungen aus 14–21 wiederholen. Die [Auftragsfolge aus 07B](../docs/experiment-logs/20261220-07/B/jobs.csv) ist die Referenz |
 
-Die [HPC-Details](Hpc.md) beschreiben die Prüfkriterien. Beim Paketbau ergänzt `-ExerciseRollback` einen Rückwechsel auf v1 und erneut auf v2. `-Retire` fügt nach dem Sweep eine Freigabe vor dem lokalen Entfernen von v1 hinzu. Bei `Issue` erlaubt `-SelfSignedV1` eine verkürzte Migration von selbstsignierter v1 auf CA-signierte v2. Nur die Probe wird bei der CA gesperrt.
+Die [HPC-Details](Hpc.md) beschreiben die Prüfkriterien. Beim Paketbau ergänzt `-ExerciseRollback` einen Rückwechsel auf v1 und erneut auf v2. `-Retire` fügt nach dem letzten SQL-Test eine Freigabe vor dem lokalen Entfernen von v1 hinzu. Bei `Issue` erlaubt `-SelfSignedV1` eine verkürzte Migration von selbstsignierter v1 auf CA-signierte v2. Nur die Probe wird bei der CA gesperrt.
 
 ## 6. Auswerten und abbauen
 
-Vor dem Löschtermin die [Ergebnisse exportieren](Results.md). Im Standardlauf müssen **9 Jobs mit 47 Tasks und 6 bestätigte Neustarts** belegt sein. Nur die geprüften Dateien `summary.json`, `jobs.csv` und `reboots.csv` zur Auswertung weitergeben. Bei fehlenden Belegen bleibt die Abnahme offen.
+Vor dem Löschtermin die [Ergebnisse exportieren](Results.md). Im Standardlauf müssen **14 Jobs mit 90 Tasks und 6 bestätigte Neustarts** belegt sein. Nur die geprüften Dateien `summary.json`, `jobs.csv` und `reboots.csv` zur Auswertung weitergeben. Bei fehlenden Belegen bleibt die Abnahme offen.
 
 Anschließend [Laborgruppe, Timer und Rolle entfernen und prüfen](infra/README.md#4-abbau-nachweisen). Wenn der Timer die Laborgruppe bereits gelöscht hat, kein weiteres Apply ausführen. Die Betreibergruppe und die Rolle müssen separat entfernt werden.

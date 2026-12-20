@@ -20,19 +20,21 @@ Ein Neustart nach Setup mit Code 0 ist eine bewusste zusätzliche Prüfung im MC
 
 ## Abnahme auf dem Head
 
-Der Standardplan erwartet neun abgeschlossene Jobs mit insgesamt 47 erfolgreich geprüften Task-Ausführungen. Die zusätzlichen Wiederholungen bei Rückwechsel oder Stilllegung kommen dazu.
+Der Standardplan erwartet 14 abgeschlossene Jobs mit insgesamt 90 erfolgreich geprüften Task-Ausführungen. Die zusätzlichen Wiederholungen bei Rückwechsel oder Stilllegung kommen dazu.
 
 | Zeitpunkt | Jobs | Task-Ausführungen |
 |---|---:|---:|
 | Nach dem Beitritt unter v1 | 2 | 2 |
+| Unabhängige Nachprüfung unter v1 | 2 | 2 |
+| Automatische Auswahl, acht Aufgaben, Parameterlauf unter v1 | 3 | 41 |
 | Nach dem Wechsel auf v2 | 2 | 2 |
 | Unabhängige Nachprüfung unter v2 | 2 | 2 |
-| Automatische Auswahl, acht Aufgaben, Parameterlauf | 3 | 41 |
+| Automatische Auswahl, acht Aufgaben, Parameterlauf unter v2 | 3 | 41 |
 
 Die [Jobprüfungen](../src/guest/Cluster.ps1) vergleichen Scheduler-Zuordnung, tatsächlichen Rechnernamen und Windows-Prozesskonto. Die Rechenjobs prüfen jede Eingabe auf Eindeutigkeit und jedes Quadrat auf Korrektheit. Die größeren Jobs müssen beide Computes nutzen. Die MCM-Variante sperrt bereits nachgewiesene Job-IDs für alle weiteren Prüfpunkte desselben Laufs.
 
 ## Testgrenzen
 
-`pwsh -NoProfile -File ./mcm/tests/Hpc.Tests.ps1` prüft die Schnittstellen, das Verhalten bei Abbrüchen und die Übergabe an den bisherigen Installer mit Testdoubles. Der simulierte Plan mit Rückwechsel und Stilllegung prüft drei Installerstarts, neun Bindungswechsel, zwölf Bootnachweise und 15 Job-IDs. Die [Medienprüfung](../tests/Media.Tests.ps1) und die [Cluster-Tests](../tests/Cluster.Tests.ps1) ergänzen diese Tests. Ein echter Windows-Test muss insbesondere die erhöhten Rechte, die Paketzustellung, die Fortsetzung der Tasksequenz nach einem Neustart und die Dienste während gemischter Zertifikatsbindungen nachweisen.
+`pwsh -NoProfile -File ./mcm/tests/Hpc.Tests.ps1` prüft die Schnittstellen, das Verhalten bei Abbrüchen und die Übergabe an den bisherigen Installer mit Testdoubles. Der simulierte Plan mit Rückwechsel und Stilllegung prüft drei Installerstarts, neun Bindungswechsel, zwölf Bootnachweise und 20 Job-IDs. Die [Medienprüfung](../tests/Media.Tests.ps1) und die [Cluster-Tests](../tests/Cluster.Tests.ps1) ergänzen diese Tests. Ein echter Windows-Test muss insbesondere die erhöhten Rechte, die Paketzustellung, die Fortsetzung der Tasksequenz nach einem Neustart und die Dienste während gemischter Zertifikatsbindungen nachweisen.
 
 Der Plan akzeptiert ausschließlich die frische Installation mit dem [geprüften 8364-Vollmedium](../research/medium.md). Eine Aktualisierung von 8363 mit KB5134825 erfordert einen getrennten Versuch mit verifizierten Parametern, Rollenreihenfolge und Wiederherstellungstest. Ein vorhandener 8363-Knoten wird von dieser Neuinstallation abgewiesen.

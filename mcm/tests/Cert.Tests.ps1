@@ -34,8 +34,13 @@ function Invoke-LabCertificate($Action,$Config,$Secrets) {
 }
 function Read-Fixture($Name,$Device='HN01') {
     $json = [IO.File]::ReadAllText("$folder/out/HN01/$Name.cms.json")
-    if ($json.Contains($sentinel) -or $json.Contains('pfx')) { throw 'Cleartext key data.' }
     $info = $json | ConvertFrom-Json
+    # Random base64 ciphertext can contain "pfx". Constrain the outer schema
+    # and check the actual secret marker before attempting CMS decryption.
+    if ($json.Contains($sentinel) -or
+        (($info.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'envelope,recipient') {
+        throw 'Cleartext key data or unexpected metadata.'
+    }
     $cms = [Pkcs.EnvelopedCms]::new()
     $cms.Decode([Convert]::FromBase64String($info.envelope))
     $cms.Decrypt([X509Certificate2Collection]::new($devices[$Device]))
@@ -95,9 +100,14 @@ try {
     Reject { & $drop -SourcePath "$folder/out" -Phase Probe -ExpectedSha256 $digest } '*digest mismatch*'
     foreach ($node in $devices.Keys) {
         $dest = "$folder/out/$node/access.cms.json"
-        @{node=$node; recipient=$devices[$node].Thumbprint; envelope='YQ=='} | ConvertTo-Json | Set-Content -LiteralPath $dest
+        @{node=$node; lab=$config.lab_id; runId=$config.runId; recipient=$devices[$node].Thumbprint; envelope='YQ=='} |
+            ConvertTo-Json | Set-Content -LiteralPath $dest
     }
     $null = & $drop -SourcePath "$folder/out" -Phase Access -Measure
+    $altered = Get-Content -Raw -LiteralPath $dest | ConvertFrom-Json
+    $altered | Add-Member -NotePropertyName pfx_password -NotePropertyValue $sentinel
+    $altered | ConvertTo-Json | Set-Content -LiteralPath $dest
+    Reject { & $drop -SourcePath "$folder/out" -Phase Access -Measure } '*Invalid handoff*'
     $revoked = Read-Fixture revoked
     $stage = Read-Fixture stage-v1
     Reject { Invoke-McmCertOperation $config $stage stage-v1 } '*revoked.json*'

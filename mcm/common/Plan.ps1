@@ -24,7 +24,19 @@ function New-McmSteps {
         Add-Step databases Verify $head $To
         Add-Step resume Resume $head $To
         Add-Step jobs Job $head $To
-        Add-Step machine-sql SqlMachine $head $To
+    }
+    # Run 07B ran the complete independent test and workload set twice.
+    # See docs/experiment-logs/20261220-07/B/{events,jobs}.csv.
+    function Add-GenerationTests {
+        param($Version,[switch]$Pause)
+        Add-Step health Health $all $Version
+        Add-Step binding Check $all $Version
+        Add-Step databases Verify $head $Version
+        Add-Step jobs Job $head $Version
+        Add-Step automatic Automatic $head $Version
+        Add-Step multi Multi $head $Version
+        Add-Step sweep Sweep $head $Version
+        Add-Step machine-sql SqlMachine $head $Version -Pause:$Pause
     }
     Add-Step preflight Preflight ($all+'SQL01') -Pause
     Add-Step probe Probe $all -Pause
@@ -39,21 +51,16 @@ function New-McmSteps {
     Add-Step binding Check $all
     Add-Step join Join $head
     Add-Step jobs Job $head
-    Add-Step machine-sql SqlMachine $head
+    Add-GenerationTests v1
     Add-Step stage Stage $all v2
     Add-Switch v1 v2
     if ($ExerciseRollback) {
+        Add-Step machine-sql SqlMachine $head v2
         Add-Switch v2 v1
+        Add-Step machine-sql SqlMachine $head v1
         Add-Switch v1 v2
     }
-    # Re-run the independent Test and Workloads checkpoints from Run 07.
-    Add-Step health Health $all v2
-    Add-Step binding Check $all v2
-    Add-Step databases Verify $head v2
-    Add-Step jobs Job $head v2
-    Add-Step automatic Automatic $head v2
-    Add-Step multi Multi $head v2
-    Add-Step sweep Sweep $head v2 -Pause:$Retire
+    Add-GenerationTests v2 -Pause:$Retire
     if ($Retire) {
         Add-Step retire Retire $all v2
         Add-Step binding Check $all v2

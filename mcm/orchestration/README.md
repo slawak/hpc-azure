@@ -57,7 +57,7 @@ Die folgenden Aufrufe jeweils einzeln nach der zugehörigen Bedienhandlung ausf�
 | Auf SQL01 die kurzzeitige Initialisierungsberechtigung aktiviert | `& $rollout @params -ThroughStepId 05-sql -Execute -Resume` |
 | Auf SQL01 den Rechteentzug geprüft | `& $rollout @params -ThroughStepId $lastStep -Execute -Resume` |
 
-Bei optionaler Stilllegung pausiert der Ablauf auch nach dem Sweep. Vor dem erneuten Aufruf mit demselben Ziel die Belege, die aktuelle Bindung und die Freigabe zur Stilllegung prüfen. Ein PauseAfter-Schritt hält beim erstmaligen Abschluss selbst dann an, wenn das gewählte Ziel weiter hinten liegt.
+Bei optionaler Stilllegung pausiert der Ablauf auch nach der SQL-Prüfung im Anschluss an den zweiten Sweep. Vor dem erneuten Aufruf mit demselben Ziel die Belege, die aktuelle Bindung und die Freigabe zur Stilllegung prüfen. Ein PauseAfter-Schritt hält beim erstmaligen Abschluss selbst dann an, wenn das gewählte Ziel weiter hinten liegt.
 
 ## 4. Ergebnisse und Störungen
 

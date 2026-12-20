@@ -21,7 +21,7 @@ Der Task `SqlInit` führt das DBA-Skript des 8364-Vollmediums lokal auf SQL01 au
 | Nach DBA-Ausführung | Alle sieben Kataloge online und leer, 23 englische HPC-Fehlermeldungen, richtige Benutzer und Rollen, temporäre Rechte entzogen |
 | Vor und nach HPC-Setup | Windows-Authentifizierung und TLS für alle sieben Verbindungen, nur das Setupkonto hat die zusätzliche Berechtigung `ALTER` auf Datenbankebene |
 | Nach Setup und Zertifikatswechsel | Je eine bekannte Tabelle pro Katalog sowie die gespeicherten Werte aus Registry und `HPCHAStorage.dbo.DataTable` |
-| Nach den ersten Jobs je Generation | Alle sieben Zugriffe als Head-Computer, mindestens ein laufender HPC-Dienst mit aktiver TCP-Verbindung zu SQL01 |
+| Nach dem Sweep je Generation | Alle sieben Zugriffe als Head-Computer, mindestens ein laufender HPC-Dienst mit aktiver TCP-Verbindung zu SQL01 |
 
 Die [Katalogzuordnung aus Run 07](../src/guest/Database.ps1) bleibt unverändert. Nur der MCM-Gastprozess ersetzt die Übergabe der Verbindungszeichenfolgen und die Vorprüfung. Die SQL-Benutzer für Setup und Head erhalten entsprechend dem Medium `db_datareader`, `db_datawriter`, `db_ddladmin`, `EXECUTE` und `VIEW DEFINITION`. Beide bleiben außerhalb von `db_owner` und `sysadmin`. Der Test umfasst keine gesonderte Reporting-Gruppe.
 

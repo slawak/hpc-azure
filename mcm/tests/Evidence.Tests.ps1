@@ -110,9 +110,9 @@ function New-Fixture([bool]$Rollback, [bool]$Retire) {
 }
 try {
     foreach ($case in @(
-        @{rollback=$true;retire=$false;jobs=13;tasks=51;boots=12}
-        @{rollback=$false;retire=$true;jobs=11;tasks=49;boots=6}
-        @{rollback=$true;retire=$true;jobs=15;tasks=53;boots=12}
+        @{rollback=$true;retire=$false;jobs=18;tasks=94;boots=12}
+        @{rollback=$false;retire=$true;jobs=16;tasks=92;boots=6}
+        @{rollback=$true;retire=$true;jobs=20;tasks=96;boots=12}
     )) {
         $params=New-Fixture $case.rollback $case.retire
         $s=& $export @params -OutputDirectory "$base/optional"
@@ -123,10 +123,35 @@ try {
     $params=New-Fixture $false $false
     $plan=Read-Run08Record "$source/Plan.json"
     $s=& $export @params -OutputDirectory "$base/ok"
-    if ($s.jobs -ne 9 -or $s.tasks -ne 47 -or $s.reboots -ne 6 -or $s.CN01 -ne 6 -or $s.CN02 -ne 41 -or
-        @(Import-Csv "$base/ok/jobs.csv").Count -ne 47 -or @(Import-Csv "$base/ok/reboots.csv").Count -ne 6) {
+    if ($s.jobs -ne 14 -or $s.tasks -ne 90 -or $s.reboots -ne 6 -or $s.CN01 -ne 10 -or $s.CN02 -ne 80 -or
+        @(Import-Csv "$base/ok/jobs.csv").Count -ne 90 -or @(Import-Csv "$base/ok/reboots.csv").Count -ne 6) {
         throw 'Incorrect result count or distribution.'
     }
+    # Compare against published 07B evidence, independently of the plan builder.
+    # Keep scheduler placement and timestamps free. Synthetic IDs count from one
+    # like the fresh reference cluster. Live acceptance only requires unique IDs.
+    $ref = "$PSScriptRoot/../../docs/experiment-logs/20261220-07/B"
+    $reference = @(Import-Csv "$ref/jobs.csv")
+    $actual = @(Import-Csv "$base/ok/jobs.csv")
+    if ($reference.Count -ne $actual.Count) { throw 'Reference task count differs.' }
+    foreach ($i in 0..($reference.Count-1)) {
+        foreach ($field in 'generation','job_id','scenario','requested_node','identity','state','exit_code','input','square') {
+            if ($reference[$i].$field -cne $actual[$i].$field) { throw "07B row $i differs in $field." }
+        }
+    }
+    $actions = @('Setup','Configure','Join','Job','Drain','Switch','Resume','Workloads')
+    $observed = foreach ($event in Import-Csv "$ref/events.csv") {
+        if ($event.action -notin $actions) { continue }
+        $action = if ($event.action -eq 'Workloads') { $event.mode } else { $event.action }
+        "$action/$($event.node)"
+    }
+    $scheduled = foreach ($item in $plan.Steps) {
+        if ($item.Action -in ($actions + @('Automatic','Multi','Sweep'))) {
+            foreach ($node in $item.Nodes) { "$($item.Action)/$node" }
+        }
+    }
+    if (($observed -join ',') -cne ($scheduled -join ',')) { throw 'HPC action order differs from 07B.' }
+    Write-Host 'PASS 07B HPC action order and 90 task rows against published reference evidence'
     if (Get-ChildItem "$base/ok" | Select-String 'HPCLAB|H08[0-9]{5}|[0-9a-f]{32}|do-not-export|thumbprint') {
         throw 'Internal identifier exposed.'
     }
@@ -134,14 +159,14 @@ try {
     Assert-Refused '06-head-complete' { param($v) $v.HN01.Result.bootChanged=$false }
     Assert-Refused '05-sql-complete' { param($v) $v.SQL01.Result.dba_revoked=$false }
     Assert-Refused '01-preflight-CN01-intent' { param($v) $v.ResourceId=99 }
-    $last=$plan.Steps[-1].Id+'-complete'
+    $last=($plan.Steps | Where-Object { $_.Action -eq 'Sweep' -and $_.Generation -eq 'v2' }).Id+'-complete'
     Assert-Refused $last { param($v) $v.HN01.Result.results[0].node='CN02' }
     Assert-Refused $last { param($v) $v.HN01.Result.results[1].square=5 }
     Assert-Refused $last { param($v) $v.HN01.Result.results[0].node='=bad' }
     Remove-Item -LiteralPath "$ledger/$last.json"
     try { $null=& $export @params -OutputDirectory "$base/bad"; throw 'Partial ledger accepted.' }
     catch { if ($_.Exception.Message -notlike 'Run 08 audit failed*' -or (Test-Path "$base/bad")) { throw } }
-    'PASS offline evidence audit, four profiles, baseline 9 simulated jobs / 47 tasks, 6 boots, negative cases and output allowlist'
+    'PASS offline evidence audit, four profiles, baseline 14 simulated jobs / 90 tasks, 6 boots, negative cases and output allowlist'
 } finally {
     if (Test-Path -LiteralPath $base) { Remove-Item -LiteralPath $base -Recurse -Force }
 }

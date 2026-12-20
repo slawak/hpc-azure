@@ -1,0 +1,4 @@
+# Run 08 operator exports and encrypted per-machine deliveries
+*.cms.json
+transport.json
+run08-inventory.json

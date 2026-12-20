@@ -26,9 +26,13 @@ try {
                 $entry.Length -gt 65536) { throw 'Unexpected handoff file.' }
             $bytes = [IO.File]::ReadAllBytes($entry.FullName)
             $data = [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF) | ConvertFrom-Json
-            if ($data.recipient -cnotmatch '\A[A-F0-9]{40}\z' -or
+            $fields = if ($Phase -eq 'Access') { 'envelope,lab,node,recipient,runId' } else { 'envelope,recipient' }
+            if ((($data.PSObject.Properties.Name | Sort-Object) -join ',') -cne $fields -or
+                $data.recipient -cnotmatch '\A[A-F0-9]{40}\z' -or
                 $data.envelope -cnotmatch '\A[A-Za-z0-9+/]+={0,2}\z' -or
-                ($Phase -eq 'Access' -and $data.node -cne $node)) { throw "Invalid handoff for $node." }
+                ($Phase -eq 'Access' -and ($data.node -cne $node -or
+                    $data.lab -cnotmatch '\Ahpcmcm08-[a-f0-9]{8}\z' -or
+                    $data.runId -cnotmatch '\A[a-f0-9]{32}\z'))) { throw "Invalid handoff for $node." }
             $items[$name] = $bytes
             $hash = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','')
             "$name=$hash"

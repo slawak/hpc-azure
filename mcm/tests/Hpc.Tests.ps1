@@ -241,7 +241,7 @@ try {
     }
     Assert-True ($reboots -eq 12 -and $fixture.startCount -eq 3) 'three installs plus nine switches'
     Assert-True (($fixture.switches -join ',') -eq 'v2,v2,v2,v1,v1,v1,v2,v2,v2') 'rollback and second rotation'
-    Assert-True ($fixture.cid -eq 15) '15 jobs including rollback and retirement'
+    Assert-True ($fixture.cid -eq 20) '20 jobs including rollback and retirement'
     Write-Output 'PASS MCM guest setup/SQL guards, restart receipts, certificate checks, cluster and workload dispatch'
 } finally {
     $env:COMPUTERNAME=$originalName
