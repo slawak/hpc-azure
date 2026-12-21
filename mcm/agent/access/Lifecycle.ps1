@@ -1,15 +1,59 @@
 # Run 08 operator state. Do not copy this control record into the sandbox.
-function New-McmAccessRecord($TenantId,$SubscriptionId,$LeaseId,$Expiry,$TimerGrant,$MediaHash) {
+function New-McmAccessRecord($TenantId,$SubscriptionId,$LeaseId,$Expiry,$TimerGrant,$MediaHash,[switch]$ManualCleanup) {
     $suffix = $LeaseId.Substring(0,8)
-    @{
+    $record = @{
         format=1; profile='McmStandard24'; location='swedencentral'; phase='New'
         labId="hpcmcm08-$suffix"; resourceGroupName="rg-hpcmcm08-$suffix"
         tenantId=$TenantId; subscriptionId=$SubscriptionId; lease=$LeaseId
-        expiresUnix=[long]$Expiry; timerGrant=$TimerGrant; accessEpoch=([long]$Expiry-900)
+        expiresUnix=[long]$Expiry; timerGrant=$TimerGrant; manualCleanup=[bool]$ManualCleanup
         role=[guid]::NewGuid().ToString(); grant=[guid]::NewGuid().ToString()
         marker=[guid]::NewGuid().ToString(); runId=[guid]::NewGuid().ToString('N')
         applicationId=''; clientId=''; principalId=''; mediaSha256=$MediaHash
     }
+    $record.accessEpoch = Get-McmAccessDeadline $record
+    $record
+}
+
+function Get-McmManualContext($Record) {
+    $sub = "/subscriptions/$($Record.subscriptionId)"
+    @{
+        Paths=@{
+            Lab="$sub/resourceGroups/$($Record.resourceGroupName)"
+            Probe="$sub/resourceGroups/rg-hpc-test-probe"
+            Subscription=$sub
+            Marker=@{
+                purpose='McmStandard24'; hpcLab=$Record.labId; hpcLease=$Record.lease
+                hpcExpiry=[string]$Record.accessEpoch; hpcCleanup='Manual'
+            }
+        }
+    }
+}
+
+function Assert-McmProbeGroup($Context) {
+    $probe = Invoke-AdminArm GET $Context.Paths.Probe '2022-09-01'
+    if ($probe.id -ine $Context.Paths.Probe -or $probe.properties.provisioningState -ne 'Succeeded') {
+        throw 'Check the existing rg-hpc-test-probe boundary group.'
+    }
+}
+
+function Initialize-McmManualGroup($Record,$Context,$Paths,[switch]$Preview) {
+    if (!$Record['manualCleanup'] -or $Record.phase -ne 'New') { throw 'Expected a new manual lab.' }
+    Assert-McmProbeGroup $Context
+    foreach ($provider in 'Microsoft.Compute','Microsoft.Network') {
+        $entry = Invoke-AdminArm GET "$($Context.Paths.Subscription)/providers/$provider" '2021-04-01'
+        if ($entry.registrationState -ne 'Registered') { throw "Register $provider first." }
+    }
+    $id = $Context.Paths.Lab
+    $group = Invoke-AdminArm GET $id '2022-09-01' -Optional
+    if ($group) {
+        if (!(Test-Path -LiteralPath $Paths.Control)) { throw 'Resource group name collision.' }
+        Assert-McmGroup $group $Context $id
+        return
+    }
+    if ($Preview) { return }
+    # Journal before the PUT so a lost response can be reconciled on the next Prepare.
+    Save-McmControl $Record $Paths
+    $null = Invoke-AdminArm PUT $id '2022-09-01' @{location=$Record.location;tags=$Context.Paths.Marker}
 }
 
 function Assert-McmAccessRecord($Record,$TenantId,$SubscriptionId,$LeaseId) {
@@ -19,11 +63,12 @@ function Assert-McmAccessRecord($Record,$TenantId,$SubscriptionId,$LeaseId) {
         $Record.subscriptionId -cne $SubscriptionId -or $Record.tenantId -cne $TenantId -or
         $Record.labId -cne "hpcmcm08-$suffix" -or $Record.resourceGroupName -cne "rg-hpcmcm08-$suffix" -or
         $Record.runId -cnotmatch '\A[a-f0-9]{32}\z' -or $Record.mediaSha256 -cnotmatch '\A[A-F0-9]{64}\z' -or
-        [string]$Record.expiresUnix -cnotmatch '\A\d{10}\z' -or $Record.accessEpoch -ne ($Record.expiresUnix-900) -or
+        [string]$Record.expiresUnix -cnotmatch '\A\d{10}\z' -or $Record.accessEpoch -ne (Get-McmAccessDeadline $Record) -or
         $Record.phase -cnotin 'New','CreatingApp','CreatingPrincipal','Guard','Active','Revoking','Revoked','Cleaned') {
         throw 'Control record belongs to a different or invalid lease.'
     }
-    $ids = @($Record.tenantId,$Record.subscriptionId,$Record.lease,$Record.grant,$Record.role,$Record.timerGrant,$Record.marker)
+    $ids = @($Record.tenantId,$Record.subscriptionId,$Record.lease,$Record.grant,$Record.role,$Record.marker)
+    if (!$Record['manualCleanup']) { $ids += $Record.timerGrant }
     if ($Record.principalId) { $ids += $Record.principalId }
     if ($Record.applicationId -or $Record.clientId -or $Record.principalId) {
         $ids += @($Record.applicationId,$Record.clientId)
@@ -39,14 +84,23 @@ function Assert-McmAccessRecord($Record,$TenantId,$SubscriptionId,$LeaseId) {
 
 function Assert-McmEmptyGroup($Record,$Context) {
     $resources = Invoke-AdminArm GET "$($Context.Paths.Lab)/resources" '2021-04-01'
-    $known = @(Get-McmAccessIds $Record) + $Context.Binding.grant
+    $known = @(Get-McmAccessIds $Record)
+    if (!$Record['manualCleanup']) { $known += $Context.Binding.grant }
     if ($resources['nextLink'] -or $resources.value -isnot [array] -or
         @($resources.value | Where-Object { !$_.id -or $_.id -notin $known }).Count) {
-        throw 'Lab must be empty. Inspect resources before proceeding. Keep the expiry timer in place.'
+        throw 'Lab must be empty. Inspect resources before proceeding.'
     }
 }
 
 function Assert-McmAccessLease($Record,$Context,[switch]$Empty) {
+    if ($Record['manualCleanup']) {
+        $group = Invoke-AdminArm GET $Context.Paths.Lab '2022-09-01'
+        Assert-McmGroup $group $Context $Context.Paths.Lab
+        if (!(Test-McmGroupMode $Record $group.tags)) { throw 'Unexpected timer on manual lab.' }
+        Assert-McmProbeGroup $Context
+        if ($Empty) { Assert-McmEmptyGroup $Record $Context }
+        return
+    }
     foreach ($id in $Context.Paths.Lab,$Context.Paths.Control) {
         Assert-McmGroup (Invoke-AdminArm GET $id '2022-09-01') $Context $id
     }
@@ -71,6 +125,7 @@ function New-McmAgentManifest($Record,$Fingerprint) {
         'clientId','principalId','grant','timerGrant','expiresUnix','mediaSha256') {
         $manifest[$name] = $Record[$name]
     }
+    if ($Record['manualCleanup']) { $manifest.manualCleanup = $true }
     Assert-McmAgentManifest $manifest
     $manifest
 }
@@ -104,7 +159,6 @@ function Start-McmAccess($Record,$Context,$Paths,[switch]$Audit) {
     if ((Get-FileHash -LiteralPath $Paths.Media).Hash -cne $Record.mediaSha256) {
         throw 'Media handoff changed. Reconcile approval.'
     }
-    Assert-McmAccessLease $Record $Context -Empty:$publish
     if ($publish) {
         $null = Get-McmCapacity $Record.subscriptionId
         if ($Record.phase -eq 'New') {
@@ -119,8 +173,12 @@ function Start-McmAccess($Record,$Context,$Paths,[switch]$Audit) {
                 $unexpected.Count -or (Get-ChildItem -LiteralPath $Paths.Auth -Force)) {
                 throw 'Expected an empty private work area and Azure CLI cache for a fresh lease.'
             }
-            Save-McmControl $Record $Paths
+            if ($Record['manualCleanup']) { Initialize-McmManualGroup $Record $Context $Paths }
         }
+    }
+    Assert-McmAccessLease $Record $Context -Empty:$publish
+    if ($publish) {
+        if ($Record.phase -eq 'New') { Save-McmControl $Record $Paths }
         Initialize-McmDirectory $Record $Paths
         New-McmGuard $Record
         # The canary and policy propagation can take time. Recheck before publishing.
@@ -170,6 +228,13 @@ function Stop-McmAccess($Record,$Paths) {
 function Remove-McmAccess($Record,$Context,$Paths) {
     if ($Record.phase -ne 'Revoked') { throw 'Revoke the MCM identity before cleanup.' }
     $lab = Invoke-AdminArm GET $Context.Paths.Lab '2022-09-01' -Optional
+    if ($Record['manualCleanup']) {
+        if ($lab) { throw 'Delete the lab group yourself before cleaning up the access definitions.' }
+        if ($Record.principalId) { Remove-McmGuard $Record }
+        $Record.phase = 'Cleaned'
+        Save-McmControl $Record $Paths
+        return
+    }
     if ($lab) {
         Assert-McmGroup $lab $Context $Context.Paths.Lab
         Assert-McmEmptyGroup $Record $Context

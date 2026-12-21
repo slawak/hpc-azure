@@ -12,7 +12,36 @@ Im ausgewählten Entra-Mandanten muss der Betreiber die [Anwendung](https://lear
 
 Vor dem Anlegen der Gruppen die Sandbox, den privaten Terraform-Mirror und die Freigabe der Installationsmedien vorbereiten. [Register-McmMedia.ps1](../Register-McmMedia.ps1) schreibt die genehmigten Medienverweise nach `handoff/media.json`. Der Azure-CLI-Cache des Betreibers und sein privates Journal unter `~/.local/state/hpc-azure-mcm-operator` müssen außerhalb der Sandbox bleiben. Den Agenten anhalten, bevor der Betreiber die Übergabe ändert.
 
-## 2. Neue Laborgruppe freigeben
+## Manueller Abbau
+
+Nach der Sandbox-Einrichtung und Medienfreigabe diesen Abschnitt anstelle der Schritte 2 bis 4 verwenden. Er benötigt die vorhandene Gruppe `rg-hpc-test-probe` als Leseprobe. Sie bleibt unverändert. `Prepare` prüft die Quoten und erstellt eine neue Laborgruppe, die Rolle, die Richtlinie und den Zugang. Es gibt keine Steuergruppe, Logic App oder automatische Löschung. Die Markierung `hpcExpiry` bezeichnet hier das Ende des Zugangs. Die acht Stunden beginnen beim ersten echten `Prepare` und schließen die Verteilung der Richtlinie ein.
+
+```powershell
+$access = './mcm/agent/access/Initialize-McmAccess.ps1'
+$scope = $account.Clone()
+$scope.ManualCleanup = $true
+$scope.LabKey = [guid]::NewGuid().ToString()
+$labId = "hpcmcm08-$($scope.LabKey.Substring(0,8))"
+& $access @scope -Action Prepare -LifetimeMinutes 480 -WhatIf
+```
+
+Nach erfolgreicher Vorschau mit derselben Kennung fortfahren. Bei einer Wiederholung von `Prepare` den Schlüssel beibehalten. Das geschützte Betreiberjournal enthält ihn im Feld `lease`.
+
+```powershell
+$issued = & $access @scope -Action Prepare -LifetimeMinutes 480
+& $access @scope -Action Audit -ConfirmLab $labId
+codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Check
+```
+
+`Check` verlangt zwei Ablehnungen mit HTTP 403 und `AuthorizationFailed` für die Probegruppe und ihre Ressourcenliste. Erst dann `codex -C $agentRepo` interaktiv starten. Den Agenten nach dem Export anhalten. Nach Sitzungsende den Zugang entziehen. Die Ressourcen bleiben bestehen und können weiter Kosten verursachen.
+
+```powershell
+& $access @scope -Action Revoke -ConfirmLab $labId
+```
+
+Der Betreiber löscht die Laborgruppe zum selbst gewählten Zeitpunkt. Erst nach dieser Löschung mit `& $access @scope -Action Cleanup -ConfirmLab $labId` die Rollen- und Richtliniendefinitionen entfernen. `Cleanup` verweigert die Ausführung, solange die Gruppe vorhanden ist.
+
+## 2. Neue Laborgruppe mit Löschautomatik freigeben
 
 Die Schritte 1 und 2 der [Infrastrukturanleitung](../../infra/README.md) liefern `$account` und `$lease`. Danach **kein manuelles Terraform Apply** durchführen. Die Gruppe muss leer bleiben. Den ersten erfolgreichen Durchlauf der unabhängigen Löschautomatik und die Verteilung der RBAC-Rechte abwarten. Die Kapazitätsprüfung vor der Freigabe ausführen.
 

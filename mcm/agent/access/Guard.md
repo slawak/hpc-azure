@@ -8,6 +8,8 @@ Der Betreiber gibt dem Agenten für `McmStandard24` genau eine frisch markierte 
 
 Die [benutzerdefinierte Rolle](https://learn.microsoft.com/azure/role-based-access-control/custom-roles-rest) und die Policy werden im Abonnement definiert. Die Rolle ist nur für `rg-hpcmcm08-<acht Zeichen der Lease-ID>` zuweisbar. Der Betreiber weist beide Objekte nur dieser Gruppe zu. Jede neue Lease erhält eigene Objekt-IDs.
 
+Bei [manuellem Abbau](Access.md#manueller-abbau) entfallen die Löschrechte für VMs, Datenträger und Netzwerkobjekte. Nur abgeschlossene Run-Command-Objekte räumt der Agent selbst auf. Der Betreiber prüft die vorhandene Probegruppe statt der Löschautomatik. Die folgende Tabelle beschreibt den Standardablauf mit Zeitgeber.
+
 | Bereich | Erlaubter Umfang |
 | --- | --- |
 | [Gruppe](https://learn.microsoft.com/azure/role-based-access-control/permissions/management-and-governance) | Gruppe und Ressourcenliste lesen. Der Betreiber und der separate Timer kontrollieren den Abbau. |

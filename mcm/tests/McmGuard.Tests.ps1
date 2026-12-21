@@ -356,4 +356,24 @@ $store.Remove($paths.Guard)
 Remove-McmGuard $expired
 Remove-McmGuard $expired
 if ($store.Count) { throw 'Incomplete cleanup.' }
+$proposal.manualCleanup=$true
+$proposal.timerGrant=$null
+$proposal.expiresUnix=$proposal.accessEpoch
+$store[$scope]=@{id=$scope; location='swedencentral'; tags=@{
+    purpose='McmStandard24'; hpcLease=$proposal.lease; hpcExpiry="$($proposal.expiresUnix)"
+    hpcLab=$proposal.labId; hpcCleanup='Manual'
+}}
+$probe.waited=$false
+$probe.tested=$false
+New-McmGuard $proposal
+Assert-McmGuard $proposal
+$deletes = @($store[$paths.Role].properties.permissions[0].actions -like '*/delete')
+if (!$probe.tested -or ($deletes -join ',') -cne 'Microsoft.Compute/virtualMachines/runCommands/delete') {
+    throw 'Unexpected manual role or policy probe.'
+}
+Revoke-McmGuard $proposal
+$store.Remove($scope)
+$store.Remove($paths.Guard)
+Remove-McmGuard $proposal
+if ($store.Count) { throw 'Incomplete manual cleanup.' }
 Write-Host "PASS MCM guard: $($cases.Count) checks, $($aliases.Count) aliases, $($actions.Count) actions and mocked ARM lifecycle."

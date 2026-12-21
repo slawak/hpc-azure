@@ -5,14 +5,20 @@ param(
     [Parameter(Mandatory)][string]$SubscriptionId,
     [Parameter(Mandatory)][string]$TenantId,
     [ValidateRange(60,600)][int]$LifetimeMinutes=480,
-    [Parameter(Mandatory)][ValidateRange(0.01,50)][decimal]$EstimatedHourlyUsd,
-    [Parameter(Mandatory)][ValidateRange(0.01,50)][decimal]$RemainingUsd
+    [ValidateRange(0.01,50)][decimal]$EstimatedHourlyUsd,
+    [ValidateRange(0.01,50)][decimal]$RemainingUsd
 )
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/Lease.ps1"
-# Operator supplies the all-in estimate including any Bastion and license costs.
-$estimate = [math]::Ceiling(($LifetimeMinutes / 60d + 0.5d) * $EstimatedHourlyUsd * 1.10d * 100d) / 100d
-if ($estimate -gt $RemainingUsd) { throw "Estimated USD $estimate exceeds confirmed remaining credit." }
+$estimate = $null
+if ($PSBoundParameters.ContainsKey('EstimatedHourlyUsd') -xor $PSBoundParameters.ContainsKey('RemainingUsd')) {
+    throw 'Supply both EstimatedHourlyUsd and RemainingUsd or omit both.'
+}
+if ($PSBoundParameters.ContainsKey('EstimatedHourlyUsd')) {
+    $estimate = [math]::Ceiling(($LifetimeMinutes / 60d + 0.5d) * $EstimatedHourlyUsd * 1.10d * 100d) / 100d
+    if ($estimate -gt $RemainingUsd) { throw "Estimated USD $estimate exceeds confirmed remaining credit." }
+    Write-Host "Estimated USD $estimate"
+}
 $expiry = [datetimeoffset]::UtcNow.AddMinutes($LifetimeMinutes).ToUnixTimeSeconds()
 $ctx = Get-McmLease $SubscriptionId $TenantId ([guid]::NewGuid().ToString()) $expiry ([guid]::NewGuid().ToString())
 $paths = $ctx.Paths
@@ -28,7 +34,7 @@ foreach ($id in $paths.Control,$paths.Lab) {
 $binding = $ctx.Binding
 if (Invoke-AdminArm GET $binding.role '2022-04-01' -Optional) { throw 'Role name collision.' }
 Write-Host "Lab $($paths.Lab) / Control $($paths.Control) / Role $($binding.role)"
-Write-Host "Estimated USD $estimate / automatic lab deletion after $([datetimeoffset]::FromUnixTimeSeconds($expiry))"
+Write-Host "Automatic lab deletion after $([datetimeoffset]::FromUnixTimeSeconds($expiry))"
 if (!$PSCmdlet.ShouldProcess($paths.Lab,'Create an isolated lab and a separate timed deletion workflow')) { return }
 foreach ($id in $paths.Control,$paths.Lab) {
     $null = Invoke-AdminArm PUT $id '2022-09-01' @{location=$ctx.Plan.location;tags=$paths.Marker}

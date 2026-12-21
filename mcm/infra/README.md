@@ -17,7 +17,7 @@ Der Betreiber braucht PowerShell 7.4+, Azure CLI mit interaktiv angemeldetem Ben
 Die Lease erstellt die Gruppen und den Zeitgeber. Bei [Ausführung mit dem WSL-Agenten](../agent/README.md) nach Schritt 2 mit der leeren Gruppe zur [Freigabe](../agent/access/Access.md) wechseln. Der Betreiber richtet dort eine eigene Rolle und eine [Azure Policy für Lauf 08](../agent/access/Guard.md) ein. Für den manuellen Weg bleiben Bereitstellung und Löschung beim Betreiber. Hier begrenzt Terraform die Größen, direkte ARM-Aufrufe erhalten durch das Modul allein keine Policy. Die Rechte und Kostenvorgaben von VisualStudio50 gelten in beiden Varianten nicht.
 
 1. Im [Preisrechner](https://azure.microsoft.com/pricing/calculator/) Windows, SQL-Lizenzen, Datenträger, NAT, IPs, ausgehenden Verkehr, Logic App und gegebenenfalls Bastion berücksichtigen. Restguthaben, Ausgabenlimit und Nutzungsrechte prüfen.
-2. Skript und Modul zuerst ohne Azure-Zugriff testen. Beim folgenden Aufruf prüft `-WhatIf` Kontingente und Namenskonflikte mit Lesezugriffen. `New-McmLease` vergleicht den eingegebenen Gesamtstundensatz für die Laufzeit plus 30 Minuten und 10 % Reserve mit dem angegebenen Restguthaben. Dies ist eine Schätzung, keine Kostenabschaltung.
+2. Skript und Modul zuerst ohne Azure-Zugriff testen. Beim folgenden Aufruf prüft `-WhatIf` Kontingente und Namenskonflikte mit Lesezugriffen. Die Kostenschätzung ist optional. Wer sie nutzen möchte, übergibt `-EstimatedHourlyUsd` und `-RemainingUsd` gemeinsam. Der Vergleich berücksichtigt 30 zusätzliche Minuten und 10 % Reserve. Die automatische Löschung bleibt unabhängig davon aktiv.
 3. [VM-Kontingente](https://learn.microsoft.com/azure/virtual-machines/quotas) gelten pro Region und pro Familie. Bei 50 regionalen vCPUs dürfen höchstens 26 anderweitig belegt sein. Zusätzlich müssen 12 DSv5-, 12 Dasv7-vCPUs und sieben VM-Plätze frei sein. Die Skripte lesen die Familienzuordnung aus dem regionalen SKU-Katalog. Kompatible Werte garantieren keine freie physische Kapazität.
 
 ```powershell
@@ -28,18 +28,13 @@ $account = @{
     SubscriptionId = Read-Host 'GUID des Testabos'
     TenantId = Read-Host 'GUID des Testmandanten'
 }
-$budget = @{
-    EstimatedHourlyUsd = [decimal](Read-Host 'Gesamtkosten pro Stunde in USD, Dezimalpunkt')
-    RemainingUsd = [decimal](Read-Host 'Verbleibendes Guthaben in USD, Dezimalpunkt')
-    LifetimeMinutes = 480
-}
-./mcm/infra/New-McmLease.ps1 @account @budget -WhatIf
+./mcm/infra/New-McmLease.ps1 @account -LifetimeMinutes 480 -WhatIf
 ```
 
 ## 2. Unabhängigen Abbau einrichten
 
 ```powershell
-$lease = ./mcm/infra/New-McmLease.ps1 @account @budget
+$lease = ./mcm/infra/New-McmLease.ps1 @account -LifetimeMinutes 480
 $lease | Format-List
 ```
 

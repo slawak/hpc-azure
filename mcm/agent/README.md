@@ -4,7 +4,13 @@ Der Agent baut ein neues Azure-Labor mit sieben Windows-Servern auf. Configurati
 
 Der Ablauf verwendet das WSL-Verfahren aus Lauf 06/07 mit **eigenem Profil `hpc-mcm`, eigener Anmeldung und eigenem Terraform-State**. Der Betreiber behält die Kontrolle über Berechtigungen und Löschtermin. Für den ersten Versuch empfiehlt sich die schrittweise Ausführung. [Prüfstand und offene Abnahmen](../Review.md) beschreiben die Grenzen der Simulation.
 
-## 1. Aufgaben trennen
+## Interaktiv mit manuellem Abbau
+
+Mit `-ManualCleanup` entscheidet der Betreiber über die Löschung. Nach der Sandbox-Einrichtung und der Medienfreigabe in Abschnitt 2 direkt [Zugang ohne Löschautomatik einrichten](access/Access.md#manueller-abbau). Die Schritte zur Lease und zum Zeitgeber im folgenden Standardablauf entfallen. `Check` muss den Zugriff auf `rg-hpc-test-probe` und die Ressourcenliste dieser Gruppe ausdrücklich verweigern.
+
+Im Arbeitsverzeichnis des Agenten den Auftrag schrittweise ausführen. Nach `Plan` die Freigabe des Betreibers abwarten. Nach `Export` die Ergebnisse prüfen und das Labor stehen lassen. `Full` und `Destroy` sind gesperrt. Auch bei einem Abbruch entscheidet der Betreiber über den Abbau. Der Ablauf des Zertifikats löscht keine Ressourcen.
+
+## 1. Aufgaben im Standardablauf mit Löschautomatik
 
 | Verantwortlich | Aufgabe |
 |---|---|
@@ -75,6 +81,8 @@ Für Folgeversuche gibt es zwei Sammelbefehle. `Run` beginnt mit der Prüfung ei
 Die Sollwerte des Standardlaufs sind **39 Schritte, 64 Gerätezuweisungen, 14 Jobs, 90 Tasks und sechs belegte Neustarts im HPC-Ablauf**. Neustarts beim Aufbau der Site kommen hinzu. Für Rollback oder Entfernung von v1 gelten [abweichende Sollwerte](rollout/Client.ps1).
 
 Nur `summary.json`, `jobs.csv` und `reboots.csv` aus `~/.local/state/hpc-azure-mcm/work/results` nach Sichtprüfung übernehmen. Inventar, Pläne, Zustand, CMS-Dateien, private Protokolle und die Übergabe enthalten vertrauliche Daten. Vor dem Löschen bei Bedarf weitere Originalbelege auf CM01 gesichert prüfen.
+
+Nur im Standardablauf mit Löschautomatik ausführen.
 
 ```powershell
 codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Destroy -ConfirmLab $labId

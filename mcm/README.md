@@ -6,7 +6,7 @@ Mit `McmStandard24` prüfst du, ob sich **HPC Pack 2019 Update 3, Build 6.3.8364
 
 ## Ausführungsweg wählen
 
-- **[WSL-Agent mit eigenem Profil hpc-mcm](agent/README.md)**. Der Betreiber gibt Medien, Budget, Laborgruppe und befristete Rechte frei. Der Agent baut die Umgebung ohne Bastion auf, steuert die Site, prüft die Ergebnisse und entfernt die Arbeitsressourcen. Der Betreiber kontrolliert den Entzug und den endgültigen Abbau.
+- **[WSL-Agent mit eigenem Profil hpc-mcm](agent/README.md)**. Der Betreiber gibt Medien, Laborgruppe und befristete Rechte frei. Der Agent baut die Umgebung ohne Bastion auf, steuert die Site, prüft die Ergebnisse und entfernt die Arbeitsressourcen. Der Betreiber kontrolliert den Entzug und den endgültigen Abbau.
 - **Manueller Betrieb**. Die folgenden Abschnitte beschreiben die einzelnen Arbeiten im Betreiberterminal und auf den Windows-Servern. Sie erklären auch die Schritte, die der Agent übernimmt.
 
 Je Versuch nur einen Weg wählen. Die Server, das [Paketformat](common/Package.ps1), die Tasksequenzen und die Abnahmekriterien sind gemeinsam.

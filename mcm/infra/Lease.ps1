@@ -68,6 +68,16 @@ function Get-McmWatchdog($Context) {
     return $logic
 }
 
+# Azure CLI can serialize both limit and currentValue as decimal strings.
+function ConvertTo-McmQuotaCount($Value,[string]$Metric) {
+    if (($Value -is [int] -or $Value -is [long]) -and $Value -ge 0) { return [long]$Value }
+    $count = 0L
+    if ($Value -is [string] -and $Value -cmatch '\A[0-9]+\z' -and [long]::TryParse($Value,[ref]$count)) {
+        return $count
+    }
+    throw "Invalid quota for $Metric."
+}
+
 # Query the actual mapping from VM SKU to quota family. Family identifiers are
 # not derived from the VM name. No zone is requested in this profile.
 # https://learn.microsoft.com/cli/azure/vm#az-vm-list-skus
@@ -109,12 +119,11 @@ function Test-McmQuota($Skus,$Usage) {
         $rows = @($Usage | Where-Object { $_.name.value -eq $metric })
         if ($rows.Count -ne 1) { throw "Missing or duplicate quota record for $metric." }
         $row = $rows[0]
-        foreach ($n in $row.limit,$row.currentValue) {
-            if (($n -isnot [int] -and $n -isnot [long]) -or $n -lt 0) { throw "Invalid quota for $metric." }
-        }
-        $free = $row.limit - $row.currentValue
+        $limit = ConvertTo-McmQuotaCount $row.limit $metric
+        $used = ConvertTo-McmQuotaCount $row.currentValue $metric
+        $free = $limit - $used
         if ($free -lt $needed[$metric]) { throw "$metric needs $($needed[$metric]) free, found $free." }
-        [pscustomobject]@{Metric=$metric;Needed=$needed[$metric];Free=$free;Limit=$row.limit}
+        [pscustomobject]@{Metric=$metric;Needed=$needed[$metric];Free=$free;Limit=$limit}
     }
 }
 

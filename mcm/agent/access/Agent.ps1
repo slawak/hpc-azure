@@ -4,6 +4,8 @@
 . "$PSScriptRoot/../../../agent/access/Operator.Common.ps1"
 . "$PSScriptRoot/../../../agent/access/Access.Model.ps1"
 
+. "$PSScriptRoot/../AccessMode.ps1"
+
 function Get-McmAccessIds($Record) {
     $auth = "/subscriptions/$($Record.subscriptionId)/resourceGroups/$($Record.resourceGroupName)/providers/Microsoft.Authorization"
     "$auth/roleAssignments/$($Record.grant)"
@@ -12,7 +14,9 @@ function Get-McmAccessIds($Record) {
 
 function Assert-McmAgentManifest($Manifest) {
     $ids = @($Manifest.subscriptionId,$Manifest.tenantId,$Manifest.clientId,$Manifest.principalId,
-        $Manifest.lease,$Manifest.grant,$Manifest.timerGrant)
+        $Manifest.lease,$Manifest.grant)
+    $deadline = Get-McmAccessDeadline $Manifest
+    if (!$Manifest['manualCleanup']) { $ids += $Manifest.timerGrant }
     foreach ($id in $ids) { Assert-AccessGuid $id }
     if ($Manifest.mediaSha256 -cnotmatch '\A[A-F0-9]{64}\z' -or
         ($Manifest.accessResourceIds -join ',') -cne ((Get-McmAccessIds $Manifest) -join ',')) {
@@ -26,7 +30,7 @@ function Assert-McmAgentManifest($Manifest) {
         $Manifest.resourceGroup -cne "rg-$($Manifest.labId)" -or $Manifest.resourceGroupName -cne $Manifest.resourceGroup -or
         [string]$Manifest.expiresUtc -cnotmatch '\A\d{10}\z' -or [string]$Manifest.expiresUnix -cnotmatch '\A\d{10}\z' -or
         [long]$Manifest.expiresUtc -le $now -or [long]$Manifest.expiresUnix -gt $now+36000 -or
-        [long]$Manifest.expiresUtc -ne ([long]$Manifest.expiresUnix-900)) {
+        [long]$Manifest.expiresUtc -ne $deadline) {
         throw 'Invalid or expired hpc-mcm handoff.'
     }
 }
@@ -46,7 +50,7 @@ function Invoke-McmBoundaryRead($Token,[string]$Id,[string]$Version,[switch]$Den
     $body = $text | ConvertFrom-Json -AsHashtable
     if ($Denied) {
         if ($reply.StatusCode -ne 403 -or $body.error.code -cne 'AuthorizationFailed') {
-            throw 'Expected an explicit authorization denial on the control scope.'
+            throw 'Expected an explicit authorization denial outside the lab.'
         }
         return
     }
@@ -71,14 +75,20 @@ function Assert-McmAgentBoundary($Manifest) {
     $raw = $null
     try {
         $base = "/subscriptions/$($Manifest.subscriptionId)/resourceGroups"
-        $suffix = $Manifest.lease.Substring(0,8)
-        $control = "$base/rg-hpcmcmctl08-$suffix"
-        Invoke-McmBoundaryRead $bearer $control '2022-09-01' -Denied
-        Invoke-McmBoundaryRead $bearer "$control/providers/Microsoft.Logic/workflows/hpc-expire-$suffix" '2019-05-01' -Denied
+        if ($Manifest['manualCleanup']) {
+            $probe = "$base/rg-hpc-test-probe"
+            Invoke-McmBoundaryRead $bearer $probe '2022-09-01' -Denied
+            Invoke-McmBoundaryRead $bearer "$probe/resources" '2021-04-01' -Denied
+        } else {
+            $suffix = $Manifest.lease.Substring(0,8)
+            $control = "$base/rg-hpcmcmctl08-$suffix"
+            Invoke-McmBoundaryRead $bearer $control '2022-09-01' -Denied
+            Invoke-McmBoundaryRead $bearer "$control/providers/Microsoft.Logic/workflows/hpc-expire-$suffix" '2019-05-01' -Denied
+        }
         $group = Invoke-McmBoundaryRead $bearer "$base/$($Manifest.resourceGroup)" '2022-09-01'
         if ($group.location -cne 'swedencentral' -or $group.properties.provisioningState -ne 'Succeeded' -or
             $group.tags.purpose -cne 'McmStandard24' -or $group.tags.hpcLab -cne $Manifest.labId -or
-            $group.tags.hpcLease -cne $Manifest.lease -or $group.tags.hpcGrant -cne $Manifest.timerGrant -or
+            $group.tags.hpcLease -cne $Manifest.lease -or !(Test-McmGroupMode $Manifest $group.tags) -or
             $group.tags.hpcExpiry -cne [string]$Manifest.expiresUnix) { throw 'Lab marker drift.' }
     } finally { $bearer.Dispose() }
 }

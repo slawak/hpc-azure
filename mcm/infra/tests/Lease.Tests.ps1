@@ -82,6 +82,25 @@ foreach ($row in $usage) {
     Expect-McmFailure { Test-McmQuota $skus $usage } '*needs*free*'
     $row.limit++
 }
+$cliUsage = @'
+[
+  {"name":{"value":"cores"},"currentValue":"0","limit":"40"},
+  {"name":{"value":"standardDSv5Family"},"currentValue":"0","limit":"20"},
+  {"name":{"value":"StandardDasv7Family"},"currentValue":"0","limit":"20"},
+  {"name":{"value":"virtualMachines"},"currentValue":"0","limit":"25000"}
+]
+'@ | ConvertFrom-Json
+$regional = Test-McmQuota $skus $cliUsage | Where-Object Metric -eq 'cores'
+if ($regional.Limit -isnot [long] -or $regional.Limit -ne 40 -or $regional.Free -ne 40) {
+    throw 'Expected numeric CLI quota counts.'
+}
+$cliUsage[0].currentValue = '17'
+Expect-McmFailure { Test-McmQuota $skus $cliUsage } '*cores needs 24 free, found 23*'
+foreach ($invalid in $null,'',' 0','0.5','-1','1e2','9223372036854775808',-1,$true,1.5) {
+    $cliUsage[0].currentValue = $invalid
+    Expect-McmFailure { Test-McmQuota $skus $cliUsage } '*Invalid quota for cores*'
+}
+'PASS numeric and string quota counts, insufficient capacity and invalid counts'
 $skus[2].restrictions = @([pscustomobject]@{type='Location'})
 Expect-McmFailure { Test-McmQuota $skus $usage } '*restrictions*'
 $skus[2].restrictions = @([pscustomobject]@{type='Zone'})
@@ -147,6 +166,10 @@ function Invoke-AdminArm {
 '@
     Add-Content -LiteralPath "$module/Lease.ps1" -Value 'function Get-McmCapacity($SubscriptionId) { return "offline" }'
     $account = @{SubscriptionId=$ids.SubscriptionId; TenantId=$ids.TenantId}
+    Expect-McmFailure { & "$module/New-McmLease.ps1" @account -RemainingUsd 40 -WhatIf } '*omit both*'
+    Expect-McmFailure { & "$module/New-McmLease.ps1" @account -EstimatedHourlyUsd 3 -WhatIf } '*omit both*'
+    & "$module/New-McmLease.ps1" @account -LifetimeMinutes 480 -WhatIf
+    if ($arm.Count) { throw 'Preview changed the lab.' }
     $leaseRecord = & "$module/New-McmLease.ps1" @account -EstimatedHourlyUsd 3 -RemainingUsd 40
     if ($arm.Count -ne 5 -or $leaseRecord.EstimatedUsd -ne 28.05d) { throw 'Unexpected lease writes or cost.' }
     $test = { & "$module/Test-McmCapacity.ps1" @account -ResourceGroupName $leaseRecord.ResourceGroupName }
@@ -164,6 +187,13 @@ function Invoke-AdminArm {
     $arm.Remove($fixture.grant)
     & $remove
     if ($arm.Count) { throw 'Orphaned timer resources.' }
+    $start = [datetimeoffset]::UtcNow.ToUnixTimeSeconds()
+    $leaseRecord = & "$module/New-McmLease.ps1" @account -LifetimeMinutes 480
+    if ($arm.Count -ne 5 -or $null -ne $leaseRecord.EstimatedUsd -or
+        $leaseRecord.ExpiresUtc.ToUnixTimeSeconds() -lt $start + 480*60 -or
+        $leaseRecord.ExpiresUtc.ToUnixTimeSeconds() -gt [datetimeoffset]::UtcNow.ToUnixTimeSeconds() + 480*60 -or
+        (& $test) -ne 'offline') { throw 'Expected an eight-hour lease and working timer without cost inputs.' }
+    'PASS McmStandard24 preview and eight-hour lease without a budget'
     'PASS McmStandard24 simulated lease, verification, drift rejection and cleanup'
 } finally {
     [IO.Directory]::Delete($temp,$true)

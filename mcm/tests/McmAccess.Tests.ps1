@@ -80,8 +80,14 @@ function Invoke-McmAgentCli([string[]]$Arguments) {
 function Invoke-WebRequest {
     param($Uri,$Method,$Token,$MaximumRedirection)
     if ($Method -ne 'GET' -or $Token -isnot [securestring] -or $MaximumRedirection -ne 0) { throw 'Unsafe probe.' }
-    if ($Uri -in @("https://management.azure.com$($ctx.Paths.Control)?api-version=2022-09-01",
-        "https://management.azure.com$($ctx.WorkflowId)?api-version=2019-05-01")) {
+    $deniedTargets = if ($ctx.Paths['Probe']) {
+        "https://management.azure.com$($ctx.Paths.Probe)?api-version=2022-09-01"
+        "https://management.azure.com$($ctx.Paths.Probe)/resources?api-version=2021-04-01"
+    } else {
+        "https://management.azure.com$($ctx.Paths.Control)?api-version=2022-09-01"
+        "https://management.azure.com$($ctx.WorkflowId)?api-version=2019-05-01"
+    }
+    if ($Uri -in $deniedTargets) {
         $fake.probes++
         return @{StatusCode=$fake.denied;Content=(@{error=@{code=$fake.deny}} | ConvertTo-Json)}
     }
@@ -179,9 +185,27 @@ function Get-McmWatchdog($Context) {
 function Assert-VS50Assignment { }
 function Assert-VS50Role { }
 function Invoke-AdminArm {
-    param($Method,$Path,$Version,[switch]$Optional,$PrincipalFilter)
+    param($Method,$Path,$Version,$Body,[switch]$Optional,$PrincipalFilter)
+    if ($ctx.Paths['Probe']) {
+        if ($Method -eq 'PUT' -and $Path -eq $ctx.Paths.Lab -and !$fake.lab -and
+            $Body.tags.hpcCleanup -ceq 'Manual' -and !$Body.tags.Contains('hpcGrant')) {
+            if (!(Test-Path $paths.Control)) { throw 'No recovery record.' }
+            $fake.lab=$true
+            return
+        }
+        if ($Method -ne 'GET') { throw 'Unexpected write in manual mode.' }
+        if ($Path -eq $ctx.Paths.Probe) { return @{id=$Path; properties=@{provisioningState='Succeeded'}} }
+        if ($Path -in "$($ctx.Paths.Subscription)/providers/Microsoft.Compute","$($ctx.Paths.Subscription)/providers/Microsoft.Network") {
+            return @{registrationState='Registered'}
+        }
+        if ($Path -eq $ctx.Paths.Lab) {
+            if (!$fake.lab) { return }
+            return @{id=$Path;tags=$ctx.Paths.Marker;location='swedencentral';properties=@{provisioningState='Succeeded'}}
+        }
+        if ($Path -ne "$($ctx.Paths.Lab)/resources") { throw 'Unexpected access outside manual lab.' }
+    }
     if ($Method -ne 'GET') { throw 'Unexpected ARM operation.' }
-    if ($Path -in $ctx.Paths.Lab,$ctx.Paths.Control) {
+    if (!$ctx.Paths['Probe'] -and $Path -in $ctx.Paths.Lab,$ctx.Paths.Control) {
         if (($Path -eq $ctx.Paths.Lab -and !$fake.lab) -or ($Path -eq $ctx.Paths.Control -and !$fake.control)) { return }
         return @{id=$Path;tags=$ctx.Paths.Marker;location='swedencentral';properties=@{provisioningState='Succeeded'}}
     }
@@ -278,4 +302,38 @@ try {
     Remove-McmAccess $plan $ctx $paths
     if ($fake.lab -or $plan.phase -ne 'Cleaned') { throw 'Cleanup failed.' }
     Write-Host 'PASS operator lifecycle, simulated Graph and ARM, real short-lived certificate, replay and partial revocation'
+
+    Remove-Item -LiteralPath $paths.Control
+    Write-LocalHpcFile $paths.Media '{}'
+    $lease=[guid]::NewGuid().ToString()
+    $until=[datetimeoffset]::UtcNow.AddHours(8).ToUnixTimeSeconds()
+    $plan=New-McmAccessRecord $tid $uid $lease $until $null (Get-FileHash $paths.Media).Hash -ManualCleanup
+    Assert-McmAccessRecord $plan $tid $uid $lease
+    $ctx=Get-McmManualContext $plan
+    Initialize-McmManualGroup $plan $ctx $paths -Preview
+    if ($fake.lab -or (Test-Path $paths.Control)) { throw 'Manual preview wrote state.' }
+    $fake.lab=$true
+    Reject-McmAccess { Start-McmAccess $plan $ctx $paths } '*collision*'
+    $fake.lab=$false
+    Start-McmAccess $plan $ctx $paths
+    $plan=Read-OperatorJson $paths.Control
+    Assert-McmAccessRecord $plan $tid $uid $lease
+    Start-McmAccess $plan $ctx $paths -Audit
+    $handoff=Read-OperatorJson $paths.Manifest
+    if (!$handoff.manualCleanup -or $handoff.expiresUtc -ne $until -or $handoff.timerGrant) {
+        throw 'Expected full manual access window without a timer.'
+    }
+    $fake.probes=0
+    Connect-McmAgent $handoff $paths
+    if ($fake.probes -ne 2) { throw 'Missing probe group denials.' }
+    $ctx.Paths.Marker.hpcGrant=$grant
+    Reject-McmAccess { Assert-McmAgentBoundary $handoff } '*marker drift*'
+    $ctx.Paths.Marker.Remove('hpcGrant')
+    Stop-McmAccess $plan $paths
+    Reject-McmAccess { Remove-McmAccess $plan $ctx $paths } '*yourself*'
+    if (!$fake.lab -or $plan.phase -ne 'Revoked') { throw 'Lab must survive revocation.' }
+    $fake.lab=$false
+    Remove-McmAccess $plan $ctx $paths
+    if ($plan.phase -ne 'Cleaned') { throw 'Failed manual cleanup.' }
+    Write-Host 'PASS manual group, eight-hour access, probe denials and revocation without lab deletion'
 } finally { Remove-Item -Recurse -LiteralPath $root -Force }

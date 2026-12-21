@@ -25,9 +25,12 @@ try {
     if ($Action -notin 'Check','Plan','Verify' -and $ConfirmLab -cne $manifest.labId) {
         throw 'Pass -ConfirmLab with the exact ID of the operator-approved lab.'
     }
+    if ($manifest['manualCleanup'] -and $Action -in 'Full','Destroy') {
+        throw 'Manual cleanup is enabled. Only the operator may tear down this lab.'
+    }
     Connect-McmAgent $manifest $paths
     if ($Action -eq 'Check') {
-        Write-Host "Verified $($manifest.labId) and access denial to the control group and timer."
+        Write-Host "Verified $($manifest.labId) and both access denials outside the lab."
         return
     }
     $tf=@{Paths=$paths;Manifest=$manifest}

@@ -5,7 +5,9 @@ param(
     [Parameter(Mandatory)][ValidateSet('Prepare','Audit','Revoke','Cleanup')][string]$Action,
     [Parameter(Mandatory)][string]$SubscriptionId,
     [Parameter(Mandatory)][string]$TenantId,
-    [Parameter(Mandatory)][string]$LeaseId,
+    [Parameter(Mandatory)][Alias('LabKey')][string]$LeaseId,
+    [switch]$ManualCleanup,
+    [ValidateRange(60,600)][int]$LifetimeMinutes=480,
     [string]$ConfirmLab
 )
 Set-StrictMode -Version Latest
@@ -31,27 +33,53 @@ if ($env:AZURE_CONFIG_DIR) {
         throw 'Keep the operator CLI cache outside the entire agent sandbox.'
     }
 }
-if (!$PSCmdlet.ShouldProcess("rg-$labId in $SubscriptionId",$Action)) { return }
+if ($PSBoundParameters.ContainsKey('LifetimeMinutes') -and (!$ManualCleanup -or $Action -ne 'Prepare')) {
+    throw 'LifetimeMinutes applies only to Prepare with ManualCleanup.'
+}
+$preview = $WhatIfPreference -and $ManualCleanup -and $Action -eq 'Prepare'
+if (!$preview -and !$PSCmdlet.ShouldProcess("rg-$labId in $SubscriptionId",$Action)) { return }
 $script:McmGraphToken = $null
-$lock = Enter-LocalHpcLock $paths.Operator
+$lock = if (!$preview) { Enter-LocalHpcLock $paths.Operator }
 try {
     Connect-BootstrapAccount @{subscriptionId=$SubscriptionId;tenantId=$TenantId}
     if (Test-Path -LiteralPath $paths.Control) {
         Assert-OperatorPrivate $paths.Control
         $record = Read-OperatorJson $paths.Control
     } elseif ($Action -eq 'Prepare') {
-        $group = Invoke-AdminArm GET "/subscriptions/$SubscriptionId/resourceGroups/rg-$labId" '2022-09-01'
-        if ($group.tags.hpcLease -cne $LeaseId) { throw 'Lease differs from the lab marker.' }
         $null = Get-OperatorPath $paths.Media -OutsideGit
         Assert-OperatorPrivate $paths.Media
         $hash = (Get-FileHash -LiteralPath $paths.Media).Hash
-        $record = New-McmAccessRecord $TenantId $SubscriptionId $LeaseId $group.tags.hpcExpiry $group.tags.hpcGrant $hash
+        if ($ManualCleanup) {
+            $until = [datetimeoffset]::UtcNow.AddMinutes($LifetimeMinutes).ToUnixTimeSeconds()
+            $record = New-McmAccessRecord $TenantId $SubscriptionId $LeaseId $until $null $hash -ManualCleanup
+        } else {
+            $group = Invoke-AdminArm GET "/subscriptions/$SubscriptionId/resourceGroups/rg-$labId" '2022-09-01'
+            if ($group.tags.hpcLease -cne $LeaseId) { throw 'Lease differs from the lab marker.' }
+            $record = New-McmAccessRecord $TenantId $SubscriptionId $LeaseId $group.tags.hpcExpiry $group.tags.hpcGrant $hash
+        }
     } else { throw 'Missing operator journal. Check the original WSL operator account.' }
     Assert-McmAccessRecord $record $TenantId $SubscriptionId $LeaseId
-    $context = Get-McmLease $SubscriptionId $TenantId $LeaseId $record.expiresUnix $record.timerGrant -Cleanup:($Action -ne 'Prepare')
+    if ([bool]$record['manualCleanup'] -ne [bool]$ManualCleanup) { throw 'Cleanup mode differs from the operator journal.' }
+    if ($ManualCleanup) {
+        $context = Get-McmManualContext $record
+        if ($Action -eq 'Prepare' -and ($record.accessEpoch -le [datetimeoffset]::UtcNow.ToUnixTimeSeconds()+900 -or
+            $record.accessEpoch -gt [datetimeoffset]::UtcNow.ToUnixTimeSeconds()+36000)) {
+            throw 'Invalid or insufficient remaining access time.'
+        }
+    } else {
+        $context = Get-McmLease $SubscriptionId $TenantId $LeaseId $record.expiresUnix $record.timerGrant -Cleanup:($Action -ne 'Prepare')
+    }
     switch ($Action) {
         { $_ -in 'Prepare','Audit' } {
             . "$PSScriptRoot/../Media.ps1"
+            if ($preview) {
+                Assert-McmSource -Source $paths.Source
+                Assert-McmMedia -Paths $paths -ExpiresUtc $record.accessEpoch
+                Get-McmCapacity $SubscriptionId
+                Initialize-McmManualGroup $record $context $paths -Preview
+                $null = $PSCmdlet.ShouldProcess("rg-$labId in $SubscriptionId",'Prepare access with manual deletion')
+                return
+            }
             Start-McmAccess $record $context $paths -Audit:($Action -eq 'Audit')
         }
         'Revoke' { Stop-McmAccess $record $paths }
@@ -60,9 +88,10 @@ try {
     [pscustomobject]@{
         LabId=$labId; Phase=$record.phase; Group=$record.resourceGroupName; RunId=$record.runId
         AccessExpiresUtc=[datetimeoffset]::FromUnixTimeSeconds($record.accessEpoch)
-        DeleteAfterUtc=[datetimeoffset]::FromUnixTimeSeconds($record.expiresUnix)
+        ManualCleanup=[bool]$ManualCleanup
+        DeleteAfterUtc=if (!$ManualCleanup) { [datetimeoffset]::FromUnixTimeSeconds($record.expiresUnix) }
     }
 } finally {
-    $lock.Dispose()
+    if ($lock) { $lock.Dispose() }
     if ($script:McmGraphToken) { $script:McmGraphToken.Dispose() }
 }

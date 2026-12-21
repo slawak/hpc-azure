@@ -129,6 +129,17 @@ $arm["$($t.Scope)/resources"]=$list
 Assert-McmTfLease $ctx 2400
 Assert-McmTfInventory $ctx -Empty
 Assert-Blocked { Assert-McmTfLease $ctx 9000 } 'Too little'
+$manual=$m.Clone()
+$manual.manualCleanup=$true
+$manual.timerGrant=$null
+$manual.expiresUnix=$manual.expiresUtc
+$manualCtx=@{Manifest=$manual;Topology=$t}
+$timed=$arm[$t.Scope]
+$arm[$t.Scope]=@{tags=@{purpose=$m.profile;hpcLease=$m.lease;hpcExpiry=[string]$manual.expiresUnix;hpcCleanup='Manual';hpcLab=$m.labId}}
+Assert-McmTfLease $manualCtx 2400
+Assert-Blocked { Assert-McmTfInventory $manualCtx -Empty } 'Unexpected'
+$arm[$t.Scope]=$timed
+Assert-Blocked { Assert-McmTfLease $manualCtx 2400 } 'Changed group'
 $list.nextLink='more'
 Assert-Blocked { Assert-McmTfInventory $ctx -Empty } 'complete'
 $list.Remove('nextLink')

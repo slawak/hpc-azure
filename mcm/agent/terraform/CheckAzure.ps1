@@ -1,3 +1,4 @@
+. "$PSScriptRoot/../AccessMode.ps1"
 # Read the deployment back from ARM. The local state alone cannot establish
 # the identity of a machine, the current subnet attachment or the live SQL path.
 function Read-McmTfArm($Context,[string]$Id,[string]$Version='2025-05-01') {
@@ -20,7 +21,7 @@ function Assert-McmTfLease($Context,[int]$ReserveSeconds) {
         [long]$m.expiresUnix -gt $now + 36000) { throw 'Too little approved time remaining or invalid lease.' }
     $group = Read-McmTfArm $Context $Context.Topology.Scope '2022-09-01'
     if ($group.tags.purpose -cne 'McmStandard24' -or $group.tags.hpcLab -cne $m.labId -or
-        $group.tags.hpcLease -cne $m.lease -or $group.tags.hpcGrant -cne $m.timerGrant -or
+        $group.tags.hpcLease -cne $m.lease -or !(Test-McmGroupMode $m $group.tags) -or
         $group.tags.hpcExpiry -cne [string]$m.expiresUnix) {
         throw 'Changed group or cleanup markers.'
     }
@@ -32,7 +33,10 @@ function Assert-McmTfInventory($Context,[switch]$Empty) {
     if ($answer.value -isnot [array] -or $answer['nextLink']) { throw 'Expected a complete resource list.' }
     $seen = @{}
     $ids = @($t.Ids.Values) + @($t.Nodes.Values.Disk)
-    $assigned = @($Context.Manifest.accessResourceIds) + "$($t.Scope)/providers/Microsoft.Authorization/roleAssignments/$($Context.Manifest.timerGrant)"
+    $assigned = @($Context.Manifest.accessResourceIds)
+    if (!$Context.Manifest['manualCleanup']) {
+        $assigned += "$($t.Scope)/providers/Microsoft.Authorization/roleAssignments/$($Context.Manifest.timerGrant)"
+    }
     foreach ($row in $answer.value) {
         if ($row.id -in $assigned -and
             $row.id -match ('^'+[regex]::Escape($t.Scope)+'/providers/Microsoft\.Authorization/(roleAssignments|policyAssignments)/[a-z0-9-]+\z')) { continue }

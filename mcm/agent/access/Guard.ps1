@@ -2,13 +2,18 @@
 # Operator only. Load mcm/infra/Lease.ps1 first for the existing verified ARM client.
 # https://learn.microsoft.com/azure/role-based-access-control/custom-roles-rest
 # https://learn.microsoft.com/azure/governance/policy/concepts/definition-structure-policy-rule
-function Get-McmAgentActions {
+. "$PSScriptRoot/../AccessMode.ps1"
+function Get-McmAgentActions([switch]$ManualCleanup) {
     # Explicit operations only. No Microsoft.Authorization, Microsoft.Sql, storage,
     # credential export, group changes, billing, workflow, extension or wildcard grants.
     foreach ($path in 'Compute/virtualMachines','Compute/virtualMachines/runCommands','Compute/disks',
         'Network/networkInterfaces','Network/virtualNetworks','Network/virtualNetworks/subnets',
         'Network/networkSecurityGroups','Network/natGateways','Network/publicIPAddresses') {
-        foreach ($verb in 'read','write','delete') { "Microsoft.$path/$verb" }
+        foreach ($verb in 'read','write','delete') {
+            # Remote.ps1 removes completed Run Command objects on each VM.
+            if ($ManualCleanup -and $verb -eq 'delete' -and $path -ne 'Compute/virtualMachines/runCommands') { continue }
+            "Microsoft.$path/$verb"
+        }
     }
     foreach ($path in 'virtualNetworks/subnets','networkInterfaces','networkSecurityGroups','natGateways','publicIPAddresses') {
         "Microsoft.Network/$path/join/action"
@@ -322,7 +327,8 @@ function Get-McmGuardRule($Id,$Lab,$Until) {
 }
 
 function Get-McmGuardPaths($Plan) {
-    $ids = @($Plan.subscriptionId,$Plan.tenantId,$Plan.lease,$Plan.role,$Plan.grant,$Plan.timerGrant,$Plan.principalId)
+    $ids = @($Plan.subscriptionId,$Plan.tenantId,$Plan.lease,$Plan.role,$Plan.grant,$Plan.principalId)
+    if (!$Plan['manualCleanup']) { $ids += $Plan.timerGrant }
     foreach ($id in $ids) { Assert-AccessGuid $id }
     $suffix = $Plan.lease.Substring(0,8)
     if ($Plan.profile -cne 'McmStandard24' -or $Plan.location -cne 'swedencentral' -or
@@ -345,7 +351,7 @@ function Get-McmGuardPaths($Plan) {
 function Get-McmGuard($Plan) {
     $paths = Get-McmGuardPaths $Plan
     $until = [datetimeoffset]::FromUnixTimeSeconds($Plan.accessEpoch)
-    if ($Plan.accessEpoch -ne $Plan.expiresUnix - 900 -or $until -le [datetimeoffset]::UtcNow -or
+    if ($Plan.accessEpoch -ne (Get-McmAccessDeadline $Plan) -or $until -le [datetimeoffset]::UtcNow -or
         $until -gt [datetimeoffset]::UtcNow.AddHours(10)) { throw 'Unexpected guard expiry.' }
     $label = "HPC MCM guard $($Plan.lease)"
     $policy = Get-McmGuardRule $Plan.labId $paths.Lab $until.UtcDateTime.ToString('o',[cultureinfo]::InvariantCulture)
@@ -355,7 +361,7 @@ function Get-McmGuard($Plan) {
             roleName="HPC MCM $($Plan.lease)"; type='CustomRole'
             description="Run 08 dedicated lab $($Plan.labId)"
             assignableScopes=@($paths.Lab)
-            permissions=@(@{actions=@(Get-McmAgentActions | Sort-Object);notActions=@();dataActions=@();notDataActions=@()})
+            permissions=@(@{actions=@(Get-McmAgentActions -ManualCleanup:([bool]$Plan['manualCleanup']) | Sort-Object);notActions=@();dataActions=@();notDataActions=@()})
         }}
         definition=@{properties=@{
             displayName=$label; mode='All'; policyType='Custom'
@@ -380,7 +386,7 @@ function Confirm-McmGuard($Plan,[switch]$Create) {
     $group = Invoke-AdminArm GET $paths.Lab '2022-09-01'
     if ($group.id -ine $paths.Lab -or $group.location -cne $Plan.location -or
         $group.tags.purpose -cne 'McmStandard24' -or $group.tags.hpcLease -cne $Plan.lease -or
-        $group.tags.hpcLab -cne $Plan.labId -or $group.tags.hpcGrant -cne $Plan.timerGrant -or
+        $group.tags.hpcLab -cne $Plan.labId -or !(Test-McmGroupMode $Plan $group.tags) -or
         $group.tags.hpcExpiry -cne [string]$Plan.expiresUnix) { throw 'Foreign or unmarked MCM group.' }
     $newPolicy = $Create -and !(Invoke-AdminArm GET $paths.Guard '2023-04-01' -Optional)
     Assert-GuardBinding $model $paths -Create:$Create
