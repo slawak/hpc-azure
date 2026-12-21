@@ -296,3 +296,15 @@ Zeitpunkt der ersten Beobachtung im Journal ab Start des Monitors, jeweils UTC.
 - 18:44 · Bestätigter Kontrollpunkt `H08 Schritt 14`.
 
 - 18:51 · Bestätigter Kontrollpunkt `H08 Schritt 15`.
+
+- 18:57 · Bestätigter Kontrollpunkt `H08 Schritt 16`.
+
+- 19:03 · Bestätigter Kontrollpunkt `H08 Schritt 17`.
+
+- 19:09 · Bestätigter Kontrollpunkt `H08 Schritt 18`.
+
+- 19:15 · Bestätigter Kontrollpunkt `H08 Schritt 19`.
+
+- 19:21 · Bestätigter Kontrollpunkt `H08 Schritt 20`.
+
+- 19:25 · v1 hat gezielte Jobs auf beiden Knoten, automatische Zuteilung, acht parallele Tasks und den Parameterlauf bestanden. Die gezielten Jobs 1 und 2 liefen unter HPCLAB\hpcjob auf CN01 und CN02 mit Exitcode 0. Die letzte v1-Prüfung prüft das Computerkonto und aktive Dienstverbindungen.
