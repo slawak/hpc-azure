@@ -2,8 +2,8 @@
 # Only a named recipe crosses the ARM boundary. No caller-supplied URLs or installer options.
 function Get-McmDownloadCatalog {
     @{
-        Sql=@{File='SQL2022-SSEI-Eval.exe';Hash='4bb8afe14755190dc6e757da2ae0754d16573d95bfcc39336690902871c70588'
-            Uri='https://download.microsoft.com/download/4/1/b/41b9a8c3-c2b4-4fcc-a3d5-62feed9e6885/SQL2022-SSEI-Eval.exe'}
+        Sql=@{File='SQLServer2022-x64-ENU.iso';Hash='342fc9f4b89eaa50a0d1ef0d30470ea7b6af91b425c26023461198cb4e925b4f'
+            Uri='https://download.microsoft.com/download/3/8/d/38de7036-2433-4207-8eae-06e247e17b25/SQLServer2022-x64-ENU.iso'}
         SqlModule=@{File='SqlServer.nupkg';Hash='fdeb189c9904c2a61f68fe63689b5df74eb3be86e7cd37f31caba3a480abc3e9'
             Uri='https://cdn.powershellgallery.com/packages/sqlserver.22.4.5.1.nupkg'}
         Adk=@{File='adksetup.exe';Hash='ac6a930fdb5c2980ba5fefe606d47edaafcf5f647b4337411500d158ea77300f'
@@ -51,18 +51,19 @@ function Install-McmOnlineMedia($Request) {
         [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
         switch ($name) {
             Sql {
-                $exe=Save-McmSetup Sql $work
-                $null=[IO.Directory]::CreateDirectory("$work\iso")
-                Invoke-SiteInstaller $exe @('/ACTION=Download','/MEDIATYPE=ISO',"/MEDIAPATH=$work\iso",'/QUIET','/ENU')
-                $iso=@(Get-ChildItem -LiteralPath "$work\iso" -Filter '*.iso' -File -Recurse)
-                if ($iso.Count -ne 1) { throw 'Missing or ambiguous evaluation ISO.' }
-                $disk=Mount-DiskImage -ImagePath $iso[0].FullName -Access ReadOnly -PassThru
+                # The SSEI downloader can display an unattended version-expiry dialog.
+                $iso=Save-McmSetup Sql $work
+                $disk=Mount-DiskImage -ImagePath $iso -Access ReadOnly -PassThru
                 try {
                     $volume=@($disk | Get-Volume)
                     if ($volume.Count -ne 1 -or $volume[0].DriveLetter -notmatch '^[A-Z]$') { throw 'Check SQL media mount.' }
                     $drive="$($volume[0].DriveLetter):\"
+                    $sig=Get-AuthenticodeSignature -LiteralPath (Join-Path $drive 'setup.exe')
+                    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(,|$)') {
+                        throw 'Untrusted SQL evaluation setup.'
+                    }
                     Get-ChildItem -LiteralPath $drive -Force | Copy-Item -Destination $tree -Recurse -Force
-                } finally { $null=Dismount-DiskImage -ImagePath $iso[0].FullName }
+                } finally { $null=Dismount-DiskImage -ImagePath $iso }
                 if (!(Test-Path -LiteralPath "$tree\setup.exe")) { throw 'SQL evaluation setup missing.' }
             }
             SqlModule {

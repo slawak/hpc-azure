@@ -62,6 +62,7 @@ $connections = @{}
 foreach ($arg in Get-HpcSetupArguments $cfg) {
     if ($arg -match '^-(\w+)DbConStr:"([^"]+)"$') {
         $value = $Matches[2]
+        Assert-Test ($arg.Split(':').Length -eq 2) 'SdmL would truncate the SQL argument.'
         $db = @(Get-LabDbPlan | Where-Object Flag -eq $Matches[1])
         Assert-Test ($db.Count -eq 1) 'Ambiguous database flag.'
         Assert-McmStoredConnection $value $db[0].Name
@@ -71,7 +72,7 @@ foreach ($arg in Get-HpcSetupArguments $cfg) {
 Assert-Test ($connections.Count -eq 7) 'Seven setup arguments required.'
 $sample = $connections.HPCScheduler
 foreach ($bad in @(
-    $sample.Replace('SQL01','CM01'), $sample.Replace('1433','1434'), $sample.Replace('HPCScheduler','master'),
+    $sample.Replace('SQL01','tcp:SQL01'), $sample.Replace('SQL01','CM01'), $sample.Replace('1433','1434'), $sample.Replace('HPCScheduler','master'),
     $sample.Replace('Encrypt=True','Encrypt=False'), $sample.Replace('Certificate=False','Certificate=True'),
     $sample.Replace('Integrated Security=True','Integrated Security=False'), ($sample+'Password=MARKER;'),
     ($sample+'Failover Partner=CM01;'), ($sample+'User Id=MARKER;')
@@ -94,6 +95,14 @@ function Invoke-McmDatabaseMedia($Zip) {
 function Invoke-McmSqlScalar($Database,$Query,$Phase) {
     $trace.Add($Phase)
     $text = Get-McmSqlText $Database $Query
+    if ($env:COMPUTERNAME -eq 'SQL01') {
+        Assert-Test ($text.Contains("CONNECTIONPROPERTY('net_transport')") -and $text.Contains("N'Shared memory'") -and
+            $text.Contains("ISNULL(SUSER_SNAME(),N'') <> N'NT AUTHORITY\SYSTEM'") -and
+            $text.Contains('NOT IN (N''NT AUTHORITY\SYSTEM'',N''HPCLAB\SQL01$'')')) 'Missing local identity constraints.'
+    } else {
+        Assert-Test ($text.Contains('ORIGINAL_LOGIN() <> SUSER_SNAME()') -and $text.Contains("N'TCP'") -and
+            $text.Contains("CONNECTIONPROPERTY('local_tcp_port')") -and !$text.Contains('HPCLAB\SQL01$')) 'Unexpected remote identity exception.'
+    }
     if ($parser -and $batches.Add($text)) {
         $problems = $null
         $null = $parser.Parse([IO.StringReader]::new($text),[ref]$problems)

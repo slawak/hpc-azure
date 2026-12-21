@@ -18,6 +18,12 @@ function Get-McmContext {
     return $config
 }
 
+function Wait-McmClientAfterRestart {
+    # SMS Agent Host is a delayed automatic service. The task sequence
+    # manager can resume well before the client is running.
+    (Get-Service -Name CcmExec -ErrorAction Stop).WaitForStatus('Running',[timespan]::FromMinutes(5))
+}
+
 function Assert-McmMachine {
     param($Config)
     $node = $Config.node
@@ -33,6 +39,7 @@ function Assert-McmMachine {
         try { $vm = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
     } finally { $response.Dispose() }
     if ($Config.phase -eq 'Verify') {
+        Wait-McmClientAfterRestart
         # The task sequence may resume before DNS and Netlogon after reboot.
         for ($i=0; $i -lt 24; $i++) {
             try { if (Test-ComputerSecureChannel -Server 'DC01.hpc.test') { break } } catch { }

@@ -265,6 +265,15 @@ $group[$r] = @(
     }
 )
 Check 'Expected NSG' $group $false
+foreach ($key in 'sourceAddressPrefixes','destinationAddressPrefixes','destinationPortRanges') {
+    $alias = "$r.$key[*]"
+    $scalar = $group[$r] | Where-Object { !$_.ContainsKey($alias) } | Select-Object -First 1
+    $scalar[$alias]=@()
+    Check "Empty $key alongside scalar" $group $false
+    $scalar[$alias]=@('*')
+    Check "Unexpected $key alongside scalar" $group $true
+    $scalar.Remove($alias)
+}
 Reject-Change $group $r @()
 Reject-Change $group $r $group[$r][1..16]
 $group[$r][0]["$r.access"]='Allow'

@@ -13,6 +13,12 @@ Der Task `SqlInit` führt das DBA-Skript des 8364-Vollmediums lokal auf SQL01 au
 
 **Bei Teilfehlern anhalten.** Das DBA-Skript umfasst mehrere Sitzungen und Änderungen auf Instanzebene. Bei einer Unterbrechung können Eigentümerrechte, einzelne Benutzer, Meldungen oder Datenbanken zurückbleiben. Als lokaler SQL-Administrator die Rechte und Eigentümer kontrollieren. Den Laboraufbau anschließend verwerfen und frisch bereitstellen. Die Variante enthält keine automatische Datenlöschung oder Reparatur. Bei Wiederaufnahme nach einem bestätigten Schritt überspringt der Koordinator den bereits abgeschlossenen Task. Ein direkter erneuter Aufruf auf vorhandenen Datenbanken wird blockiert.
 
+## Besonderheiten des Vollmediums 8364
+
+- Auf SQL01 muss die lokale Sitzung Shared Memory und die effektive Identität `NT AUTHORITY\SYSTEM` melden. Bei NTLM kann SQL Server als ursprüngliche Identität `HPCLAB\SQL01$` ausweisen. Nur diese beiden Werte sind für die lokale Sitzung zulässig. Der unabhängige Entzug prüft dieselben Bedingungen.
+- Das geprüfte Modul 22.4.5.1 enthält Dateien mit zwei unterschiedlichen Microsoft-Signierern. Unter `AllSigned` prüft die Aufgabe die Signaturen und SHA-256-Fingerabdrücke und ergänzt fehlende Herausgeber nur im Benutzerprofil von SYSTEM. Sie entfernt ihre eigenen Einträge im Aufräumpfad. Nach einem Prozessabbruch den Herausgeberspeicher kontrollieren.
+- Für das Setup `SQL01.hpc.test,1433` ohne Protokollpräfix verwenden. Der Modellimport im Server-MSI zerlegt `-hasql:` an jedem Doppelpunkt. Ein zusätzliches `tcp:` schneidet die Adresse ab. Die Prüfung kontrolliert den tatsächlichen Transport TCP und Port 1433 sowie weiterhin Verschlüsselung, Zertifikatsprüfung und Windows-Anmeldung.
+
 ## Prüfumfang
 
 | Zeitpunkt | Geprüftes Ergebnis |

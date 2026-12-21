@@ -99,6 +99,19 @@ function Get-McmNsgViolations($Nodes) {
         foreach ($part in 'sourcePortRanges','sourceApplicationSecurityGroups','destinationApplicationSecurityGroups') {
             @{count=@{field="$r.$part[*]"};greater=0}
         }
+        # A scalar must have no plural alternatives. Count the collection
+        # directly so omitted and empty arrays are equivalent in ARM.
+        # Group by field to stay within the field-count limit per alias.
+        foreach ($key in 'source','destination','port') {
+            $plural = if ($key -eq 'port') { 'destinationPortRanges' } else { $key+'AddressPrefixes' }
+            $names = @(foreach ($rule in $rules) {
+                if ($rule[$key] -isnot [array]) { $rule.name }
+            })
+            @{allOf=@(
+                @{field="$r.name";in=$names}
+                @{count=@{field="$r.$plural[*]"};greater=0}
+            )}
+        }
         foreach ($rule in $rules) {
             $wrong = @(
                 foreach ($field in 'priority','access','direction','protocol') {
@@ -117,10 +130,10 @@ function Get-McmNsgViolations($Nodes) {
                         foreach ($required in $expected) {
                             @{field="$r.$plural[*]";notEquals=$required}
                         }
+                        @{not=@{field="$r.$plural[*]";in=@($expected)}}
                     } else {
                         @{field="$r.$single";notEquals=$expected}
                     }
-                    @{not=@{field="$r.$plural[*]";in=@($expected)}}
                 }
             )
             @{allOf=@(@{field="$r.name";equals=$rule.name},@{anyOf=$wrong})}

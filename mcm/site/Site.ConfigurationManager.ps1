@@ -1,15 +1,36 @@
+function Expand-SiteSystemVolume {
+    # Azure can attach a 256 GiB OS disk while the image still uses 127 GiB.
+    # Only grow the healthy CM01 boot volume within the existing lab disk.
+    if ($env:COMPUTERNAME -cne 'CM01') { throw 'Expected CM01.' }
+    $part = Get-Partition -DriveLetter C -ErrorAction Stop
+    $disk = Get-Disk -Number $part.DiskNumber -ErrorAction Stop
+    $volume = Get-Volume -DriveLetter C -ErrorAction Stop
+    if (!$part.IsBoot -or !$disk.IsBoot -or $disk.Size -ne 256GB -or
+        $volume.FileSystem -ne 'NTFS' -or $volume.HealthStatus -ne 'Healthy' -or
+        $disk.HealthStatus -ne 'Healthy') { throw 'Review CM01 boot disk before expansion.' }
+    if ($part.Size -ge 255GB) { return }
+    $max = (Get-PartitionSupportedSize -DriveLetter C -ErrorAction Stop).SizeMax
+    if ($max -lt 255GB -or $max -gt $disk.Size) { throw 'Review contiguous free space on CM01.' }
+    Resize-Partition -DriveLetter C -Size $max -ErrorAction Stop
+    $after = Get-Volume -DriveLetter C -ErrorAction Stop
+    if ($after.Size -lt 255GB -or $after.HealthStatus -ne 'Healthy') { throw 'CM01 expansion unconfirmed.' }
+}
+
 # https://learn.microsoft.com/en-us/intune/configmgr/core/plan-design/configs/site-and-site-system-prerequisites
 function Install-SitePrerequisites {
     param([string]$MediaHash)
     $source = 'C:\Hpc08Media\Prerequisites'
     Assert-SiteMedia $source $MediaHash
     $os = Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' InstallationType
+    if ($os -eq 'Server' -and (Get-Volume -DriveLetter C).SizeRemaining -lt 100GB) {
+        Expand-SiteSystemVolume
+    }
     if ($os -ne 'Server' -or (Get-Volume -DriveLetter C).SizeRemaining -lt 100GB) {
         throw 'CM01 needs Desktop Experience and 100 GiB free on C: after staging.'
     }
     $features = @('RDC','BITS','BITS-IIS-Ext','Web-Server','Web-Windows-Auth','Web-ISAPI-Ext',
         'Web-ISAPI-Filter','Web-Metabase','Web-WMI','Web-Mgmt-Console','Web-Scripting-Tools','Web-Asp-Net45',
-        'NET-Framework-45-Core','NET-WCF-HTTP-Activation45')
+        'NET-Framework-Core','NET-Framework-45-Core','NET-WCF-HTTP-Activation45')
     $result = Install-WindowsFeature -Name $features -IncludeManagementTools
     if (!$result.Success -or $result.RestartNeeded -ne 'No') { throw 'Inspect role status, reboot and repeat prerequisites.' }
     if ((Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' Release) -lt 528040) {
@@ -39,6 +60,24 @@ function Install-SitePrerequisites {
     }
 }
 
+function Install-SiteSqlRuntimes {
+    # OLE DB 19 requires both architectures before the site installer runs.
+    foreach ($arch in 'x86','x64') {
+        $base = if ($arch -eq 'x86') { 'HKLM:\SOFTWARE\WOW6432Node' } else { 'HKLM:\SOFTWARE' }
+        $key = "$base\Microsoft\VisualStudio\14.0\VC\Runtimes\$arch"
+        $folder = if ($arch -eq 'x86') { 'I386' } else { 'X64' }
+        $file = "C:\Hpc08Media\Site\SMSSETUP\BIN\$folder\vcredist_$arch.exe"
+        $current = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+        if (!$current -or $current.Installed -ne 1 -or [version]$current.Version.TrimStart('v') -lt [version]'14.34') {
+            Invoke-SiteInstaller $file @('/install','/quiet','/norestart')
+        }
+        $current = Get-ItemProperty -LiteralPath $key -ErrorAction Stop
+        if ($current.Installed -ne 1 -or [version]$current.Version.TrimStart('v') -lt [version]'14.34') {
+            throw "Check Visual C++ runtime for $arch."
+        }
+    }
+}
+
 # https://learn.microsoft.com/en-us/intune/configmgr/core/servers/deploy/install/command-line-options-for-setup
 function Install-SitePrimary {
     param([string]$MediaHash)
@@ -47,6 +86,11 @@ function Install-SitePrimary {
     if (!(Test-Path $siteKey)) {
         if (Get-Service -Name SMS_EXECUTIVE -ErrorAction SilentlyContinue) { throw 'Partial site detected.' }
         Assert-SiteMedia 'C:\Hpc08Media\Site' $MediaHash
+        try { Install-SiteSqlRuntimes }
+        catch {
+            if ($_.Exception.Message -ne 'Installer requires a restart. Reboot, verify and resume the phase.') { throw }
+            throw 'Visual C++ restart required before site setup.'
+        }
         # The 2509 evaluation baseline does not support compatibility 160.
         # https://learn.microsoft.com/en-us/intune/configmgr/core/plan-design/configs/support-for-sql-server-versions
         $null = Invoke-SiteAdminSql @'
@@ -99,13 +143,28 @@ function Initialize-SiteBoundary {
     }
 }
 
+function Get-SiteClientKey([string]$Base) {
+    $values = @(foreach ($platform in 'i386','x64') {
+        $file = Join-Path $Base "bin/$platform/mobileclient.tcf"
+        if (!(Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+        if ((Get-Item -LiteralPath $file -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'Unexpected site key path.'
+        }
+        $keys = @(Get-Content -LiteralPath $file | Where-Object { $_ -match '^\s*SMSPublicRootKey\s*=' })
+        if ($keys.Count -ne 1) { throw 'Site public key missing or ambiguous.' }
+        $key = ($keys[0] -split '=',2)[1].Trim()
+        if (!$key) { throw 'Empty site public key.' }
+        $key
+    })
+    if (!$values.Count) { throw 'Waiting for mobileclient.tcf.' }
+    if ($values.Count -gt 1 -and $values[0] -cne $values[1]) { throw 'Conflicting site public keys.' }
+    $values[0]
+}
+
 function Export-SiteClientKey {
     # https://learn.microsoft.com/en-us/intune/configmgr/core/plan-design/security/configure-security
     $base = 'C:\Program Files\Microsoft Configuration Manager'
-    $keys = @(Get-Content "$base\bin\x64\mobileclient.tcf" | Where-Object { $_ -match '^\s*SMSPublicRootKey\s*=' })
-    if ($keys.Count -ne 1) { throw 'Site public key missing or ambiguous.' }
-    $key = ($keys[0] -split '=',2)[1].Trim()
-    if (!$key) { throw 'Empty site public key.' }
+    $key = Get-SiteClientKey $base
     [IO.File]::WriteAllText('C:\ProgramData\Hpc08Site\client-root.txt',$key,[Text.Encoding]::ASCII)
     if (!(Get-NetFirewallRule -Name 'H08-MCM' -ErrorAction SilentlyContinue)) {
         New-NetFirewallRule -Name H08-MCM -DisplayName 'H08 site from managed clients' -Direction Inbound `
@@ -171,10 +230,33 @@ function Install-SiteClient {
     }
     $assigned = Invoke-CimMethod -Namespace root\ccm -ClassName SMS_Client -MethodName GetAssignedSite
     $trusted = @(Get-CimInstance -Namespace root\ccm\LocationServices -ClassName TrustedRootKey)
-    if ($assigned.ReturnValue -ne 0 -or $assigned.sSiteCode -ne 'H08' -or $trusted.Count -ne 1 -or
+    # The 2509 client can return a null UInt32 even with a valid out parameter.
+    # Require independent site readback and reject every explicit failure.
+    if (($null -ne $assigned.ReturnValue -and $assigned.ReturnValue -ne 0) -or
+        $assigned.sSiteCode -ne 'H08' -or
+        (Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\SMS\Mobile Client' AssignedSiteCode -ErrorAction SilentlyContinue) -ne 'H08' -or
+        $trusted.Count -ne 1 -or
         $trusted[0].TrustedRootKey -cne $key -or (Get-Service CcmExec).Status -ne 'Running') {
         throw 'Expected running H08 client with the approved trusted root. Inspect LocationServices.log.'
     }
+    $log = "$env:windir\CCM\Logs\PolicyAgent.log"
+    $offset = if (Test-Path -LiteralPath $log) { (Get-Item -LiteralPath $log).Length } else { 0 }
     $poll = Invoke-CimMethod -Namespace root\ccm -ClassName SMS_Client -MethodName RequestMachinePolicy -Arguments @{uFlags=[uint32]0}
-    if ($poll.ReturnValue -ne 0) { throw 'Policy request failed.' }
+    if ($null -ne $poll.ReturnValue) {
+        if ($poll.ReturnValue -ne 0) { throw 'Policy request failed.' }
+        return
+    }
+    for ($i=0; $i -lt 12; $i++) {
+        Start-Sleep -Seconds 5
+        if (!(Test-Path -LiteralPath $log)) { continue }
+        $file = [IO.File]::Open($log,'Open','Read','ReadWrite,Delete')
+        try {
+            if ($file.Length -le $offset) { continue }
+            $file.Position = $offset
+            $reader = [IO.StreamReader]::new($file)
+            try { $fresh = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            if ($fresh -match "Requesting Machine policy assignments from authority 'SMS:H08'") { return }
+        } finally { $file.Dispose() }
+    }
+    throw 'Expected running H08 client with the approved trusted root. No fresh policy request.'
 }

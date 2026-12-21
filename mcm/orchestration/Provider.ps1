@@ -98,10 +98,18 @@ function Wait-Run08Distribution {
     throw 'Distribution point not ready.'
 }
 
+function Get-Run08SequenceName($Plan,$Step,$Node) {
+    # New-CMTaskSequence limits names to 50 characters. Retain the full run
+    # identifier and bind the ordinal to the reviewed plan, including options.
+    $ordinal = @($Plan.Steps.Id).IndexOf($Step.Id) + 1
+    if ($ordinal -lt 1 -or $ordinal -gt 99 -or $Node -cnotin $Step.Nodes) { throw 'Unknown task target.' }
+    'H08-{0}-{1:D2}-{2}' -f $Plan.RunId,$ordinal,$Node
+}
+
 # https://learn.microsoft.com/powershell/module/configurationmanager/new-cmtssteprunpowershellscript
 function New-Run08Sequence {
     param($Plan, $Step, [string]$PackageId, [string]$Node)
-    $name = "H08-$($Plan.RunId)-$($Step.Id)-$Node"
+    $name = Get-Run08SequenceName $Plan $Step $Node
     if (Get-CMTaskSequence -Name $name) { throw 'Unexpected existing sequence. Reconcile manually.' }
     $sequence = New-CMTaskSequence -Name $name -CustomTaskSequence -Description $Plan.Revision
     Assert-Run08Id $sequence.PackageID

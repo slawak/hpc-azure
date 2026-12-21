@@ -19,6 +19,24 @@ function Assert-Rejected([scriptblock]$Block,[string]$Pattern) {
     }
     throw "Expected rejection matching $Pattern."
 }
+& {
+    $fixtureClient=@{waited=$false;timeout=$false}
+    function Get-Service($Name) {
+        if ($Name -cne 'CcmExec') { throw 'Unexpected service' }
+        $mock=[pscustomobject]@{}
+        $mock | Add-Member ScriptMethod WaitForStatus {
+            param($Status,$Duration)
+            if ($Status -cne 'Running' -or $Duration.TotalSeconds -ne 300) { throw 'Wrong wait' }
+            $fixtureClient.waited=$true
+            if ($fixtureClient.timeout) { throw 'Client timeout' }
+        }
+        $mock
+    }
+    Wait-McmClientAfterRestart
+    Assert-True $fixtureClient.waited 'Client readiness'
+    $fixtureClient.timeout=$true
+    Assert-Rejected { Wait-McmClientAfterRestart } '*Client timeout*'
+}
 $folder = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
 $originalName = $env:COMPUTERNAME
 $fixture = @{

@@ -108,9 +108,10 @@ function Invoke-McmSiteStep($Context,$Node,$Action,$Payload) {
 
 function Get-McmSiteSchedule {
     foreach ($hostName in 'CM01','SQL01','HN01','CN01','CN02') { "$hostName/Bootstrap" }
-    'CM01/Media/Sql','SQL01/Media/Sql','SQL01/Media/SqlModule','CM01/Media/Prerequisites','CM01/Media/Site'
+    'CM01/Media/Sql','SQL01/Media/Sql','SQL01/Media/SqlModule','CM01/Media/Prerequisites'
     'SQL01/Sql','CM01/Sql','SQL01/SqlTls','HN01/PinSqlTls'
-    'CM01/Prerequisites','CM01/Site','CM01/Boundary'
+    # ConfigMgr 2509 setupdl.exe requires ODBC 18 even in /NOUI mode.
+    'CM01/Prerequisites','CM01/Media/Site','CM01/Site','CM01/Boundary'
     'SQL01/Client','HN01/Client','CN01/Client','CN02/Client','CM01/Validate'
     'CM01/Shares','CM01/Package'
 }
@@ -301,6 +302,13 @@ function Invoke-McmDeployment($Context,[string]$Through) {
     while ($state.Index -lt $stop) {
         $step=$pkg.Plan.Steps[$state.Index]
         Write-Host "H08 $($step.Id) [$($step.Nodes -join ', ')]"
+        # Match the guest reserve before sending a fresh deployment or its
+        # handoff. A previously submitted command must remain pollable.
+        $reserve=if (!$state.Index) { 90 } elseif ($step.Action -eq 'SqlInit') { 85 } else { 75 }
+        if ($Context.Manifest.expiresUtc -lt [datetimeoffset]::UtcNow.AddMinutes($reserve).ToUnixTimeSeconds() -and
+            !(Test-McmPending $Context CM01 Rollout)) {
+            throw "Renew the lab lease before $($step.Id). Need $reserve minutes of access. Checkpoint $($state.Index) retained."
+        }
         $phase=@{'01-preflight'='Access';'02-probe'='Probe';'03-revoked'='Issue'}[$step.Id]
         if ($phase -and "Import/$phase" -notin $state.Done) {
             Send-McmDelivery $Context $phase

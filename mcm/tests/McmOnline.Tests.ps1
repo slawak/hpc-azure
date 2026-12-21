@@ -10,7 +10,17 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot/../agent/Online.ps1"
 
 $catalog=Get-McmDownloadCatalog
+$schedule=@(Get-McmSiteSchedule)
+if ($schedule.IndexOf('CM01/Prerequisites') -lt 0 -or
+    $schedule.IndexOf('CM01/Media/Site') -le $schedule.IndexOf('CM01/Prerequisites') -or
+    $schedule.IndexOf('CM01/Site') -le $schedule.IndexOf('CM01/Media/Site')) {
+    throw 'Install ODBC before Setup Downloader and acquire the baseline before site setup.'
+}
 if ($catalog.Count -ne 7) { throw 'Expected seven pinned download inputs.' }
+if ($catalog.Sql.File -cne 'SQLServer2022-x64-ENU.iso' -or
+    !$catalog.Sql.Uri.EndsWith('/'+$catalog.Sql.File,[StringComparison]::Ordinal)) {
+    throw 'Require direct SQL evaluation ISO acquisition.'
+}
 foreach ($entry in $catalog.Values) {
     if ($entry.Uri -cnotmatch '^https://(download\.microsoft\.com|cdn\.powershellgallery\.com|www\.7-zip\.org)/[a-zA-Z0-9._/-]+$' -or
         $entry.Hash -cnotmatch '^[a-f0-9]{64}$' -or $entry.File -cnotmatch '^[\w.-]+$') { throw 'Invalid download catalog.' }

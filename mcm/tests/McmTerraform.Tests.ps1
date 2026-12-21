@@ -247,7 +247,10 @@ if ($IsLinux) {
                         $list.value=$sandbox.resources
                     } else { $list.value=@() }
                 }
-                'output' { $script:tf | ConvertTo-Json -Depth 20 -Compress }
+                'output' {
+                    if ($sandbox['partial']) { return '{}' }
+                    $script:tf | ConvertTo-Json -Depth 20 -Compress
+                }
                 default { throw 'Unexpected Terraform command.' }
             }
         }
@@ -268,6 +271,10 @@ if ($IsLinux) {
         Write-LocalHpcFile $foreign ''
         Assert-Blocked { Invoke-McmTerraform -Action Apply -Paths $paths -Manifest $m } 'workspace content'
         Remove-Item -LiteralPath $foreign
+        $sandbox.partial=$true
+        Assert-Blocked { Export-McmTfInventory @{Paths=$paths} } 'Incomplete Terraform outputs'
+        if (Test-Path -LiteralPath $paths.Inventory) { throw 'Published incomplete inventory.' }
+        $sandbox.partial=$false
         Invoke-McmTerraform -Action Apply -Paths $paths -Manifest $m
         if ((Test-Path -LiteralPath $saved) -or !(Test-Path -LiteralPath $paths.Inventory)) { throw 'Incorrect apply handoff.' }
         Assert-Blocked { Invoke-McmTerraform -Action Plan -Paths $paths -Manifest $m } 'Refusing'

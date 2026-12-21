@@ -60,6 +60,11 @@ $receipt.CompletedUtc=[datetime]::UtcNow.AddHours(-2)
 Expect-Failure { Assert-Run08Receipt $receipt $plan $plan.Steps[0] $sample } 'window'
 
 # Check the actual publisher options with a narrowly scoped provider simulation.
+$sequenceNames = @(foreach ($step in $plan.Steps) {
+    foreach ($node in $step.Nodes) { Get-Run08SequenceName $plan $step $node }
+})
+if (@($sequenceNames | Sort-Object -Unique).Count -ne 64 -or
+    @($sequenceNames | Where-Object { $_.Length -gt 50 }).Count) { throw 'Invalid CM sequence names.' }
 & {
     function Get-CMPackage {
         param($Id)

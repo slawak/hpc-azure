@@ -14,7 +14,9 @@ function Get-LabDbArguments {
     $server = Get-LabSqlHost $Config
     if ($Config.node -ne 'HN01') { throw 'Only HN01 receives database arguments.' }
     foreach ($db in Get-LabDbPlan) {
-        $value = "Data Source=tcp:$server,1433;Initial Catalog=$($db.Name);" +
+        # SdmL in the server MSI splits -hasql: on every colon and takes
+        # element 1. Keep the explicit port and verify TCP in the SQL batch.
+        $value = "Data Source=$server,1433;Initial Catalog=$($db.Name);" +
                  'Integrated Security=True;Encrypt=True;TrustServerCertificate=False;'
         '-{0}DbConStr:"{1}"' -f $db.Flag,$value
     }
@@ -28,7 +30,7 @@ function Assert-McmStoredConnection {
             if ($parsed.ShouldSerialize($key) -and $key -notin 'Data Source','Initial Catalog',
                 'Integrated Security','Encrypt','TrustServerCertificate') { throw 'Unexpected option.' }
         }
-        if ($parsed.DataSource -ne 'tcp:SQL01.hpc.test,1433' -or $parsed.InitialCatalog -ne $Database -or
+        if ($parsed.DataSource -ne 'SQL01.hpc.test,1433' -or $parsed.InitialCatalog -ne $Database -or
             !$parsed.IntegratedSecurity -or !$parsed.Encrypt -or $parsed.TrustServerCertificate) {
             throw 'Unexpected endpoint or security settings.'
         }
@@ -37,12 +39,28 @@ function Assert-McmStoredConnection {
 
 function Get-McmSqlText {
     param([string]$Database,[string]$Query)
+    # On a domain member SQL can report the machine account as the original
+    # NTLM login for local SYSTEM. Require shared memory and effective SYSTEM
+    # for every SQL01 batch, including revocation and its fresh connection.
+    $identity = if ($env:COMPUTERNAME -eq 'SQL01') {
+        @'
+ISNULL(CONVERT(nvarchar(40),CONNECTIONPROPERTY('net_transport')),N'') <> N'Shared memory'
+ OR ISNULL(SUSER_SNAME(),N'') <> N'NT AUTHORITY\SYSTEM'
+ OR ISNULL(ORIGINAL_LOGIN(),N'') NOT IN (N'NT AUTHORITY\SYSTEM',N'HPCLAB\SQL01$')
+'@
+    } else {
+        @'
+ORIGINAL_LOGIN() <> SUSER_SNAME()
+ OR ISNULL(CONVERT(nvarchar(40),CONNECTIONPROPERTY('net_transport')),N'') <> N'TCP'
+ OR ISNULL(CONVERT(int,CONNECTIONPROPERTY('local_tcp_port')),0) <> 1433
+'@
+    }
     @"
 SET NOCOUNT ON;
 IF ISNULL(CAST(SERVERPROPERTY('MachineName') AS nvarchar(128)),N'') <> N'SQL01' OR @@SERVICENAME <> N'MSSQLSERVER'
  OR ISNULL(CAST(SERVERPROPERTY('ProductMajorVersion') AS int),0) <> 16
  OR ISNULL(CAST(SERVERPROPERTY('IsIntegratedSecurityOnly') AS int),0) <> 1
- OR DB_NAME() <> N'$Database' OR ORIGINAL_LOGIN() <> SUSER_SNAME()
+ OR DB_NAME() <> N'$Database' OR $identity
     THROW 51100, 'Unexpected SQL target.', 1;
 $Query
 "@
@@ -54,7 +72,7 @@ function Invoke-McmSqlScalar {
     # Keep the temporary DBA token local. HN uses only TCP with certificate validation.
     $endpoint = switch ($env:COMPUTERNAME) {
         'SQL01' { 'lpc:SQL01' }
-        'HN01'  { 'tcp:SQL01.hpc.test,1433' }
+        'HN01'  { 'SQL01.hpc.test,1433' }
         default { throw 'Unexpected SQL caller.' }
     }
     $cs = "Data Source=$endpoint;Initial Catalog=$Database;Integrated Security=True;" +
@@ -111,13 +129,37 @@ function Invoke-McmDatabaseMedia {
         # this client identity. Leave pre-existing publisher trust untouched.
         # https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_signing
         $store = [Security.Cryptography.X509Certificates.X509Store]::new('TrustedPublisher','CurrentUser')
-        $added = $false
+        $added = @()
         try {
             if ((Get-ExecutionPolicy) -eq 'AllSigned') {
                 $store.Open('ReadWrite')
-                if (!$store.Certificates.Contains($sig.SignerCertificate)) {
-                    $store.Add($sig.SignerCertificate)
-                    $added = $true
+                # The reviewed 22.4.5.1 module has two Microsoft publishers.
+                # AllSigned validates both, including the nested postscript.
+                $publishers = @($sig.SignerCertificate)
+                $folder = 'C:\Program Files\WindowsPowerShell\Modules\SqlServer\22.4.5.1'
+                $pins = @(
+                    'E4AB39116A7DC57D073164EB1C840B1FB8334A8C920B92EFAFEA19112DCE643B'
+                    '4466ED9AEBC11CA869C22F056DF40297AB3FA8E0A3A12B3698F7E90AF7EF596D'
+                )
+                if (Test-Path -LiteralPath $folder) {
+                    $sha = [Security.Cryptography.SHA256]::Create()
+                    try {
+                        foreach ($file in Get-ChildItem -LiteralPath $folder -Recurse -File) {
+                            if ($file.Extension -notin '.ps1','.psd1','.psm1','.ps1xml') { continue }
+                            $signed = Get-AuthenticodeSignature -LiteralPath $file.FullName
+                            if ($signed.Status -ne 'Valid' -or
+                                [BitConverter]::ToString($sha.ComputeHash($signed.SignerCertificate.RawData)).Replace('-','') -cnotin $pins) {
+                                throw 'Unexpected SQL module publisher.'
+                            }
+                            $publishers += $signed.SignerCertificate
+                        }
+                    } finally { $sha.Dispose() }
+                }
+                foreach ($leaf in $publishers) {
+                    if (!$store.Certificates.Contains($leaf)) {
+                        $store.Add($leaf)
+                        $added += $leaf
+                    }
                 }
             }
             # https://learn.microsoft.com/en-us/powershell/module/sqlserver/invoke-sqlcmd?view=sqlserver-ps
@@ -131,7 +173,7 @@ function Invoke-McmDatabaseMedia {
             & $scriptPath -ServerInstance 'lpc:SQL01' -HpcSetupUser 'HPCLAB\hpcsetup' `
                 -HeadNodeList @('HPCLAB\HN01$') -Force -Confirm:$false *> $null
         } finally {
-            try { if ($added) { $store.Remove($sig.SignerCertificate) } }
+            try { foreach ($leaf in $added) { $store.Remove($leaf) } }
             finally { $store.Close() }
         }
     } catch { throw 'HPC SQL media, module or DBA execution failed. Inspect SQL01 locally.' }
@@ -158,7 +200,7 @@ function Initialize-McmDatabases {
     param($Config)
     # Reject existing state before the official script can replace users or server messages.
     $guard = @'
-IF ORIGINAL_LOGIN() <> N'NT AUTHORITY\SYSTEM' OR ISNULL(IS_SRVROLEMEMBER('sysadmin'),0) <> 1
+IF SUSER_SNAME() <> N'NT AUTHORITY\SYSTEM' OR ISNULL(IS_SRVROLEMEMBER('sysadmin'),0) <> 1
  OR SUSER_SNAME(0x01) <> N'sa'
     THROW 51102, 'Temporary DBA grant required on SQL01.', 1;
 IF EXISTS (SELECT 1 FROM sys.databases WHERE database_id > 4)
@@ -267,7 +309,7 @@ function Invoke-McmSql {
         } finally {
             try {
                 $remove = @'
-IF ORIGINAL_LOGIN() <> N'NT AUTHORITY\SYSTEM' THROW 51107, 'Wrong local identity.', 1;
+IF SUSER_SNAME() <> N'NT AUTHORITY\SYSTEM' THROW 51107, 'Wrong local identity.', 1;
 IF IS_SRVROLEMEMBER('sysadmin')=1
     ALTER SERVER ROLE [sysadmin] DROP MEMBER [NT AUTHORITY\SYSTEM];
 SELECT 1;

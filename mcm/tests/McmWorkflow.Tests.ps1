@@ -111,13 +111,17 @@ try {
     $intent=@{Id='aa';Node='CM01';Action='Bootstrap'}
     Assert-Blocked { Read-McmAnswer ([pscustomobject]@{executionState='Succeeded';exitCode=0;output='bad'}) $intent } 'Truncated'
     & {
-        $seen=@{puts=0;deletes=0;missing=$true}
+        $seen=@{puts=0;deletes=0;missing=$true;updates=0;replace=$false}
         function Start-Sleep { param($Seconds) }
         function Invoke-LabArm {
             param($Method,$Uri,$Subscription,$Body,[switch]$AllowMissing)
             if ($Subscription -ne $manifest.subscriptionId -or $Uri -notlike "*/$($manifest.subscriptionId)/resourceGroups/rg-$($manifest.labId)/*") { throw 'Scope.' }
             if ($Uri -notmatch 'runCommands') {
-                return [pscustomobject]@{properties=@{vmId=$tf.lab.value.vm_ids.CM01;osProfile=@{computerName='CM01'};provisioningState='Succeeded'}}
+                $state='Succeeded'
+                if ($seen.updates -gt 0) { $seen.updates--; $state='Updating' }
+                $id=$tf.lab.value.vm_ids.CM01
+                if ($seen.replace -and $state -eq 'Succeeded') { $id='replacement' }
+                return [pscustomobject]@{properties=@{vmId=$id;osProfile=@{computerName='CM01'};provisioningState=$state}}
             }
             if ($Method -eq 'PUT') {
                 $seen.puts++
@@ -144,6 +148,13 @@ try {
                 provisioningState='Succeeded';instanceView=[pscustomobject]@{executionState='Succeeded';exitCode=0;output=$reply}
             }}
         }
+        $seen.updates=32
+        Assert-Blocked { Invoke-McmRemote $ctx CM01 Media $sample } 'Unready member'
+        $seen.updates=1
+        $seen.replace=$true
+        Assert-Blocked { Invoke-McmRemote $ctx CM01 Media $sample } 'Replaced member'
+        $seen.replace=$false
+        $seen.updates=2
         Assert-Blocked { Invoke-McmRemote $ctx CM01 Media $sample } 'lost PUT'
         Assert-Blocked { Invoke-McmRemote $ctx CM01 Sql } 'Reconcile'
         $reverse=[ordered]@{Uri=$sample.Uri;TreeSha256=$sample.TreeSha256;Sha256=$sample.Sha256}
@@ -195,10 +206,19 @@ try {
         if ($fixture.last -ne 1 -or $fixture.reboot -ne 1 -or $fixture.install -ne 2) { throw 'Preflight or reboot mismatch.' }
         Assert-Blocked { Invoke-McmDeployment $ctx Install } 'Intentional SQL'
         if ($fixture.grant -ne 1 -or $fixture.revoke -ne 1 -or $ctx.State.Index -ne 4 -or $ctx.State.SqlOpen) { throw 'SQL access left open.' }
+        $expiry=$ctx.Manifest.expiresUtc
+        $ctx.Manifest.expiresUtc=[datetimeoffset]::UtcNow.AddMinutes(80).ToUnixTimeSeconds()
+        Assert-Blocked { Invoke-McmDeployment $ctx Install } '85 minutes'
+        if ($fixture.grant -ne 1 -or $ctx.State.SqlOpen -or $fixture.last -ne 4) { throw 'Grant near expiry.' }
+        $ctx.Manifest.expiresUtc=$expiry
         $fixture.fail=$false
         $ctx=New-McmRunContext $paths $manifest
         Invoke-McmDeployment $ctx Install
         if ($fixture.last -ne 21 -or $fixture.revoke -ne 2) { throw 'Incomplete v1.' }
+        $ctx.Manifest.expiresUtc=[datetimeoffset]::UtcNow.AddMinutes(74).ToUnixTimeSeconds()
+        Assert-Blocked { Invoke-McmDeployment $ctx Rotate } '75 minutes'
+        if ($ctx.State.Index -ne 21 -or $fixture.last -ne 21) { throw 'Deployment near expiry.' }
+        $ctx.Manifest.expiresUtc=$expiry
         Invoke-McmDeployment $ctx Rotate
         if ($fixture.last -ne 31) { throw 'Incomplete rotation.' }
         Invoke-McmDeployment $ctx Run

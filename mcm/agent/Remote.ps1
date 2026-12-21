@@ -116,9 +116,19 @@ function Invoke-McmRemote {
     $arm=@{Subscription=$Context.Manifest.subscriptionId}
     $ttl=[long]$Context.Manifest.expiresUtc - [datetimeoffset]::UtcNow.ToUnixTimeSeconds()
     if ($ttl -lt 180) { throw 'Access expiry too close for a guest command.' }
-    $vm=Invoke-LabArm @arm -Method GET -Uri ($vmUri+'?api-version=2025-04-01')
-    if ($vm.properties.vmId -ne $Context.Lab.vm_ids.$Node -or $vm.properties.osProfile.computerName -ine $Node -or
-        $vm.properties.provisioningState -ne 'Succeeded') { throw 'Unready or replaced member.' }
+    # Deleting a completed Run Command can leave its parent VM Updating.
+    # Retry only the read and check identity on every observation.
+    for ($attempt=0; ; $attempt++) {
+        $vm=Invoke-LabArm @arm -Method GET -Uri ($vmUri+'?api-version=2025-04-01')
+        if ($vm.properties.vmId -ne $Context.Lab.vm_ids.$Node -or $vm.properties.osProfile.computerName -ine $Node) {
+            throw 'Replaced member.'
+        }
+        $ttl=[long]$Context.Manifest.expiresUtc - [datetimeoffset]::UtcNow.ToUnixTimeSeconds()
+        if ($ttl -lt 180) { throw 'Access expiry too close for a guest command.' }
+        if ($vm.properties.provisioningState -eq 'Succeeded') { break }
+        if ($vm.properties.provisioningState -ne 'Updating' -or $attempt -ge 30) { throw 'Unready member.' }
+        Start-Sleep -Seconds 8
+    }
     $pending=Join-Path $Context.Paths.Work "pending-$Node.json"
     $request=[ordered]@{RunId=$Context.Manifest.runId;LabId=$Context.Manifest.labId;Node=$Node;Action=$Action;Identity=$identity;Payload=$Payload}
     $digest=Get-McmDigest ([Text.Encoding]::UTF8.GetBytes((ConvertTo-McmStableValue $request | ConvertTo-Json -Depth 12 -Compress)))

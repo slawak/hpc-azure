@@ -11,6 +11,55 @@ function Assert-Fails([scriptblock]$Action) {
 }
 
 & {
+    $base = [IO.Directory]::CreateTempSubdirectory('h08-key-').FullName
+    try {
+        Assert-Fails { Get-SiteClientKey $base }
+        foreach ($arch in 'i386','x64') {
+            $null = [IO.Directory]::CreateDirectory("$base/bin/$arch")
+            $file = "$base/bin/$arch/mobileclient.tcf"
+            [IO.File]::WriteAllText($file,'SMSPublicRootKey=public==')
+            if ((Get-SiteClientKey $base) -cne 'public==') { throw 'Incorrect site key.' }
+        }
+        [IO.File]::WriteAllText($file,'SMSPublicRootKey=other')
+        Assert-Fails { Get-SiteClientKey $base }
+        [IO.File]::WriteAllLines($file,@('SMSPublicRootKey=a','SMSPublicRootKey=b'))
+        Assert-Fails { Get-SiteClientKey $base }
+    } finally { [IO.Directory]::Delete($base,$true) }
+}
+
+& {
+    $oldName=$env:COMPUTERNAME
+    $part=@{IsBoot=$true;DiskNumber=0;Size=127GB}
+    $disk=@{IsBoot=$true;Size=256GB;HealthStatus='Healthy'}
+    $bounds=@{SizeMax=256GB-128MB}
+    $fixture=@{writes=0}
+    function Get-Partition { $part }
+    function Get-Disk { $disk }
+    function Get-Volume { @{FileSystem='NTFS';HealthStatus='Healthy';Size=$part.Size} }
+    function Get-PartitionSupportedSize { $bounds }
+    function Resize-Partition($DriveLetter,$Size) {
+        if ($DriveLetter -ne 'C' -or $Size -ne $bounds.SizeMax) { throw 'Wrong target.' }
+        $fixture.writes++
+        $part.Size=$Size
+    }
+    try {
+        $env:COMPUTERNAME='SQL01'
+        Assert-Fails { Expand-SiteSystemVolume }
+        $env:COMPUTERNAME='CM01'
+        $disk.IsBoot=$false
+        Assert-Fails { Expand-SiteSystemVolume }
+        $disk.IsBoot=$true
+        $bounds.SizeMax=128GB
+        Assert-Fails { Expand-SiteSystemVolume }
+        if ($fixture.writes) { throw 'Unexpected partition change.' }
+        $bounds.SizeMax=256GB-128MB
+        Expand-SiteSystemVolume
+        Expand-SiteSystemVolume
+        if ($fixture.writes -ne 1) { throw 'Expected one CM01 expansion.' }
+    } finally { $env:COMPUTERNAME=$oldName }
+}
+
+& {
     $fixture = @{ profile='Domain'; clients=@('10.77.0.10'); ports=@('1433') }
     function Get-NetFirewallRule {
         param($Name,$PolicyStore)
@@ -51,6 +100,9 @@ Assert-Fails { Get-SiteSqlArguments SQL01 'SQL01\bad /securitymode=SQL' }
 $sqlSite = Get-SiteSqlArguments CM01 'HPCLAB\McmAdmin'
 $sqlHpc = Get-SiteSqlArguments SQL01 'SQL01\hpclabadmin'
 if ('"HPCLAB\CM01$"' -notin $sqlSite -or '/SQLMINMEMORY=8192' -notin $sqlSite -or
+    '/SQLSVCACCOUNT="NT AUTHORITY\NETWORK SERVICE"' -notin $sqlSite -or
+    '/SQLSVCACCOUNT="NT Service\MSSQLSERVER"' -notin $sqlHpc -or
+    @($sqlSite -like '/SQLSVCACCOUNT=*').Count -ne 1 -or @($sqlHpc -like '/SQLSVCACCOUNT=*').Count -ne 1 -or
     ($sqlHpc -join ' ') -match 'HPCLAB\\|SYSTEM|SA(PWD|PASSWORD)|SECURITYMODE' -or
     '/SQLSYSADMINACCOUNTS="SQL01\hpclabadmin"' -notin $sqlHpc) { throw 'Incorrect SQL separation.' }
 $ini = Get-SiteAnswerFile

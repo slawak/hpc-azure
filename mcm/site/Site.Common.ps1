@@ -136,13 +136,15 @@ function Get-SiteSqlArguments {
     # https://learn.microsoft.com/en-us/sql/database-engine/install-windows/install-sql-server-from-the-command-prompt
     $argsSql = @('/Q','/ACTION=Install','/FEATURES=SQLENGINE','/INSTANCENAME=MSSQLSERVER',
         '/IACCEPTSQLSERVERLICENSETERMS','/SQLCOLLATION=SQL_Latin1_General_CP1_CI_AS',
-        '/SQLSVCACCOUNT="NT Service\MSSQLSERVER"','/SQLSVCSTARTUPTYPE=Automatic',
+        '/SQLSVCSTARTUPTYPE=Automatic',
         '/AGTSVCACCOUNT="NT Service\SQLSERVERAGENT"','/AGTSVCSTARTUPTYPE=Automatic',
         '/TCPENABLED=1','/NPENABLED=0','/UpdateEnabled=False',('/SQLSYSADMINACCOUNTS="{0}"' -f $Identity))
     if ($Computer -eq 'CM01') {
-        $argsSql += @('"HPCLAB\CM01$"','/SQLMINMEMORY=8192','/SQLMAXMEMORY=9216')
+        # ConfigMgr rejects a virtual account for the site database engine.
+        $argsSql += @('"HPCLAB\CM01$"','/SQLSVCACCOUNT="NT AUTHORITY\NETWORK SERVICE"',
+            '/SQLMINMEMORY=8192','/SQLMAXMEMORY=9216')
     } else {
-        $argsSql += '/SQLMAXMEMORY=11264'
+        $argsSql += @('/SQLSVCACCOUNT="NT Service\MSSQLSERVER"','/SQLMAXMEMORY=11264')
     }
     return $argsSql
 }

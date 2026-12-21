@@ -174,7 +174,7 @@ function Get-AgentSqlRevokeCommand {
 $ErrorActionPreference = 'Stop'
 if ($env:COMPUTERNAME -ne 'SQL01' -or ![Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { exit 1 }
 $cs = 'Server=lpc:SQL01;Integrated Security=SSPI;Database=master;Pooling=False;Encrypt=True;TrustServerCertificate=False;Connect Timeout=10'
-$guard = 'IF SERVERPROPERTY(''MachineName'') <> N''SQL01'' OR @@SERVICENAME <> N''MSSQLSERVER'' OR ORIGINAL_LOGIN() <> N''NT AUTHORITY\SYSTEM'' THROW 51120, ''Unexpected instance or user'', 1; '
+$guard = 'IF SERVERPROPERTY(''MachineName'') <> N''SQL01'' OR @@SERVICENAME <> N''MSSQLSERVER'' OR ISNULL(CONVERT(nvarchar(40),CONNECTIONPROPERTY(''net_transport'')),N'''') <> N''Shared memory'' OR ISNULL(SUSER_SNAME(),N'''') <> N''NT AUTHORITY\SYSTEM'' OR ISNULL(ORIGINAL_LOGIN(),N'''') NOT IN (N''NT AUTHORITY\SYSTEM'',N''HPCLAB\SQL01$'') THROW 51120, ''Unexpected instance or user'', 1; '
 foreach ($phase in 'remove','check') {
     $connection = [Data.SqlClient.SqlConnection]::new($cs)
     try {
@@ -264,6 +264,11 @@ function Test-AgentComponent {
 
 function Assert-AgentComponentState {
     param([string]$Phase,[string]$Status,[string]$PreviousBoot,[string]$Boot)
+    if ($Phase -eq 'Site' -and $Status -eq 'runtimeRestart') {
+        if (!$PreviousBoot -or $PreviousBoot -eq $Boot) { throw 'Restart has not occurred.' }
+        if (Test-AgentComponent Site) { throw 'Unexpected site before runtime restart.' }
+        return
+    }
     if ($Status -notin 'new','restart','complete') { throw 'Unresolved previous installer intent.' }
     if ($Status -eq 'restart' -and (!$PreviousBoot -or $PreviousBoot -eq $Boot)) { throw 'Restart has not occurred.' }
     # Prerequisites includes multiple independently detectable Windows roles and installers.
@@ -298,15 +303,18 @@ function Invoke-AgentSiteWithWait {
             return $result
         } catch {
             $message = $_.Exception.Message
+            # switch binds $_ to the phase name, hiding the caught error.
+            $isCimError = $_.Exception.GetType().Name -eq 'CimException'
             $retry = switch ($phase) {
                 Boundary {
                     $message -in 'Wait for Enhanced HTTP and rerun Boundary. Check mpcontrol.log.',
+                        'Waiting for mobileclient.tcf.',
                         'Check Primary Site, management point and distribution point readiness on CM01.'
                 }
                 Validate { $message -like 'Missing, duplicate, blocked or unapproved client *' }
                 Client {
                     ($message -like 'Expected running H08 client with the approved trusted root.*' -or
-                        $_.Exception.GetType().Name -eq 'CimException') -and (Test-AgentComponent Client)
+                        $isCimError) -and (Test-AgentComponent Client)
                 }
                 Site {
                     $message -eq 'Expected a running H08 Primary Site. Check ConfigMgrSetup.log.' -and
@@ -356,6 +364,10 @@ function Invoke-AgentSiteInstall {
     Save-AgentSiteRecord $statePath $binding starting $Boot
     try { $null = Invoke-AgentSiteWithWait $Options }
     catch {
+        if ($phase -eq 'Site' -and $_.Exception.Message -eq 'Visual C++ restart required before site setup.') {
+            Save-AgentSiteRecord $statePath $binding runtimeRestart $Boot
+            return $restart
+        }
         if (!(Test-AgentSiteReboot $phase $_.Exception.Message)) { throw }
         Save-AgentSiteRecord $statePath $binding restart $Boot
         return $restart

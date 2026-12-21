@@ -151,6 +151,9 @@ function Export-McmTfInventory($Context) {
     }
     try { $tf = $json | ConvertFrom-Json -Depth 30 -ErrorAction Stop }
     catch { throw 'Invalid inventory JSON.' }
+    if (!$tf.PSObject.Properties['lab'] -or !$tf.PSObject.Properties['credentials']) {
+        throw 'Incomplete Terraform outputs after partial deployment. Preserve state and inspect the private Terraform diagnostic before recovery.'
+    }
     if ($tf.credentials.sensitive -ne $true -or $tf.credentials.value.vm_passwords.PSObject.Properties.Name.Count -ne 7) {
         throw 'Missing private Run 08 credentials.'
     }

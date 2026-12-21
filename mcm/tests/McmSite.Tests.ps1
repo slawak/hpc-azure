@@ -114,6 +114,12 @@ try {
         $state = @{installed=$false;calls=0;bad=$false}
         function Test-AgentSitePending { $false }
         function Test-AgentComponent { param($Phase) $state.installed }
+        Assert-Blocked { Assert-AgentComponentState Site runtimeRestart '111' '111' } 'Restart'
+        Assert-Blocked { Assert-AgentComponentState Sql runtimeRestart '111' '222' } 'intent'
+        Assert-AgentComponentState Site runtimeRestart '111' '222'
+        $state.installed=$true
+        Assert-Blocked { Assert-AgentComponentState Site runtimeRestart '111' '222' } 'Unexpected site'
+        $state.installed=$false
         function Invoke-AgentSiteScript {
             param($Options)
             $state.calls++
@@ -157,6 +163,11 @@ try {
     }
 }
 Write-Host 'PASS MCM guest phase boundaries, SQL leaf pin, encrypted read-only client, restart journal and readiness wait'
+& {
+    function Invoke-AgentSiteScript { throw 'Original client installer failure.' }
+    function Test-AgentComponent { throw 'Do not retry an unrelated failure.' }
+    Assert-Blocked { Invoke-AgentSiteWithWait @{Phase='Client'} } 'Original client installer failure'
+}
 # Verify arm-before-grant and disarm-only-after-confirmed-revocation. Parse but do
 # not run the scheduled task or connect to a local database.
 & {
@@ -184,6 +195,8 @@ Write-Host 'PASS MCM guest phase boundaries, SQL leaf pin, encrypted read-only c
         $null = [scriptblock]::Create($code)
         if ($code -notlike '*lpc:SQL01*' -or !$code.Contains('DROP MEMBER [NT AUTHORITY\SYSTEM]') -or
             $code -match '(?i)password|Invoke-Expression|https?://|sqlcmd|ADD MEMBER' -or
+            !$code.Contains('HPCLAB\SQL01$') -or !$code.Contains('Shared memory') -or
+            !$code.Contains('SUSER_SNAME()') -or !$code.Contains('ORIGINAL_LOGIN()') -or
             $code -notlike '*Pooling=False*') { throw 'Unexpected SQL safety command.' }
         @{Execute=$Execute;Arguments=$Argument}
     }
