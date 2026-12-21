@@ -14,3 +14,8 @@
 | 30 | Auftragsannahme wieder freigegeben |
 | 31 | Gezielte Jobs auf beiden Rechenknoten unter v2 erfolgreich |
 | 32 | Erneute Zustandsprüfung auf allen drei Clusterknoten bestanden |
+| 33 | Zertifikatsbindungen unter v2 erneut geprüft |
+| 34 | Datenbankprüfung unter v2 wiederholt |
+| 35 | Gezielte Jobs auf beiden Rechenknoten erneut erfolgreich |
+| 36 | Automatische Knotenzuteilung erfolgreich |
+| 37 | Parallele Tasks auf beiden Rechenknoten erfolgreich |
