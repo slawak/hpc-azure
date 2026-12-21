@@ -19,3 +19,11 @@
 | 35 | Gezielte Jobs auf beiden Rechenknoten erneut erfolgreich |
 | 36 | Automatische Knotenzuteilung erfolgreich |
 | 37 | Parallele Tasks auf beiden Rechenknoten erfolgreich |
+| 38 | Parameterlauf unter v2 erfolgreich |
+| 39 | SQL-Zugriff über das Computerkonto unter v2 geprüft |
+
+## Ergebnis
+
+Alle 39 Schritte und 64 Gerätezuweisungen wurden bestätigt. In 14 Jobs wurden 90 Tasks mit Exitcode 0 abgeschlossen. Davon liefen 52 auf CN01 und 38 auf CN02. Alle sechs Neustarts wurden bestätigt.
+
+Die [Auftragsdaten](jobs.csv) und [Neustarts](reboots.csv) enthalten die geprüften Ergebnisse für v1 und v2. Die [Zusammenfassung](summary.json) enthält die Kennzahlen ohne die interne SQL-Revisionskennung.
