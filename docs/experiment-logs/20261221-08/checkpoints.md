@@ -10,3 +10,7 @@
 | 26 | Headknoten auf v2 umgestellt |
 | 27 | Zustandsprüfung auf allen drei Clusterknoten bestanden |
 | 28 | Zertifikatsbindungen auf allen drei Clusterknoten geprüft |
+| 29 | Datenbanken nach der Umstellung geprüft |
+| 30 | Auftragsannahme wieder freigegeben |
+| 31 | Gezielte Jobs auf beiden Rechenknoten unter v2 erfolgreich |
+| 32 | Erneute Zustandsprüfung auf allen drei Clusterknoten bestanden |
