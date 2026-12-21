@@ -4,6 +4,28 @@ Alle Zeiten in UTC. Der Betreiber übernimmt den Abbau. Die Ressourcen bleiben n
 
 ## Ablauf
 
+Ein bestätigter Kontrollpunkt markiert den letzten erfolgreich geprüften Schritt, nach dem der Lauf fortgesetzt werden kann.
+
+Die Kennung nennt den Rechner und die Aktion. Beispielsweise bedeutet `CN01/Client`, dass CN01 den Configuration-Manager-Client eingerichtet hat. Bei `H08 Schritt N` hat CM01 für alle betroffenen Rechner sowohl den erfolgreichen Bereitstellungsstatus als auch den passenden Beleg geprüft.
+
+<details>
+<summary>Was prüfen die nummerierten H08-Schritte?</summary>
+
+| Schritt | Bedeutung |
+| --- | --- |
+| 01 | Die vier Clients erfüllen die Voraussetzungen. |
+| 02–04 | Die HPC-Knoten prüfen das Testzertifikat, erkennen seine Sperrung und bereiten das erste Betriebszertifikat vor. |
+| 05 | Die sieben SQL-Datenbanken sind leer und die temporäre Administratorrolle ist entzogen. |
+| 06–08 | HN01 startet nach der Installation neu, prüft die gespeicherten SQL-Verbindungen und konfiguriert den Cluster. |
+| 09–10 | CN01 und CN02 werden nacheinander installiert und nach dem Neustart geprüft. |
+| 11–13 | Die Zertifikatsbindungen stimmen, beide Compute-Knoten treten bei und führen je einen gezielten Job aus. |
+| 14–16 und 32–34 | Dienste, Zertifikatsbindungen und Datenbanken werden unter v1 bzw. v2 geprüft. |
+| 17–21 und 35–39 | Auf gezielte Jobs folgen automatische Zuteilung, acht Tasks, ein Parameterlauf und der SQL-Test als Computerkonto. |
+| 22–26 | Die Knoten erhalten v2, der Cluster nimmt keine neuen Jobs an und CN01, CN02 und HN01 wechseln nacheinander das Zertifikat. |
+| 27–31 | Nach den Funktionsprüfungen wird die Jobannahme wieder freigegeben und auf beiden Compute-Knoten getestet. |
+
+</details>
+
 - 10:12 · Probe erfolgreich. PowerShell 7.7.1, Terraform 1.17.3, Azure CLI 2.85.0 und privater Unix-Socket.
 - 10:13 · Check erfolgreich. Zugriff auf die Laborgruppe und beide erwarteten Ablehnungen außerhalb der Gruppe bestätigt. Die Übergabe sieht VM-Downloads, Signatur auf CM01, temporäre SQL-Administration und zwei CA-Generationen vor. Kein Rollback und keine Entfernung von v1.
 - 10:13 · Plan über den veröffentlichten Starter angefordert.
@@ -270,3 +292,7 @@ Zeitpunkt der ersten Beobachtung im Journal ab Start des Monitors, jeweils UTC.
 - 18:33 · Bestätigter Kontrollpunkt `H08 Schritt 12`.
 
 - 18:39 · Bestätigter Kontrollpunkt `H08 Schritt 13`.
+
+- 18:44 · Bestätigter Kontrollpunkt `H08 Schritt 14`.
+
+- 18:51 · Bestätigter Kontrollpunkt `H08 Schritt 15`.
