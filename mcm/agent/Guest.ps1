@@ -142,7 +142,11 @@ function Publish-McmSource($Request) {
         if ($file -eq 'media/v8364.zip') {
             Save-McmArchive 'https://download.microsoft.com/download/382cfed8-60e9-49d3-b98f-56e7d7da7dca/HPCPack2019Update3-Full-v8364.zip' $destination '30d5949c3994812d93aeff7dd518f5fb421e9baf1a375f0cdd901831b32fe04f'
         } else {
-            Write-McmPinnedBytes $destination ([Convert]::FromBase64String($Request.Payload.Files.$file))
+            if ($Request.Payload.LocalSigner) {
+                if (!$Request.Payload.Signed) { throw 'Unsigned CM01 package.' }
+                $bytes=[IO.File]::ReadAllBytes("C:\Hpc08Media\Signed-$($Request.RunId)\$file")
+            } else { $bytes=[Convert]::FromBase64String($Request.Payload.Files.$file) }
+            Write-McmPinnedBytes $destination $bytes
             if ($Request.Payload.Signed) {
                 $sig=Get-AuthenticodeSignature -FilePath $destination
                 if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -cne $Request.Payload.Thumbprint) {
@@ -188,6 +192,8 @@ function Invoke-McmGuest($Request) {
     switch ($Request.Action) {
         Boot { [pscustomobject]@{boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks.ToString()} }
         Media { Install-McmArchive $Request }
+        Acquire { Install-McmOnlineMedia $Request }
+        SignPackage { New-McmGuestSignature $Request }
         Publisher { Install-McmPublisher $Request }
         Package { Publish-McmSource $Request }
         StageInbox { Set-McmInbox $Request }

@@ -64,6 +64,20 @@ function Read-McmScripts($Bundle,[bool]$Signed) {
 }
 
 function Assert-McmApproval($Media,[long]$ExpiresUtc) {
+    if ($Media.Schema -eq 2) {
+        $required='VmEvaluation','TrustLabSigner','AcceptLicenseTerms','ApproveTemporarySqlAdmin'
+        $disabled='ExerciseRollback','Retire','SelfSignedV1','AllowUnsignedLabScripts'
+        foreach ($flag in $required+$disabled) {
+            if ($Media[$flag] -isnot [bool] -or $Media[$flag] -ne ($flag -in $required)) {
+                throw 'Invalid evaluation approval.'
+            }
+        }
+        if ($Media.Count -ne ($required.Count+$disabled.Count+2) -or
+            $Media.Recipe -cne (Get-FileHash -LiteralPath "$PSScriptRoot/Online.ps1").Hash) {
+            throw 'Unexpected evaluation inputs or changed download recipe.'
+        }
+        return
+    }
     if ($Media.Schema -ne 1 -or $Media.AcceptLicenseTerms -isnot [bool] -or !$Media.AcceptLicenseTerms -or
         $Media.ApproveTemporarySqlAdmin -isnot [bool] -or !$Media.ApproveTemporarySqlAdmin -or
         (($Media.Blobs.Keys | Sort-Object) -join ',') -cne 'Prerequisites,Site,Sql,SqlModule') {
@@ -91,13 +105,41 @@ function Assert-McmMedia($Paths,[long]$ExpiresUtc) {
     } catch { throw 'Invalid media approval. Check expiry, script set, SAS scope and media hashes privately.' }
 }
 
-function New-McmAgentPackage($Context) {
+function New-McmAgentPackage($Context,$Receipt=$null) {
     $media=$Context.Media
-    $files=Read-McmScripts $media.Bundle (!$media.AllowUnsignedLabScripts)
+    $online=$media.Schema -eq 2
+    $files=Read-McmScripts $media['Bundle'] (!$online -and !$media.AllowUnsignedLabScripts)
     $plan=New-McmPackagePlan $Context.Lab $Context.Manifest.runId (!$media.AllowUnsignedLabScripts) `
         -ExerciseRollback:$media.ExerciseRollback -Retire:$media.Retire
     $hashes=[ordered]@{}
-    foreach ($name in $files.Keys) { $hashes[$name]=Get-McmDigest ([Convert]::FromBase64String($files[$name])) }
+    if ($online) {
+        # Until CM01 signs the fixed script set, there is no deployable revision.
+        if (!$Receipt) { return @{Plan=$plan;Revision='pending';Files=$files} }
+        $der=[Convert]::FromBase64String($Receipt.PublicDer)
+        $cert=[Security.Cryptography.X509Certificates.X509Certificate2]::new($der)
+        try {
+            $eku=@($cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' })
+            if ($cert.HasPrivateKey -or $cert.Subject -cne "CN=H08-$($Context.Manifest.runId)" -or
+                $cert.Issuer -cne $cert.Subject -or $cert.NotAfter -le (Get-Date) -or $cert.NotBefore -gt (Get-Date) -or
+                $Receipt.PublicDer -cne [Convert]::ToBase64String($cert.RawData) -or
+                $Receipt.Signer -cne (Get-McmDigest $der) -or $eku.Count -ne 1 -or
+                ($eku[0].EnhancedKeyUsages.Value -join ',') -ne '1.3.6.1.5.5.7.3.3' -or
+                @($cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' -and $_.CertificateAuthority }).Count) {
+                throw 'Foreign or invalid CM01 signing receipt.'
+            }
+        } finally { $cert.Dispose() }
+        $digests=[Convert]::FromBase64String($Receipt.Digests)
+        if ($digests.Length -ne 32*$files.Count) { throw 'Incomplete signed script digest list.' }
+        $offset=0
+        foreach ($name in $files.Keys) {
+            $hashes[$name]=[Convert]::ToHexString($digests,$offset,32)
+            $offset+=32
+        }
+        # The signed scripts stay on CM01. Only send the bound manifest and plan.
+        $files=[ordered]@{}
+    } else {
+        foreach ($name in $files.Keys) { $hashes[$name]=Get-McmDigest ([Convert]::FromBase64String($files[$name])) }
+    }
     $hashes['media/v8364.zip']='30D5949C3994812D93AEFF7DD518F5FB421E9BAF1A375F0CDD901831B32FE04F'
     $index=New-McmIndex $plan $hashes
     $files['Plan.json']=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($index.Text))

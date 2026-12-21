@@ -4,7 +4,8 @@
 function Get-McmRemoteIdentity([string]$Node,[string]$Action) {
     if ($Node -cnotin 'CM01','SQL01','HN01','CN01','CN02') { throw 'Unexpected site target.' }
     if ($Action -cin 'Bootstrap','Boot','Publisher') { return 'SYSTEM' }
-    if ($Action -ceq 'Media' -and $Node -in 'CM01','SQL01') { return 'SYSTEM' }
+    if ($Action -cin 'Media','Acquire' -and $Node -in 'CM01','SQL01') { return 'SYSTEM' }
+    if ($Action -ceq 'SignPackage' -and $Node -ceq 'CM01') { return 'SYSTEM' }
     if ($Node -eq 'CM01' -and $Action -cin 'Sql','Prerequisites','Site','Boundary','Validate','Shares',
         'StageInbox','ImportDrop','Package','Rollout','Export','ReadResult') { return 'HPCLAB\McmAdmin' }
     if ($Node -eq 'SQL01' -and $Action -cin 'Sql','SqlTls','EnableSqlInit','RevokeSqlInit') { return 'SQL01\hpclabadmin' }
@@ -54,6 +55,7 @@ function New-McmGuestSource($Request) {
         '$WarningPreference=$ProgressPreference=$InformationPreference="SilentlyContinue"'
         if ($Request.Action -in 'Bootstrap','Media') { [IO.File]::ReadAllText("$PSScriptRoot/../../src/guest/Main.ps1") }
         [IO.File]::ReadAllText("$PSScriptRoot/Guest.ps1")
+        if ($Request.Action -in 'Acquire','SignPackage') { [IO.File]::ReadAllText("$PSScriptRoot/Online.ps1") }
         '$packed=[IO.MemoryStream]::new([Convert]::FromBase64String("'+$encoded+'"))'
         @'
 try {

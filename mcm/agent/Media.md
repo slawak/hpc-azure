@@ -1,5 +1,26 @@
 # Installationsmedien für Lauf 08 freigeben
 
+## Variante A · Evaluierung direkt auf den Labor-VMs
+
+Nach den Sandbox-Tests und vor der Lease genau einen Medienweg wählen. Diese Variante benötigt weder eine Windows-Signierstation noch einen Storage Account. Die Registrierung erfolgt im WSL-Betreiberterminal. Die VMs laden die Dateien während der Phase `Site`. Die WSL-Netzfreigaben bleiben unverändert.
+
+Vorher die Bedingungen für [SQL Server 2022 Evaluation](https://www.microsoft.com/en-us/evalcenter/download-sql-server-2022) und [Configuration Manager 2509 Evaluation](https://www.microsoft.com/en-us/evalcenter/download-microsoft-endpoint-configuration-manager) sowie die übrigen Komponenten prüfen und die erforderlichen Registrierungen abschließen. Für die primäre Site führt Microsoft [Standard und Enterprise](https://learn.microsoft.com/en-us/intune/configmgr/core/plan-design/configs/support-for-sql-server-versions) auf. Der Versuch mit Evaluation dient nur dem Labortest. Er kann bereits an der Site-Prüfung scheitern.
+
+Nur nach Freigabe aller Lizenzbedingungen, der temporären SQL01-Administratorrolle für SYSTEM und des temporären Signierers ausführen.
+
+```powershell
+./mcm/agent/Register-McmMedia.ps1 -VmEvaluation -ApproveCm01Signer -AcceptLicenseTerms -ApproveTemporarySqlAdmin
+```
+
+Danach mit der [Lease](../infra/README.md) und dem [Zugriff](access/Access.md) fortfahren. Keine zweite Medienfreigabe anlegen.
+
+- [Online.ps1](Online.ps1) legt die sieben Download-Adressen und SHA-256-Werte fest. CM01 und SQL01 beziehen SQL Server 2022 über den Evaluierungs-Downloader. Die entpackten SQL-Bäume müssen auf beiden Systemen übereinstimmen. SQL01 lädt zusätzlich [SqlServer 22.4.5.1](https://www.powershellgallery.com/packages/SqlServer/22.4.5.1).
+- CM01 bezieht die Site-Baseline, [7zr](https://www.7-zip.org/download.html), [ADK und WinPE](https://learn.microsoft.com/en-us/windows-hardware/get-started/adk-install) und [ODBC 18.6.2.1](https://learn.microsoft.com/en-us/sql/connect/odbc/windows/release-notes-odbc-sql-server-windows). Die Microsoft-Werkzeuge erzeugen die Layouts und holen die [Site-Voraussetzungen](https://learn.microsoft.com/en-us/intune/configmgr/core/servers/deploy/install/setup-downloader). Für diese nachgeladenen Inhalte wird der Verzeichnis-Hash beim ersten erfolgreichen Abruf ermittelt und vor der Installation überprüft. Für vorab unabhängig geprüfte Verzeichnis-Hashes Variante B verwenden.
+- CM01 erzeugt ein nicht exportierbares, selbstsigniertes Codesignaturzertifikat nur für diesen Versuch, signiert die 14 Paketskripte, entfernt den privaten Schlüssel und meldet das öffentliche Zertifikat und die Datei-Hashes zurück. Die fünf Mitglieder vertrauen dem öffentlichen Zertifikat im lokalen Stamm- und Herausgeberspeicher. Die Signatur bleibt eine Laborprüfung innerhalb derselben Verwaltungsgrenze. Der HPC-Download und die HPC-Zertifikate von CA01 bleiben getrennt.
+- Bei Hashänderungen, unvollständiger Bereitstellung oder unklarem Signierstatus anhalten. Die privaten Journale erhalten. Die [Offline-Prüfung](../tests/McmOnline.Tests.ps1) simuliert Gastantworten. Die reale Windows-Installation, Signaturprüfung und Laufzeit bleiben live zu prüfen.
+
+## Variante B · Vorbereitete Archive und externe Signatur
+
 Der Betreiber prüft vier Medienverzeichnisse, erstellt daraus vier ZIP-Dateien und signiert die Skripte des HPC-Pakets. Er lädt die Archive in einen privaten Azure-Blobcontainer hoch. Jede Datei bekommt einen eigenen, befristeten Leselink. Vor `Prepare` legt der Betreiber die Links, Prüfsummen, Skripte und Freigaben in der [WSL-Sandbox](sandbox/Sandbox.md) ab. Der Agent braucht keine Rolle am Speicherkonto.
 
 Die Beispiele laufen in PowerShell 7.4 oder neuer aus dem Stamm der geprüften Betreiberkopie. Auf der Windows-Signierstation und in WSL denselben geprüften Git-Stand verwenden. Medien, Schlüssel und Freigabedateien außerhalb beider Arbeitskopien halten. Die Agentensitzung erst nach der Freigabe starten.

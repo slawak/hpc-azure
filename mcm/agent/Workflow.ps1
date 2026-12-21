@@ -22,21 +22,25 @@ function New-McmRunContext($Paths,$Manifest) {
         Media=(Get-Content -Raw -LiteralPath $Paths.Media | ConvertFrom-Json -AsHashtable)
         Record=Join-Path $Paths.Work 'workflow.json'
     }
-    $package=New-McmAgentPackage $context
-    $context.Package=$package
     $binding=Get-McmDomainBinding $lab $Manifest.runId
     if (Test-Path -LiteralPath $context.Record) {
         Assert-OperatorPrivate $context.Record
         $state=Get-Content -Raw -LiteralPath $context.Record | ConvertFrom-Json -AsHashtable
+        $package=New-McmAgentPackage $context $state['CmSignature']
+        if ($package.Revision -eq 'pending' -and ($state.Index -or 'CM01/Bootstrap' -in $state.Done)) {
+            throw 'Missing CM01 signature checkpoint.'
+        }
         if ($state.Binding -cne $binding -or $state.Revision -cne $package.Revision -or
             $state.MediaSha256 -cne $Manifest.mediaSha256 -or $state.Index -lt 0 -or
             $state.Index -gt $package.Plan.Steps.Count) { throw 'New lease, VM set, media or plan. No replay.' }
         $context.State=$state
     } else {
+        $package=New-McmAgentPackage $context
         $context.State=@{Binding=$binding;Revision=$package.Revision;MediaSha256=$Manifest.mediaSha256
             Done=@();Index=0;Transport=@{};SqlOpen=$false;Site=@{};Boot=@{}}
         Save-McmProgress $context
     }
+    $context.Package=$package
     $context
 }
 
@@ -114,6 +118,8 @@ function Get-McmSiteSchedule {
 function Initialize-McmAgentSite($Context) {
     $media=$Context.Media
     $site=$Context.State.Site
+    $online=$media.Schema -eq 2
+    if ($online -and !$site['Trees']) { $site.Trees=@{} }
     foreach ($key in Get-McmSiteSchedule) {
         if ($key -in $Context.State.Done) { continue }
         $node,$action,$name=$key.Split('/')
@@ -124,8 +130,19 @@ function Initialize-McmAgentSite($Context) {
                     Invoke-McmBootstrap $Context $node
                     Complete-McmCheckpoint $Context "Support/$node"
                 }
+                if ($online -and !$Context.State['CmSignature']) {
+                    if ($node -ne 'CM01') { throw 'Missing CM01 signing receipt.' }
+                    $signed=Invoke-McmRemote $Context CM01 SignPackage @{Files=$Context.Package.Files}
+                    Assert-McmOk $signed
+                    $receipt=@{PublicDer=$signed.PublicDer;Signer=$signed.Signer;Digests=$signed.Digests}
+                    $Context.Package=New-McmAgentPackage $Context $receipt
+                    $Context.State.CmSignature=$receipt
+                    $Context.State.Revision=$Context.Package.Revision
+                    Save-McmProgress $Context
+                    Write-Host 'CM01 signed the HPC package scripts and removed the temporary signing key.'
+                }
                 if (!$media.AllowUnsignedLabScripts) {
-                    $signer=$media.Bundle
+                    $signer=if ($online) { $Context.State.CmSignature } else { $media.Bundle }
                     $answer=Invoke-McmRemote $Context $node Publisher @{
                         PublicDer=$signer.PublicDer;Signer=$signer.Signer;TrustLabSigner=$media.TrustLabSigner
                     }
@@ -134,11 +151,21 @@ function Initialize-McmAgentSite($Context) {
                 }
             }
             Media {
-                $blob=$media.Blobs[$name]
-                # Remote.ps1 encrypts this payload before it can enter an ARM request.
-                $payload=[ordered]@{RunId=$Context.Manifest.runId;Node=$node;Name=$name
-                    Uri=$blob.Uri;Sha256=$blob.Sha256;TreeSha256=$blob.TreeSha256}
-                Assert-McmOk (Invoke-McmRemote $Context $node Media $payload)
+                if ($online) {
+                    $answer=Invoke-McmRemote $Context $node Acquire @{Name=$name}
+                    Assert-McmOk $answer
+                    if ($answer.Name -cne $name -or $answer.Tree -notmatch '^[a-f0-9]{64}$' -or
+                        ($site.Trees[$name] -and $site.Trees[$name] -cne $answer.Tree)) {
+                        throw 'Unexpected media receipt or mismatched SQL sources.'
+                    }
+                    $site.Trees[$name]=$answer.Tree
+                } else {
+                    $blob=$media.Blobs[$name]
+                    # Remote.ps1 encrypts this payload before it can enter an ARM request.
+                    $payload=[ordered]@{RunId=$Context.Manifest.runId;Node=$node;Name=$name
+                        Uri=$blob.Uri;Sha256=$blob.Sha256;TreeSha256=$blob.TreeSha256}
+                    Assert-McmOk (Invoke-McmRemote $Context $node Media $payload)
+                }
             }
             Shares {
                 $answer=Invoke-McmRemote $Context CM01 Shares
@@ -148,11 +175,12 @@ function Initialize-McmAgentSite($Context) {
                 $pkg=$Context.Package
                 $thumb=''
                 if ($pkg.Plan.Signed) {
-                    $cert=[Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($media.Bundle.PublicDer))
+                    $signer=if ($online) { $Context.State.CmSignature } else { $media.Bundle }
+                    $cert=[Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($signer.PublicDer))
                     try { $thumb=$cert.Thumbprint } finally { $cert.Dispose() }
                 }
                 $answer=Invoke-McmRemote $Context CM01 Package @{
-                    Files=$pkg.Files;Revision=$pkg.Revision;Signed=$pkg.Plan.Signed;Thumbprint=$thumb
+                    Files=$pkg.Files;Revision=$pkg.Revision;Signed=$pkg.Plan.Signed;Thumbprint=$thumb;LocalSigner=$online
                 }
                 Assert-McmOk $answer
                 if ($answer.Revision -cne $pkg.Revision) { throw 'Unexpected package revision.' }
@@ -160,8 +188,11 @@ function Initialize-McmAgentSite($Context) {
             default {
                 $payload=@{}
                 if ($action -in 'Sql','Prerequisites','Site') {
-                    $payload=@{AcceptLicenseTerms=$true;MediaSha256=$media.Blobs[$action].TreeSha256}
-                    if ($key -eq 'SQL01/Sql') { $payload.ModuleSha256=$media.Blobs.SqlModule.TreeSha256 }
+                    $payload=@{AcceptLicenseTerms=$true}
+                    $payload.MediaSha256=if ($online) { $site.Trees[$action] } else { $media.Blobs[$action].TreeSha256 }
+                    if ($key -eq 'SQL01/Sql') {
+                        $payload.ModuleSha256=if ($online) { $site.Trees.SqlModule } else { $media.Blobs.SqlModule.TreeSha256 }
+                    }
                 } elseif ($action -eq 'PinSqlTls') { $payload=$site.SqlPin }
                 elseif ($action -eq 'Client') { $payload=@{AcceptLicenseTerms=$true;MediaSha256=$site.ClientHash} }
                 $answer=Invoke-McmSiteStep $Context $node $action $payload

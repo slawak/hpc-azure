@@ -4,6 +4,8 @@ Im Profil `hpc-mcm` führt der [Gastadapter](Site.ps1) die [bestehenden Installa
 
 ## Medien und Identitäten
 
+Für die [Evaluierung mit direkten VM-Downloads](../Media.md) die separate Freigabe anwenden. Die folgenden Vorgaben zur privaten Ablage gelten für die Archivvariante.
+
 Im [Medienverzeichnis](../../site/README.md) für [New-McmArchives.ps1](../New-McmArchives.ps1) vier Ordner vorbereiten. `Sql` enthält das entpackte SQL-Server-2022-Medium. `Prerequisites` enthält ADK, WinPE und den ODBC-Treiber. `Site` enthält die Configuration-Manager-Baseline und die dazugehörigen Dateien aus Setup Downloader. Unter `SqlModule` muss genau **ein** freigegebenes Versionsverzeichnis mit dem kompletten SqlServer-Modul der Reihe 22 liegen, etwa `SqlModule\22.4.5.1\SqlServer.psd1` und die zugehörigen Binärdateien. Die [Microsoft-Installationshinweise](https://learn.microsoft.com/sql/powershell/download-sql-server-ps-module) und die Kompatibilität der Medien vorab prüfen.
 
 | Host | Identität | Schritte |
@@ -13,7 +15,7 @@ Im [Medienverzeichnis](../../site/README.md) für [New-McmArchives.ps1](../New-M
 | HN01 | LocalSystem | Öffentliches SQL-Zertifikat prüfen und installieren |
 | SQL01, HN01, CN01, CN02 | LocalSystem | MCM-Client über die jeweilige Computeridentität beziehen und installieren |
 
-Die Agentenskripte laden ausschließlich die freigegebenen Medien aus der privaten Ablage. `Get-SiteMediaHash` prüft Namen und Inhalte der entpackten Bäume. Der Adapter akzeptiert nur eine unveränderte Modulkopie in `C:\Program Files\WindowsPowerShell\Modules\SqlServer`. Eine vorab vorhandene fremde SQL-Instanz, Site oder Clientinstallation führt zum Abbruch. Freigegebene SQL-Updates und die benötigten Laufzeitbibliotheken müssen Teil des vorbereiteten Aufbaus sein. Der Adapter führt kein automatisches SQL-Upgrade aus.
+Bei der Archivvariante laden die Agentenskripte ausschließlich die freigegebenen Medien aus der privaten Ablage. `Get-SiteMediaHash` prüft Namen und Inhalte der entpackten Bäume. Der Adapter akzeptiert nur eine unveränderte Modulkopie in `C:\Program Files\WindowsPowerShell\Modules\SqlServer`. Eine vorab vorhandene fremde SQL-Instanz, Site oder Clientinstallation führt zum Abbruch. Freigegebene SQL-Updates und die benötigten Laufzeitbibliotheken müssen Teil des vorbereiteten Aufbaus sein. Der Adapter führt kein automatisches SQL-Upgrade aus.
 
 ## Vertrauen und Verteilung
 

@@ -10,7 +10,7 @@
 
 | Bereich | Offline geprüft | Im Labor nachweisen |
 |---|---|---|
-| [Sandbox](tests/McmSandbox.Tests.ps1) | Getrennte Verzeichnisse, 69 freigegebene Laufzeitdateien, Manipulation, verbotene Überschneidungen und Starter | Effektive Rechte von Codex unter WSL, Proxy und Provider-Mirror |
+| [Sandbox](tests/McmSandbox.Tests.ps1) | Getrennte Verzeichnisse, 70 freigegebene Laufzeitdateien, Manipulation, verbotene Überschneidungen und Starter | Effektive Rechte von Codex unter WSL, Proxy und Provider-Mirror |
 | [Zugang](tests/McmAccess.Tests.ps1) | Kurzlebiges Testzertifikat, simulierte Entra- und ARM-Antworten, Teilausfall beim Entzug | Anmeldung, Sperre von Steuergruppe und Zeitgeber, vollständige Entfernung der Rechte |
 | [Rolle und Policy](tests/McmGuard.Tests.ps1) | 154 Prüfungen mit 98 Aliasen und 36 erlaubten Aktionen, Ablehnung abweichender Objekte und falscher Policy-Nachweise | Aliase und Richtlinie im Abonnement prüfen, Ablehnung genau dieser Zuweisung belegen, echte Provider-Anfragen und unabhängigen Abbau prüfen |
 | [Terraform](tests/McmTerraform.Tests.ps1) | 38 geplante Neuanlagen, simulierte Azure-Rückgaben, abweichende VMs und Netze, Ablehnung von Ersatzoperationen | Plan, Apply, Verify und Destroy mit der eingeschränkten Identität auf leerer Gruppe |
