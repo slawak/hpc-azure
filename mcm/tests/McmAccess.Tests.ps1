@@ -8,6 +8,8 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot/../agent/access/Directory.ps1"
 . "$PSScriptRoot/../agent/access/Guard.ps1"
 . "$PSScriptRoot/../agent/access/Lifecycle.ps1"
+. "$PSScriptRoot/../agent/access/Renew.ps1"
+. "$PSScriptRoot/Fixtures.ps1"
 
 function Reject-McmAccess([scriptblock]$Test,$Pattern) {
     try { $null = & $Test } catch {
@@ -141,6 +143,10 @@ function Invoke-McmGraph {
                 throw 'Premature or unsafe publication.'
             }
             $fake.app.keyCredentials=$Body.keyCredentials
+            if ($fake['interruptKey']) {
+                $fake.interruptKey=$false
+                throw 'Response lost after key rotation.'
+            }
             return
         }
         'DELETE /applications/*' { $fake.app=$null; return }
@@ -187,6 +193,17 @@ function Assert-VS50Role { }
 function Invoke-AdminArm {
     param($Method,$Path,$Version,$Body,[switch]$Optional,$PrincipalFilter)
     if ($ctx.Paths['Probe']) {
+        if ($fake['policy'] -and $Path -eq $fake.policy.id) {
+            if ($Method -eq 'GET') { return $fake.policy }
+            if ($Method -ne 'PUT') { throw 'Unexpected policy operation.' }
+            $fake.policy.properties=$Body.properties
+            $fake.policyWrites++
+            if ($fake.interruptPolicy) {
+                $fake.interruptPolicy=$false
+                throw 'Response lost after policy update.'
+            }
+            return
+        }
         if ($Method -eq 'PUT' -and $Path -eq $ctx.Paths.Lab -and !$fake.lab -and
             $Body.tags.hpcCleanup -ceq 'Manual' -and !$Body.tags.Contains('hpcGrant')) {
             if (!(Test-Path $paths.Control)) { throw 'No recovery record.' }
@@ -329,6 +346,55 @@ try {
     $ctx.Paths.Marker.hpcGrant=$grant
     Reject-McmAccess { Assert-McmAgentBoundary $handoff } '*marker drift*'
     $ctx.Paths.Marker.Remove('hpcGrant')
+    $guard=Get-McmGuard $plan
+    $fake.policy=@{id=$guard.paths.Policy;properties=$guard.definition.properties}
+    $fake.policyWrites=0
+    $fake.tagWrites=0
+    function Set-McmAccessTag($Record,$Lab) {
+        if ($Lab -cne $ctx.Paths.Lab) { throw 'Wrong lab.' }
+        $fake.tagWrites++
+        $ctx.Paths.Marker.hpcExpiry=[string]$Record.accessEpoch
+    }
+    $paths.Inventory="$($paths.Work)/inventory.json"
+    $inventory=New-TestInventory
+    $lab=$inventory.lab.value
+    $lab.subscription_id=$uid
+    $lab.lab_id=$plan.labId
+    $lab.resource_group=$plan.resourceGroupName
+    foreach ($node in $lab.vm_names.PSObject.Properties.Name) { $lab.vm_names.$node="$($plan.labId)-$node" }
+    Write-LocalHpcFile $paths.Inventory ($inventory | ConvertTo-Json -Depth 8)
+    $state=@{Index=5;Binding=(Get-McmDomainBinding $lab $plan.runId);MediaSha256=$plan.mediaSha256;SqlOpen=$true}
+    $workflow="$($paths.Work)/workflow.json"
+    Write-LocalHpcFile $workflow ($state | ConvertTo-Json)
+    Reject-McmAccess { Invoke-McmRenewal $plan $paths 540 } '*SQL grant*'
+    $state.SqlOpen=$false
+    Write-LocalHpcFile $workflow ($state | ConvertTo-Json)
+    $before=(Get-FileHash $workflow).Hash
+    Write-LocalHpcFile "$($paths.Work)/pending-CM01.json" '{}'
+    Reject-McmAccess { Invoke-McmRenewal $plan $paths 540 } '*pending guest*'
+    Remove-Item -LiteralPath "$($paths.Work)/pending-CM01.json"
+    $preview=Invoke-McmRenewal $plan $paths 540 -Preview
+    if ($preview.accessEpoch -le $plan.accessEpoch -or (Test-Path "$($paths.Operator)/renewal.pem") -or
+        $fake.tagWrites -or $fake.policyWrites) { throw 'Unsafe preview.' }
+    $fake.interruptKey=$true
+    $fake.interruptPolicy=$true
+    Reject-McmAccess { Invoke-McmRenewal $plan $paths 540 } '*lost after key rotation*'
+    $intent=Read-OperatorJson "$($paths.Operator)/renewal.json"
+    Reject-McmAccess { Invoke-McmRenewal $plan $paths 540 } '*lost after policy update*'
+    $plan=Invoke-McmRenewal $plan $paths 540
+    $renewed=Read-OperatorJson $paths.Manifest
+    if ($renewed.runId -cne $handoff.runId -or $renewed.lease -cne $lease -or
+        $renewed.mediaSha256 -cne $handoff.mediaSha256 -or $renewed.clientId -cne $handoff.clientId -or
+        $renewed.certificateSha256 -ceq $handoff.certificateSha256 -or $renewed.expiresUtc -ne $intent.newEpoch -or
+        $renewed.expiresUnix -ne $intent.newEpoch -or $plan.accessEpoch -ne $intent.newEpoch -or
+        $fake.policyWrites -ne 1 -or $fake.tagWrites -ne 1 -or (Get-FileHash $workflow).Hash -cne $before -or
+        (Test-Path "$($paths.Operator)/renewal.json") -or (Test-Path "$($paths.Operator)/renewal.pem")) {
+        throw 'Incorrect recovery or journal drift.'
+    }
+    Assert-MatchingObject $fake.policy.properties.policyRule (Get-McmGuard $plan).definition.properties.policyRule 'renewed guard'
+    $handoff=$renewed
+    Connect-McmAgent $handoff $paths
+    Write-Host 'PASS manual renewal, pending-work protection, interruption recovery and checkpoint preservation'
     Stop-McmAccess $plan $paths
     Reject-McmAccess { Remove-McmAccess $plan $ctx $paths } '*yourself*'
     if (!$fake.lab -or $plan.phase -ne 'Revoked') { throw 'Lab must survive revocation.' }

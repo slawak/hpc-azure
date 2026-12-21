@@ -2,7 +2,7 @@
 # Trusted WSL operator checkout only. Stop the agent before changing its handoff.
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [Parameter(Mandatory)][ValidateSet('Prepare','Audit','Revoke','Cleanup')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Prepare','Audit','Renew','Revoke','Cleanup')][string]$Action,
     [Parameter(Mandatory)][string]$SubscriptionId,
     [Parameter(Mandatory)][string]$TenantId,
     [Parameter(Mandatory)][Alias('LabKey')][string]$LeaseId,
@@ -33,10 +33,11 @@ if ($env:AZURE_CONFIG_DIR) {
         throw 'Keep the operator CLI cache outside the entire agent sandbox.'
     }
 }
-if ($PSBoundParameters.ContainsKey('LifetimeMinutes') -and (!$ManualCleanup -or $Action -ne 'Prepare')) {
-    throw 'LifetimeMinutes applies only to Prepare with ManualCleanup.'
+if ($Action -eq 'Renew' -and !$ManualCleanup) { throw 'Only manual labs support Renew.' }
+if ($PSBoundParameters.ContainsKey('LifetimeMinutes') -and (!$ManualCleanup -or $Action -notin 'Prepare','Renew')) {
+    throw 'LifetimeMinutes applies only to Prepare or Renew with ManualCleanup.'
 }
-$preview = $WhatIfPreference -and $ManualCleanup -and $Action -eq 'Prepare'
+$preview = $WhatIfPreference -and $ManualCleanup -and $Action -in 'Prepare','Renew'
 if (!$preview -and !$PSCmdlet.ShouldProcess("rg-$labId in $SubscriptionId",$Action)) { return }
 $script:McmGraphToken = $null
 $lock = if (!$preview) { Enter-LocalHpcLock $paths.Operator }
@@ -81,6 +82,19 @@ try {
                 return
             }
             Start-McmAccess $record $context $paths -Audit:($Action -eq 'Audit')
+        }
+        'Renew' {
+            . "$PSScriptRoot/../Media.ps1"
+            . "$PSScriptRoot/Renew.ps1"
+            $workLock = Enter-LocalHpcLock $paths.Work
+            try {
+                $record = Invoke-McmRenewal $record $paths $LifetimeMinutes -Preview:$preview
+                if ($preview) {
+                    $deadline = [datetimeoffset]::FromUnixTimeSeconds($record.accessEpoch).ToString('u')
+                    $null = $PSCmdlet.ShouldProcess("rg-$labId","Renew manual lab access until $deadline")
+                    return
+                }
+            } finally { $workLock.Dispose() }
         }
         'Revoke' { Stop-McmAccess $record $paths }
         'Cleanup' { Remove-McmAccess $record $context $paths }

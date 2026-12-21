@@ -207,7 +207,8 @@ function Stop-McmAccess($Record,$Paths) {
     catch { $failures += 'role assignment' }
     try { Remove-McmDirectory $Record $Paths }
     catch { $failures += 'Entra application or service principal' }
-    foreach ($file in $Paths.Manifest,$Paths.Certificate,"$($Paths.Operator)/certificate.pem",$Paths.Media) {
+    foreach ($file in $Paths.Manifest,$Paths.Certificate,"$($Paths.Operator)/certificate.pem",$Paths.Media,
+        "$($Paths.Operator)/renewal.pem","$($Paths.Operator)/renewal.json") {
         try {
             if (Test-Path -LiteralPath $file) {
                 $null = Get-OperatorPath $file -OutsideGit

@@ -41,6 +41,19 @@ codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Check
 
 Der Betreiber löscht die Laborgruppe zum selbst gewählten Zeitpunkt. Erst nach dieser Löschung mit `& $access @scope -Action Cleanup -ConfirmLab $labId` die Rollen- und Richtliniendefinitionen entfernen. `Cleanup` verweigert die Ausführung, solange die Gruppe vorhanden ist.
 
+### Zugang im laufenden Labor erneuern
+
+Vor Ablauf des Zertifikats den Controller an einem bestätigten Kontrollpunkt pausieren. Offene Gastbefehle und die temporäre SQL-Freigabe vorher abschließen. Der Betreiber verwendet das bestehende `$scope` mit `ManualCleanup` und denselben Laborschlüssel. Die neue Frist beginnt beim tatsächlichen Aufruf von `Renew`. Die Vorschau prüft den bestehenden Zugang und die Medienfreigabe.
+
+```powershell
+& $access @scope -Action Renew -ConfirmLab $labId -LifetimeMinutes 480 -WhatIf
+& $access @scope -Action Renew -ConfirmLab $labId -LifetimeMinutes 480
+& $access @scope -Action Audit -ConfirmLab $labId
+codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Check
+```
+
+`Renew` ersetzt das Zertifikat derselben Anwendung, aktualisiert die Zeitgrenze der Richtlinie und die Gruppenmarkierung und veröffentlicht die geprüfte Übergabe. Lauf-ID, VM-Zuordnung, Medien, Terraform-State und Fortschritt bleiben erhalten. Bei einem Abbruch nach Anlage von `renewal.json` die Fehlermeldung prüfen und denselben `Renew`-Aufruf wiederholen. Die vorgemerkte Frist und der private Schlüssel bleiben für die Wiederaufnahme erhalten. Keine neue Gruppe erzeugen und das Betreiberjournal nicht entfernen. Erst nach erfolgreichem Audit und `Check` einen neuen Controllerprozess starten und die letzten Gastbelege abgleichen.
+
 ## 2. Neue Laborgruppe mit Löschautomatik freigeben
 
 Die Schritte 1 und 2 der [Infrastrukturanleitung](../../infra/README.md) liefern `$account` und `$lease`. Danach **kein manuelles Terraform Apply** durchführen. Die Gruppe muss leer bleiben. Den ersten erfolgreichen Durchlauf der unabhängigen Löschautomatik und die Verteilung der RBAC-Rechte abwarten. Die Kapazitätsprüfung vor der Freigabe ausführen.
