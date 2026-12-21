@@ -4,6 +4,22 @@
 
 **Ergebnis der statischen Prüfung**. Der Ablauf lässt sich offline zusammenstellen, simulieren und auswerten. Es liegt noch kein Nachweis vor, dass H08 die Tasksequenzen auf realen Windows-Clients ausgeführt hat. Die vorliegenden Messwerte aus [Lauf 07](../docs/experiment-logs/20261220-07/README.md) gelten nur für das dort beschriebene Labor. Für Lauf 08 sind die Jobzahlen Sollwerte.
 
+## Abnahme des WSL-Agenten
+
+[Der Ablauf mit hpc-mcm](agent/README.md) erweitert den Prüfstand um sieben Testsuiten. Die folgenden Ergebnisse stammen aus lokalen Prüfungen. Die Spalte rechts nennt die Nachweise für den ersten Einsatz im Testabo.
+
+| Bereich | Offline geprüft | Im Labor nachweisen |
+|---|---|---|
+| [Sandbox](tests/McmSandbox.Tests.ps1) | Getrennte Verzeichnisse, 69 freigegebene Laufzeitdateien, Manipulation, verbotene Überschneidungen und Starter | Effektive Rechte von Codex unter WSL, Proxy und Provider-Mirror |
+| [Zugang](tests/McmAccess.Tests.ps1) | Kurzlebiges Testzertifikat, simulierte Entra- und ARM-Antworten, Teilausfall beim Entzug | Anmeldung, Sperre von Steuergruppe und Zeitgeber, vollständige Entfernung der Rechte |
+| [Rolle und Policy](tests/McmGuard.Tests.ps1) | 154 Prüfungen mit 98 Aliasen und 36 erlaubten Aktionen, Ablehnung abweichender Objekte und falscher Policy-Nachweise | Aliase und Richtlinie im Abonnement prüfen, Ablehnung genau dieser Zuweisung belegen, echte Provider-Anfragen und unabhängigen Abbau prüfen |
+| [Terraform](tests/McmTerraform.Tests.ps1) | 38 geplante Neuanlagen, simulierte Azure-Rückgaben, abweichende VMs und Netze, Ablehnung von Ersatzoperationen | Plan, Apply, Verify und Destroy mit der eingeschränkten Identität auf leerer Gruppe |
+| [Site](tests/McmSite.Tests.ps1) | Medienbindung, SQL-TLS, Clientfreigabe, Neustartjournal und lokaler SQL-Rechteentzug | Erhöhter RunAs-Kontext, Windows-Signaturketten, SQL-Modul, Site-Rollen, Geräteanmeldung und realer SQL-Entzug nach Ausfall |
+| [Verteilung](tests/McmRollout.Tests.ps1) | Reihenfolge, Ablehnung fehlender Schritte, Zertifikatsprobe, gekürzte oder veränderte Berichte | Zuordnung tatsächlich abgeschlossener Tasksequenzen zu Belegen und Jobs |
+| [Gesamtablauf](tests/McmWorkflow.Tests.ps1) | Vier ZIP-Rundläufe, synthetische Signaturblöcke, echte CMS-Verschlüsselung, verlorene ARM-Antwort, SQL-Abbruch und Wiederaufnahme bis zum Export | Freigegebene Installationsmedien und echte Authenticode-Signaturen, Laufzeit, Kosten und unveränderte Ergebnisse auf den sieben Servern |
+
+Die Terraform-Profiltests liefen lokal mit den optionalen Loopback-Providern. Die [CI](../.github/workflows/validate.yml) prüft den Plan zusätzlich mit den in der Lockdatei gebundenen Providern und simulierten Ressourcen. Keines dieser Verfahren weist die Durchsetzung der Richtlinie in Azure nach.
+
 ## Übernahme aus Lauf 07
 
 | Teil | Wiederverwendet | Änderung und Begründung |
@@ -22,7 +38,7 @@ Der [Abschluss von 07B](../docs/experiment-logs/20261220-07/B/events.csv) belegt
 |---|---|
 | [Terraform](infra/tests/profile.tftest.hcl) | Format, Providerbindung, Validierung und fünf erfolgreiche Tests mit simulierten Providern. Enthalten sind beide Bastion-Varianten und die Ablehnung von fremden, unmarkierten oder abgelaufenen Gruppen. |
 | [Kontingente und Löschung](infra/tests/Lease.Tests.ps1) | Simulierte Kontingente beider VM-Familien und der Region, Budget, SKU-Einschränkungen, Zielgruppe, Timer, Rollen, Abweichungen sowie Abbau bestanden. |
-| [PowerShell](tests/Run.ps1) | Neun isolierte Testgruppen bestanden. Die [CI](../.github/workflows/validate.yml) führt sie auf Windows und Linux aus und prüft die Windows-Skripte zusätzlich mit dem PowerShell-5.1-Parser. |
+| [PowerShell](tests/Run.ps1) | 16 isolierte Testgruppen bestanden unter Linux. Die [CI](../.github/workflows/validate.yml) führt sie auf Windows und Linux aus und prüft die Windows-Skripte zusätzlich mit dem PowerShell-5.1-Parser. |
 | [Inhalt](tests/Package.Tests.ps1) | Lokaler Test mit dem echten 8364-ZIP. SHA-256, 372 Archiveinträge und sieben Komponenten in der Basissuite geprüft. Das Laborpaket ließ sich bauen und in der Vorschau lesen. Veränderte Skripte und Pläne sowie zusätzliche Dateien wurden abgewiesen. |
 | [SQL](tests/Sql.Tests.ps1) | Hashes des DBA-Skripts und von vier SQL-Dateien stimmen mit dem Vollmedium überein. ScriptDom hat die vier Dateien und 38 unterschiedliche SQL-Batches mit der SQL-Server-2022-Grammatik akzeptiert. Rechte, Zielbindung und Fehlerfälle wurden simuliert. |
 | [Zertifikate](tests/Cert.Tests.ps1) | Lokale Schlüssel, Anträge, ausgestellte Testzertifikate, CMS, Sperrlisten und Zuordnung der Belege geprüft. CA-Dienst und Windows-Speicher wurden für diesen Ablauf simuliert. |

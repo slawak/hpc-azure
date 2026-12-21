@@ -40,7 +40,12 @@ foreach ($doc in Get-ChildItem "$PSScriptRoot/.." -Recurse -Filter '*.md' -File 
 }
 Write-Host "PASS parsed $examples PowerShell examples and checked $links relative links."
 $suites = @($scripts | Where-Object { $_.Name -like '*.Tests.ps1' -or $_.Name -eq 'Test-Orchestration.ps1' } | Sort-Object Name)
-if ($suites.Count -lt 9) { throw 'Missing Run 08 tests.' }
+if (@($suites | Where-Object DirectoryName -EQ $PSScriptRoot).Count -lt 13) {
+    throw 'Expected at least 13 suites under mcm/tests.'
+}
+foreach ($required in 'Lease.Tests.ps1','Site.Tests.ps1','Test-Orchestration.ps1') {
+    if ($required -notin $suites.Name) { throw "Missing Run 08 suite $required." }
+}
 foreach ($suite in $suites) {
     $options = @()
     if ($MediaPath -and $suite.Name -in 'Sql.Tests.ps1','Package.Tests.ps1') { $options += @('-MediaPath',$MediaPath) }

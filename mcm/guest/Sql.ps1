@@ -106,16 +106,34 @@ function Invoke-McmDatabaseMedia {
         if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(,|$)') {
             throw 'Unexpected DBA signature.'
         }
-        # https://learn.microsoft.com/en-us/powershell/module/sqlserver/invoke-sqlcmd?view=sqlserver-ps
-        Import-Module SqlServer -MinimumVersion '22.0' -MaximumVersion '22.999.999.999' -ErrorAction Stop
-        if ((Get-Command Invoke-Sqlcmd).Source -ne 'SqlServer') { throw 'SQL module mismatch.' }
-        $PSDefaultParameterValues = @{
-            'Invoke-Sqlcmd:Encrypt'='Mandatory'
-            'Invoke-Sqlcmd:AbortOnError'=$true
-            'Invoke-Sqlcmd:QueryTimeout'=180
+        # Noninteractive AllSigned cannot answer an unknown-publisher prompt.
+        # Trust only the leaf of the hash-pinned, valid Microsoft script, for
+        # this client identity. Leave pre-existing publisher trust untouched.
+        # https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_signing
+        $store = [Security.Cryptography.X509Certificates.X509Store]::new('TrustedPublisher','CurrentUser')
+        $added = $false
+        try {
+            if ((Get-ExecutionPolicy) -eq 'AllSigned') {
+                $store.Open('ReadWrite')
+                if (!$store.Certificates.Contains($sig.SignerCertificate)) {
+                    $store.Add($sig.SignerCertificate)
+                    $added = $true
+                }
+            }
+            # https://learn.microsoft.com/en-us/powershell/module/sqlserver/invoke-sqlcmd?view=sqlserver-ps
+            Import-Module SqlServer -MinimumVersion '22.0' -MaximumVersion '22.999.999.999' -ErrorAction Stop
+            if ((Get-Command Invoke-Sqlcmd).Source -ne 'SqlServer') { throw 'SQL module mismatch.' }
+            $PSDefaultParameterValues = @{
+                'Invoke-Sqlcmd:Encrypt'='Mandatory'
+                'Invoke-Sqlcmd:AbortOnError'=$true
+                'Invoke-Sqlcmd:QueryTimeout'=180
+            }
+            & $scriptPath -ServerInstance 'lpc:SQL01' -HpcSetupUser 'HPCLAB\hpcsetup' `
+                -HeadNodeList @('HPCLAB\HN01$') -Force -Confirm:$false *> $null
+        } finally {
+            try { if ($added) { $store.Remove($sig.SignerCertificate) } }
+            finally { $store.Close() }
         }
-        & $scriptPath -ServerInstance 'lpc:SQL01' -HpcSetupUser 'HPCLAB\hpcsetup' `
-            -HeadNodeList @('HPCLAB\HN01$') -Force -Confirm:$false *> $null
     } catch { throw 'HPC SQL media, module or DBA execution failed. Inspect SQL01 locally.' }
     finally { Remove-Item -LiteralPath $media -Recurse -Force -ErrorAction Stop }
 }

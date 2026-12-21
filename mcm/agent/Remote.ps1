@@ -1,0 +1,177 @@
+# WSL. Scope is five joined members. Forest and authority keep their own Run 07
+# adapters. No public script, run-as identity, filesystem path or URI parameters.
+# https://learn.microsoft.com/azure/virtual-machines/windows/run-command-managed
+function Get-McmRemoteIdentity([string]$Node,[string]$Action) {
+    if ($Node -cnotin 'CM01','SQL01','HN01','CN01','CN02') { throw 'Unexpected site target.' }
+    if ($Action -cin 'Bootstrap','Boot','Publisher') { return 'SYSTEM' }
+    if ($Action -ceq 'Media' -and $Node -in 'CM01','SQL01') { return 'SYSTEM' }
+    if ($Node -eq 'CM01' -and $Action -cin 'Sql','Prerequisites','Site','Boundary','Validate','Shares',
+        'StageInbox','ImportDrop','Package','Rollout','Export','ReadResult') { return 'HPCLAB\McmAdmin' }
+    if ($Node -eq 'SQL01' -and $Action -cin 'Sql','SqlTls','EnableSqlInit','RevokeSqlInit') { return 'SQL01\hpclabadmin' }
+    if (($Node -ne 'CM01' -and $Action -ceq 'Client') -or ($Node -eq 'HN01' -and $Action -ceq 'PinSqlTls')) { return 'SYSTEM' }
+    throw 'Action is not authorized on this host.'
+}
+
+function Get-McmMemberUri($Context,[string]$Node) {
+    $lab=$Context.Lab
+    Assert-McmInventory $lab
+    if ($lab.subscription_id -ne $Context.Manifest.subscriptionId -or $lab.lab_id -cne $Context.Manifest.labId -or
+        $Node -cnotin 'CM01','SQL01','HN01','CN01','CN02') { throw 'Deployment does not match the lease.' }
+    "https://management.azure.com/subscriptions/$($lab.subscription_id)/resourceGroups/$($lab.resource_group)/providers/Microsoft.Compute/virtualMachines/$($lab.vm_names.$Node)"
+}
+
+function Get-McmSupportFiles($Node) {
+    $names=@(
+        'site/Initialize-Site.ps1','site/Site.Common.ps1','site/Site.Sql.ps1','site/Site.ConfigurationManager.ps1'
+        'agent/site/Site.ps1'
+        if ($Node -eq 'CM01') {
+            'common/Plan.ps1','common/Content.ps1','agent/rollout/Rollout.ps1','pki/Import-CertDrop.ps1'
+            'orchestration/Checks.ps1','orchestration/Export-McmResults.ps1','orchestration/Invoke-McmRollout.ps1'
+            'orchestration/Provider.ps1','orchestration/Rollout.ps1','orchestration/Shares.ps1'
+        }
+    )
+    $files=[ordered]@{}
+    foreach ($name in $names) {
+        $text=[IO.File]::ReadAllText("$PSScriptRoot/../$name")
+        $bytes=[Text.Encoding]::Unicode.GetPreamble() + [Text.Encoding]::Unicode.GetBytes($text)
+        $files["mcm/$name"]=[Convert]::ToBase64String($bytes)
+    }
+    $files
+}
+
+function New-McmGuestSource($Request) {
+    $bytes=[Text.Encoding]::UTF8.GetBytes(($Request | ConvertTo-Json -Compress -Depth 12))
+    $buffer=[IO.MemoryStream]::new()
+    try {
+        $zip=[IO.Compression.GZipStream]::new($buffer,[IO.Compression.CompressionMode]::Compress,$true)
+        try { $zip.Write($bytes) } finally { $zip.Dispose() }
+        $encoded=[Convert]::ToBase64String($buffer.ToArray())
+    } finally { $buffer.Dispose() }
+    # The only private payloads here are already encrypted for a pinned guest key.
+    $source=@(
+        'Set-StrictMode -Version Latest'
+        '$ErrorActionPreference="Stop"'
+        '$WarningPreference=$ProgressPreference=$InformationPreference="SilentlyContinue"'
+        if ($Request.Action -in 'Bootstrap','Media') { [IO.File]::ReadAllText("$PSScriptRoot/../../src/guest/Main.ps1") }
+        [IO.File]::ReadAllText("$PSScriptRoot/Guest.ps1")
+        '$packed=[IO.MemoryStream]::new([Convert]::FromBase64String("'+$encoded+'"))'
+        @'
+try {
+    $stream=[IO.Compression.GZipStream]::new($packed,[IO.Compression.CompressionMode]::Decompress)
+    $reader=[IO.StreamReader]::new($stream,[Text.Encoding]::UTF8)
+    try { $req=$reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+    $result=Invoke-McmGuest $req
+    if ($null -eq $result -or $result -is [array]) { throw 'Missing or ambiguous response.' }
+    $json=@{id=$req.Id;node=$req.Node;action=$req.Action;data=$result} | ConvertTo-Json -Compress -Depth 10
+    $encoded=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+    if ($encoded.Length -gt 3850) { throw 'Result exceeds Run Command limit.' }
+    Write-Output ("MCM_RESULT:"+$encoded)
+} catch {
+    Write-Output ("MCM_ERROR:line={0} type={1}" -f $_.InvocationInfo.ScriptLineNumber,$_.Exception.GetType().Name)
+    exit 1
+} finally { $packed.Dispose() }
+'@
+    ) -join [Environment]::NewLine
+    if ([Text.Encoding]::UTF8.GetByteCount($source) -gt 1MB) { throw 'Review oversized Run Command.' }
+    $source
+}
+
+function Read-McmAnswer($View,$Intent) {
+    $text=[string]$View.PSObject.Properties['output']?.Value
+    if ($View.executionState -ne 'Succeeded' -or $View.exitCode -ne 0) {
+        $reason=[regex]::Match($text,'MCM_ERROR:line=\d+ type=\w+').Value
+        throw "Command failed on $($Intent.Node) in $($Intent.Action). $reason Inspect private logs."
+    }
+    $match=[regex]::Match($text,'(?m)^MCM_RESULT:([A-Za-z0-9+/]+(?:\r?\n[A-Za-z0-9+/]+)*={0,2})\s*\z')
+    if (!$match.Success) { throw 'Truncated Run Command result.' }
+    try { $message=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($match.Groups[1].Value)) | ConvertFrom-Json }
+    catch { throw 'Malformed Run Command result.' }
+    if ($message.id -cne $Intent.Id -or $message.node -cne $Intent.Node -or $message.action -cne $Intent.Action -or
+        $null -eq $message.data -or $message.data -is [array]) { throw 'Foreign Run Command result.' }
+    $message.data
+}
+
+# Only dictionary order is insignificant. Keep array order, spelling and types.
+function ConvertTo-McmStableValue($Value) {
+    if ($Value -is [System.Collections.IDictionary]) {
+        $ordered=[ordered]@{}
+        $keys=[string[]]@($Value.Keys)
+        [array]::Sort($keys,[StringComparer]::Ordinal)
+        foreach ($key in $keys) { $ordered[$key]=ConvertTo-McmStableValue $Value[$key] }
+        return $ordered
+    }
+    if ($Value -is [array]) {
+        $items=@(foreach ($entry in $Value) { ConvertTo-McmStableValue $entry })
+        return ,$items
+    }
+    return $Value
+}
+
+function Invoke-McmRemote {
+    param($Context,[string]$Node,[string]$Action,[System.Collections.IDictionary]$Payload=@{},[switch]$PollOnly)
+    $identity=Get-McmRemoteIdentity $Node $Action
+    $vmUri=Get-McmMemberUri $Context $Node
+    $arm=@{Subscription=$Context.Manifest.subscriptionId}
+    $ttl=[long]$Context.Manifest.expiresUtc - [datetimeoffset]::UtcNow.ToUnixTimeSeconds()
+    if ($ttl -lt 180) { throw 'Access expiry too close for a guest command.' }
+    $vm=Invoke-LabArm @arm -Method GET -Uri ($vmUri+'?api-version=2025-04-01')
+    if ($vm.properties.vmId -ne $Context.Lab.vm_ids.$Node -or $vm.properties.osProfile.computerName -ine $Node -or
+        $vm.properties.provisioningState -ne 'Succeeded') { throw 'Unready or replaced member.' }
+    $pending=Join-Path $Context.Paths.Work "pending-$Node.json"
+    $request=[ordered]@{RunId=$Context.Manifest.runId;LabId=$Context.Manifest.labId;Node=$Node;Action=$Action;Identity=$identity;Payload=$Payload}
+    $digest=Get-McmDigest ([Text.Encoding]::UTF8.GetBytes((ConvertTo-McmStableValue $request | ConvertTo-Json -Depth 12 -Compress)))
+    $existing=Test-Path -LiteralPath $pending
+    if ($PollOnly -and (!$existing -or $Action -cnotin 'EnableSqlInit','ReadResult')) {
+        throw 'Missing or invalid recovery target.'
+    }
+    if ($existing) {
+        $intent=Get-Content -Raw -LiteralPath $pending | ConvertFrom-Json
+        # The result of an interrupted read is discarded. Export will request new metadata.
+        $discardRead=$PollOnly -and $Action -ceq 'ReadResult'
+        if ((!$discardRead -and $intent.Hash -cne $digest) -or $intent.Id -cnotmatch '^[0-9a-f]{32}\z' -or
+            $intent.Node -cne $Node -or $intent.Action -cne $Action) { throw "Reconcile pending command on $Node." }
+    } else {
+        $intent=@{Id=[guid]::NewGuid().ToString('N');Node=$Node;Action=$Action;Hash=$digest}
+    }
+    $uri="$vmUri/runCommands/hpc-mcm-$($intent.Id)?api-version=2025-04-01"
+    if (!$existing) {
+        $request.Id=$intent.Id
+        if ($Action -eq 'Media') {
+            $recipient=$Context.State.Transport[$Node]
+            $request.Payload=@{Envelope=Protect-LabPayload $recipient.Der $Payload;Recipient=$recipient.Pin}
+        }
+        $props=@{
+            source=@{script=New-McmGuestSource $request}
+            asyncExecution=$true;timeoutInSeconds=[math]::Min([long]5400,($ttl-60))
+        }
+        if ($identity -ne 'SYSTEM') {
+            $props.runAsUser=$identity
+            $props.runAsPassword=if ($Node -eq 'CM01') { $Context.Credentials.mcm_admin_password } else { $Context.Credentials.vm_passwords.SQL01 }
+            if ($props.runAsPassword.Length -lt 20) { throw 'Invalid RunAs credential.' }
+        }
+        $file=[IO.File]::Open($pending,'CreateNew','Write','None')
+        try { $file.Write([Text.Encoding]::UTF8.GetBytes(($intent | ConvertTo-Json -Compress))) } finally { $file.Dispose() }
+        $null=Invoke-LabArm @arm -Method PUT -Uri $uri -Body @{location='swedencentral';properties=$props}
+    }
+    # Reconciliation polls only this named command, including after a lost PUT response.
+    $deadline=[datetimeoffset]::UtcNow.AddSeconds([math]::Min([long]5500,($ttl-30)))
+    do {
+        Start-Sleep -Seconds 8
+        $entry=Invoke-LabArm @arm -Method GET -Uri ($uri+'&$expand=instanceView') -AllowMissing
+        if (!$entry) {
+            if ($existing) { throw 'Recorded Run Command is missing. Check activity log before continuing.' }
+            continue
+        }
+        if ($entry.properties.provisioningState -in 'Failed','Canceled') { throw 'Command provisioning failed. Check identity and Secondary Logon.' }
+        $view=$entry.properties.PSObject.Properties['instanceView']?.Value
+        if (!$view -or $view.executionState -in 'Pending','Creating','Running','Unknown') { continue }
+        if ($view.executionState -notin 'Succeeded','Failed') { throw 'Unconfirmed guest completion. Preserve pending record.' }
+        try { return Read-McmAnswer $view $intent }
+        finally {
+            Remove-Item -LiteralPath $pending -Force
+            try { $null=Invoke-LabArm @arm -Method DELETE -Uri $uri -AllowMissing }
+            catch { Write-Warning "Review remaining completed Run Command on $Node." }
+        }
+    } while ([datetimeoffset]::UtcNow -lt $deadline)
+    throw 'Command timed out. Pending record retained.'
+}

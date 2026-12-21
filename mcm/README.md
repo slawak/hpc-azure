@@ -4,7 +4,14 @@ Mit `McmStandard24` prüfst du, ob sich **HPC Pack 2019 Update 3, Build 6.3.8364
 
 **Stand vor dem ersten Azure-Lauf**. Paketbau, Tasksequenzen und Auswertung sind offline geprüft. Die [Abnahmeliste](Review.md) trennt diese Ergebnisse von den offenen Prüfungen auf Windows. Ein In-place-Update von 8363 ist ein eigener Testfall. Hier kommt ausschließlich das 8364-Vollmedium zum Einsatz.
 
-## Wie der Lauf funktioniert
+## Ausführungsweg wählen
+
+- **[WSL-Agent mit eigenem Profil hpc-mcm](agent/README.md)**. Der Betreiber gibt Medien, Budget, Laborgruppe und befristete Rechte frei. Der Agent baut die Umgebung ohne Bastion auf, steuert die Site, prüft die Ergebnisse und entfernt die Arbeitsressourcen. Der Betreiber kontrolliert den Entzug und den endgültigen Abbau.
+- **Manueller Betrieb**. Die folgenden Abschnitte beschreiben die einzelnen Arbeiten im Betreiberterminal und auf den Windows-Servern. Sie erklären auch die Schritte, die der Agent übernimmt.
+
+Je Versuch nur einen Weg wählen. Die Server, das [Paketformat](common/Package.ps1), die Tasksequenzen und die Abnahmekriterien sind gemeinsam.
+
+## Wie der manuelle Lauf funktioniert
 
 1. Der Betreiber stellt sieben Windows-Server mit Terraform bereit. Eine eigenständige Azure Logic App überwacht den Löschtermin der Laborgruppe.
 2. Der Betreiber richtet die Domäne, die beiden SQL-Instanzen, die Site H08 und vier Clients ein. Die CA bleibt außerhalb der Domäne.
@@ -20,7 +27,7 @@ Mit `McmStandard24` prüfst du, ob sich **HPC Pack 2019 Update 3, Build 6.3.8364
 | HN01 | Head Node, Scheduler und Zugriff auf SQL01 | Ja | 4 |
 | CN01 und CN02 | Zwei Compute-Knoten | Ja | 2 × 4 |
 
-Der direkte [PowerShell-Weg](../README.md) bleibt separat nutzbar. Lauf 08 nutzt seinen eigenen Terraform-State, eigene Ressourcen und eigene Journale. Für diesen Lauf weder `Invoke-Lab.ps1` noch den Zugang von `VisualStudio50` verwenden. Der Betreiber behält die Azure-Rechte. Der Test erweitert keine Agentenrolle.
+Der direkte [PowerShell-Weg](../README.md) bleibt separat nutzbar. Lauf 08 nutzt seinen eigenen Terraform-State, eigene Ressourcen und eigene Journale. Für diesen Lauf weder `Invoke-Lab.ps1` noch den Zugang von `VisualStudio50` verwenden. Die Rollen aus Lauf 06/07 bleiben unverändert. Für die automatisierte Variante vergibt der Betreiber einen [eigenen, befristeten Zugang](agent/access/Access.md).
 
 ## 1. Vor dem Start
 

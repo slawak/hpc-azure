@@ -1,5 +1,7 @@
 # H08 als isolierte Configuration-Manager-Site einrichten
 
+Für den [automatisierten Site-Aufbau ohne Bastion](../agent/site/Site.md) die [Medienfreigabe](../agent/Media.md) verwenden. Die folgenden Anweisungen beschreiben den manuellen Betrieb.
+
 Der Betreiber führt die folgenden Phasen **vor** den Tasksequenzen aus. Es gibt keinen Client Push, keine Erweiterung des AD-Schemas und keinen Zugriff auf eine produktive Site. Das Labor nutzt die [Evaluierung von Configuration Manager Current Branch](https://www.microsoft.com/en-us/evalcenter/download-microsoft-endpoint-configuration-manager), die eigene Site-Datenbank `CM_H08` auf CM01 und eine leere SQL-Instanz auf SQL01. Die sieben HPC-Datenbanken entstehen später ausschließlich in der SQL01-Tasksequenz.
 
 ## 1. Zugang und Medien

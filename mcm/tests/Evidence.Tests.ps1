@@ -108,6 +108,7 @@ function New-Fixture([bool]$Rollback, [bool]$Retire) {
     }
     return @{SourcePath=$source;LedgerPath=$ledger;ExpectedRevision=$revision}
 }
+if ($MyInvocation.InvocationName -eq '.') { return } # Also used by the agent transfer tests.
 try {
     foreach ($case in @(
         @{rollback=$true;retire=$false;jobs=18;tasks=94;boots=12}

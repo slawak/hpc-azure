@@ -1,0 +1,281 @@
+#requires -Version 7.4
+# Offline-only. Real lease model and key pair, fake Graph, RBAC, CLI and ARM.
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+. "$PSScriptRoot/../infra/Lease.ps1"
+. "$PSScriptRoot/../agent/sandbox/Sandbox.ps1"
+. "$PSScriptRoot/../agent/access/Agent.ps1"
+. "$PSScriptRoot/../agent/access/Directory.ps1"
+. "$PSScriptRoot/../agent/access/Guard.ps1"
+. "$PSScriptRoot/../agent/access/Lifecycle.ps1"
+
+function Reject-McmAccess([scriptblock]$Test,$Pattern) {
+    try { $null = & $Test } catch {
+        if ($_.Exception.Message -like $Pattern) { return }
+        throw
+    }
+    throw "Expected access rejection matching $Pattern."
+}
+
+$uid = [guid]::NewGuid().ToString()
+$tid = [guid]::NewGuid().ToString()
+$lease = [guid]::NewGuid().ToString()
+$grant = [guid]::NewGuid().ToString()
+$until = [datetimeoffset]::UtcNow.AddHours(2).ToUnixTimeSeconds()
+$ctx = Get-McmLease $uid $tid $lease $until $grant
+$plan = New-McmAccessRecord $tid $uid $lease $until $grant ('A'*64)
+Assert-McmAccessRecord $plan $tid $uid $lease
+Reject-McmAccess { Assert-McmAccessRecord $plan $uid $tid $lease } '*different or invalid*'
+$bad = $plan.Clone()
+$bad.role = $bad.grant
+Reject-McmAccess { Assert-McmAccessRecord $bad $tid $uid $lease } '*Duplicate*'
+$ids = $plan.Clone()
+foreach ($id in 'clientId','principalId','applicationId') { $ids[$id] = [guid]::NewGuid().ToString() }
+$sample = New-McmAgentManifest $ids ('B'*64)
+$guardPaths = Get-McmGuardPaths $ids
+if ($sample.accessResourceIds[0] -cne $guardPaths.Assignments.Group.id -or
+    $sample.accessResourceIds[1] -cne $guardPaths.Guard) { throw 'Operator and agent scopes differ.' }
+if ($sample.expiresUtc -ne $until-900 -or $sample.accessResourceIds.Count -ne 2) { throw 'Incorrect agent deadline or scope.' }
+foreach ($key in 'runId','labId','lease','resourceGroup','grant','profile','certificateSha256','mediaSha256') {
+    $changed = $sample.Clone()
+    $changed[$key]='foreign'
+    Reject-McmAccess { Assert-McmAgentManifest $changed } '*'
+}
+$changed=$sample.Clone()
+$changed.expiresUtc = $until
+Reject-McmAccess { Assert-McmAgentManifest $changed } '*expired*'
+$changed.expiresUtc = [datetimeoffset]::UtcNow.AddMinutes(-1).ToUnixTimeSeconds()
+$changed.expiresUnix = $changed.expiresUtc+900
+Reject-McmAccess { Assert-McmAgentManifest $changed } '*expired*'
+
+$fake = @{
+    app=$null; sp=$null; guard=$false; control=$true; lab=$true
+    run=$true; excess=$false; deny='AuthorizationFailed'; denied=403; canary=$false
+    revokeError=$false; wrongSp=$false; role=$false; wrongCache=$false; wrongTag=$false
+    probes=0; cli=0; graphPosts=0; interruptApp=$true; interruptPrincipal=$true
+}
+function Invoke-McmAgentCli([string[]]$Arguments) {
+    switch ($Arguments[0]) {
+        login {
+            if ($Arguments -notcontains '--service-principal' -or $Arguments -notcontains '--certificate' -or
+                $Arguments -notcontains $paths.Certificate -or $Arguments -notcontains $handoff.clientId -or
+                $Arguments -notcontains $tid -or $Arguments -contains '--password') { throw 'Wrong login arguments.' }
+            $fake.cli++
+        }
+        account {
+            switch ($Arguments[1]) {
+                set { if ($Arguments -notcontains $uid) { throw 'Wrong Azure subscription.' } }
+                show {
+                    @{environmentName='AzureCloud'; tenantId=$tid; id=$uid; state='Enabled'
+                        user=@{type=if ($fake.wrongCache) {'user'} else {'servicePrincipal'}; name=$handoff.clientId}
+                    } | ConvertTo-Json
+                }
+                'get-access-token' { 'synthetic-only' }
+                default { throw 'Unexpected CLI account command.' }
+            }
+        }
+        default { throw 'Unexpected CLI operation.' }
+    }
+}
+function Invoke-WebRequest {
+    param($Uri,$Method,$Token,$MaximumRedirection)
+    if ($Method -ne 'GET' -or $Token -isnot [securestring] -or $MaximumRedirection -ne 0) { throw 'Unsafe probe.' }
+    if ($Uri -in @("https://management.azure.com$($ctx.Paths.Control)?api-version=2022-09-01",
+        "https://management.azure.com$($ctx.WorkflowId)?api-version=2019-05-01")) {
+        $fake.probes++
+        return @{StatusCode=$fake.denied;Content=(@{error=@{code=$fake.deny}} | ConvertTo-Json)}
+    }
+    if ($Uri -ne "https://management.azure.com$($ctx.Paths.Lab)?api-version=2022-09-01") { throw 'Unknown probe.' }
+    $tags = $ctx.Paths.Marker.Clone()
+    if ($fake.wrongTag) { $tags.hpcLab='foreign' }
+    @{StatusCode=200; Content=(@{id=$ctx.Paths.Lab; properties=@{provisioningState='Succeeded'}
+        location='swedencentral';tags=$tags} | ConvertTo-Json)}
+}
+$env:ARM_SUBSCRIPTION_ID=$uid
+$env:ARM_TENANT_ID=$tid
+$env:ARM_CLIENT_ID=$sample.clientId
+Assert-McmAgentBoundary $sample
+if ($fake.probes -ne 2) { throw 'Expected two negative probes.' }
+foreach ($value in 200,404,500) {
+    $fake.denied=$value
+    Reject-McmAccess { Assert-McmAgentBoundary $sample } '*explicit authorization*'
+}
+$fake.denied=403
+$fake.deny='RequestDisallowedByPolicy'
+Reject-McmAccess { Assert-McmAgentBoundary $sample } '*explicit authorization*'
+$fake.deny='AuthorizationFailed'
+$fake.wrongTag=$true
+Reject-McmAccess { Assert-McmAgentBoundary $sample } '*marker drift*'
+$fake.wrongTag=$false
+Write-Host 'PASS isolated agent expiry, scope, positive lab read and explicit denials on both control targets'
+if (!$IsLinux) { Write-Host 'SKIP WSL operator and Linux file permission tests.'; return }
+
+function Invoke-McmGraph {
+    param($Method,$Path,$Body,[switch]$Optional)
+    switch -Wildcard ("$Method $Path") {
+        'GET /applications[?]*' { return @{value=@($fake.app | Where-Object { $_ })} }
+        'POST /applications' {
+            $fake.graphPosts++
+            $fake.app=$Body.Clone()
+            $fake.app.id=[guid]::NewGuid().ToString()
+            $fake.app.appId=[guid]::NewGuid().ToString()
+            $fake.app.requiredResourceAccess=@()
+            $fake.app.passwordCredentials=@()
+            $fake.app.keyCredentials=@()
+            if ($fake.interruptApp) {
+                $fake.interruptApp=$false
+                throw 'Response lost after application creation.'
+            }
+            return $fake.app
+        }
+        'GET /applications/*/federatedIdentityCredentials' { return @{value=@()} }
+        'GET /applications/*' { return $fake.app }
+        'PATCH /applications/*' {
+            if (!$fake.guard -or $Body.keyCredentials.Count -ne 1 -or $Body.keyCredentials[0].key -like '*PRIVATE KEY*') {
+                throw 'Premature or unsafe publication.'
+            }
+            $fake.app.keyCredentials=$Body.keyCredentials
+            return
+        }
+        'DELETE /applications/*' { $fake.app=$null; return }
+        'GET /servicePrincipals[?]*' { return @{value=@($fake.sp | Where-Object { $_ })} }
+        'POST /servicePrincipals' {
+            $fake.graphPosts++
+            $fake.sp=@{id=[guid]::NewGuid().ToString(); appId=$Body.appId; servicePrincipalType='Application'
+                keyCredentials=@(); passwordCredentials=@(); appOwnerOrganizationId=$tid; accountEnabled=$true}
+            if ($fake.interruptPrincipal) {
+                $fake.interruptPrincipal=$false
+                throw 'Response lost after principal creation.'
+            }
+            return $fake.sp
+        }
+        'GET /servicePrincipals/*/memberOf' { return @{value=@()} }
+        'GET /servicePrincipals/*/appRoleAssignments' { return @{value=@()} }
+        'GET /servicePrincipals/*' { return $fake.sp }
+        'DELETE /servicePrincipals/*' { $fake.sp=$null; return }
+        default { throw "Unexpected Graph request $Method $Path." }
+    }
+}
+
+function Assert-McmSource { }
+function Assert-McmMedia { }
+function Get-McmCapacity { }
+function New-McmGuard($Record) {
+    if (!$fake.canary) { throw 'Synthetic canary failed.' }
+    $fake.guard=$true
+}
+function Assert-McmGuard($Record) { if (!$fake.guard) { throw 'Guard not ready.' } }
+function Revoke-McmGuard($Record) {
+    if ($fake.revokeError) { throw 'Simulated RBAC outage.' }
+    $fake.guard=$false
+}
+function Remove-McmGuard($Record) {
+    if ($fake.lab -or $fake.guard) { throw 'Guard removed too early.' }
+}
+function Get-McmWatchdog($Context) {
+    $Context.Plan.watchdogId=$grant
+    @{id=$Context.WorkflowId;properties=@{version='100'}}
+}
+function Assert-VS50Assignment { }
+function Assert-VS50Role { }
+function Invoke-AdminArm {
+    param($Method,$Path,$Version,[switch]$Optional,$PrincipalFilter)
+    if ($Method -ne 'GET') { throw 'Unexpected ARM operation.' }
+    if ($Path -in $ctx.Paths.Lab,$ctx.Paths.Control) {
+        if (($Path -eq $ctx.Paths.Lab -and !$fake.lab) -or ($Path -eq $ctx.Paths.Control -and !$fake.control)) { return }
+        return @{id=$Path;tags=$ctx.Paths.Marker;location='swedencentral';properties=@{provisioningState='Succeeded'}}
+    }
+    if ($Path -eq "$($ctx.Paths.Lab)/resources") {
+        if ($fake.excess) { return @{value=@(@{id='foreign'})} }
+        return @{value=@()}
+    }
+    if ($Path -eq "$($ctx.Paths.Subscription)/providers/Microsoft.Authorization/roleAssignments") { return @{value=@(@{})} }
+    if ($Path -in $ctx.Binding.grant,$ctx.Binding.role) { if ($fake.control) { return @{} }; return }
+    if ($Path -eq "$($ctx.WorkflowId)/runs") {
+        $status=if ($fake.run) {'Succeeded'} else {'Failed'}
+        return @{value=@(@{properties=@{workflow=@{id="$($ctx.WorkflowId)/versions/100"}
+            status=$status;startTime=[datetimeoffset]::UtcNow.AddMinutes(-2)}})}
+    }
+    throw "Unexpected ARM request $Path."
+}
+function Remove-AdminObject($Path,$Version) {
+    if ($Path -ne $ctx.Paths.Lab -or $fake.guard -or $fake.excess) { throw 'Unsafe removal.' }
+    $fake.lab=$false
+}
+
+$root=[IO.Directory]::CreateTempSubdirectory('access-mcm08-').FullName
+$paths=@{Operator="$root/operator";Control="$root/operator/control.json";Auth="$root/auth";Scratch=$root
+    Work="$root/work"; Source="$root/source"; Handoff="$root/handoff"; Media="$root/handoff/media.json"
+    Manifest="$root/handoff/agent.json";Certificate="$root/handoff/certificate.pem"}
+try {
+    foreach ($dir in $paths.Auth,$paths.Work,$paths.Handoff,$paths.Operator) { New-OperatorDirectory $dir }
+    Write-LocalHpcFile $paths.Media '{}'
+    $plan.mediaSha256=(Get-FileHash $paths.Media).Hash
+    $fake.run=$false
+    Reject-McmAccess { Start-McmAccess $plan $ctx $paths } '*successful run*'
+    $fake.run=$true
+    $fake.excess=$true
+    Reject-McmAccess { Start-McmAccess $plan $ctx $paths } '*empty*'
+    if ($fake.graphPosts) { throw 'Unsafe identity creation.' }
+    $fake.excess=$false
+    Write-LocalHpcFile "$($paths.Work)/local-hpc.lock" 'foreign'
+    Reject-McmAccess { Start-McmAccess $plan $ctx $paths } '*empty private work*'
+    Remove-Item -LiteralPath "$($paths.Work)/local-hpc.lock"
+    $probeLock=Enter-LocalHpcLock $paths.Work
+    $probeLock.Dispose()
+    Reject-McmAccess { Start-McmAccess $plan $ctx $paths } '*lost after application*'
+    $plan=Read-OperatorJson $paths.Control
+    Assert-McmAccessRecord $plan $tid $uid $lease
+    $fake.app.notes='foreign'
+    Reject-McmAccess { Start-McmAccess $plan $ctx $paths } '*Ambiguous*'
+    $fake.app.notes=$plan.marker
+    Reject-McmAccess { Start-McmAccess $plan $ctx $paths } '*lost after principal*'
+    $plan=Read-OperatorJson $paths.Control
+    Assert-McmAccessRecord $plan $tid $uid $lease
+    Reject-McmAccess { Start-McmAccess $plan $ctx $paths } '*canary*'
+    if ((Test-Path $paths.Certificate) -or (Test-Path $paths.Manifest) -or $fake.app.keyCredentials.Count) {
+        throw 'Credential published before guard.'
+    }
+    $fake.canary=$true
+    $plan=Read-OperatorJson $paths.Control
+    Assert-McmAccessRecord $plan $tid $uid $lease
+    $fake.app.keyCredentials=@(@{key='foreign'})
+    Reject-McmAccess { Start-McmAccess $plan $ctx $paths } '*Unexpected credential before grant*'
+    if ($fake.guard) { throw 'Grant for a foreign credential.' }
+    $fake.app.keyCredentials=@()
+    Start-McmAccess $plan $ctx $paths
+    if ($plan.phase -ne 'Active' -or $fake.graphPosts -ne 2) { throw 'Principal creation was not idempotent.' }
+    $handoff=Read-OperatorJson $paths.Manifest
+    $env:AZURE_CONFIG_DIR=$paths.Auth
+    $env:TMPDIR=$paths.Scratch
+    Connect-McmAgent $handoff $paths
+    $fake.wrongCache=$true
+    Reject-McmAccess { Connect-McmAgent $handoff $paths } '*Unexpected agent login*'
+    $fake.wrongCache=$false
+    $fake.excess=$true
+    Start-McmAccess $plan $ctx $paths -Audit
+    $fake.app.passwordCredentials=@('unexpected')
+    Reject-McmAccess { Start-McmAccess $plan $ctx $paths -Audit } '*application settings*'
+    $fake.app.passwordCredentials=@()
+    $fake.app.displayName='renamed'
+    Write-LocalHpcFile $paths.Media '{"foreign":true}'
+    $fake.revokeError=$true
+    Reject-McmAccess { Stop-McmAccess $plan $paths } '*role assignment*'
+    if ($fake.app -or $fake.sp -or (Test-Path $paths.Certificate) -or (Test-Path $paths.Manifest) -or
+        !(Test-Path $paths.Media) -or $plan.phase -ne 'Revoking') {
+        throw 'Incomplete independent revocation.'
+    }
+    Write-LocalHpcFile $paths.Media '{}'
+    $fake.revokeError=$false
+    Stop-McmAccess $plan $paths
+    if ((Test-Path $paths.Media) -or $plan.phase -ne 'Revoked') { throw 'Media handoff still active.' }
+    Stop-McmAccess $plan $paths
+    Reject-McmAccess { Remove-McmAccess $plan $ctx $paths } '*empty*'
+    $fake.excess=$false
+    # The independent lease tests cover removal of the timer. Simulate an
+    # already removed control group here without calling any external scripts.
+    $fake.control=$false
+    Remove-McmAccess $plan $ctx $paths
+    if ($fake.lab -or $plan.phase -ne 'Cleaned') { throw 'Cleanup failed.' }
+    Write-Host 'PASS operator lifecycle, simulated Graph and ARM, real short-lived certificate, replay and partial revocation'
+} finally { Remove-Item -Recurse -LiteralPath $root -Force }

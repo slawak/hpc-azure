@@ -1,0 +1,203 @@
+# Windows PowerShell 5.1. Inlined by Remote.ps1. No generic command, URL or
+# destination path is exposed to the launcher. Only the two site hosts get media.
+function Set-McmPrivateFolder([string]$Path) {
+    $admins=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    $acl=[Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetAccessRuleProtection($true,$false)
+    $acl.SetOwner($admins)
+    foreach ($sid in @($admins,[Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+    }
+    if (!(Test-Path -LiteralPath $Path)) { $null=[IO.Directory]::CreateDirectory($Path,$acl) }
+    $item=Get-Item -LiteralPath $Path -Force
+    $sections=[Security.AccessControl.AccessControlSections]'Access,Owner'
+    if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Get-Acl -LiteralPath $Path).GetSecurityDescriptorSddlForm($sections) -cne $acl.GetSecurityDescriptorSddlForm($sections)) {
+        throw 'Unexpected staging ACL.'
+    }
+}
+
+function Write-McmPinnedBytes([string]$Path,[byte[]]$Bytes) {
+    if (Test-Path -LiteralPath $Path) {
+        $existing=Get-Item -LiteralPath $Path -Force
+        if (($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $existing.Length -ne $Bytes.Length -or
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($Path)) -cne [Convert]::ToBase64String($Bytes)) {
+            throw 'Unexpected existing content.'
+        }
+        return
+    }
+    $stream=[IO.File]::Open($Path,'CreateNew','Write','None')
+    try { $stream.Write($Bytes,0,$Bytes.Length) } finally { $stream.Dispose() }
+}
+
+function Install-McmSupport($Request) {
+    $base='C:\Program Files\Hpc08Agent'
+    Set-McmPrivateFolder $base
+    Set-McmPrivateFolder 'C:\Hpc08Media'
+    Write-McmPinnedBytes "$base\run.txt" ([Text.Encoding]::ASCII.GetBytes($Request.RunId))
+    foreach ($entry in $Request.Payload.Files.PSObject.Properties) {
+        if ($entry.Name -cnotmatch '\Amcm/(site|agent/site|common|orchestration|pki|agent/rollout)/[a-zA-Z0-9.-]+\.ps1\z') {
+            throw 'Unexpected staging path.'
+        }
+        $dest = Join-Path $base $entry.Name
+        $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+        Write-McmPinnedBytes $dest ([Convert]::FromBase64String($entry.Value))
+    }
+    Set-Service seclogon -StartupType Automatic
+    Start-Service seclogon
+    $answer=@{ready=$true}
+    if ($Request.Node -in 'CM01','SQL01') {
+        $answer.der=(Get-GuestTransport @{action='Transport';lab_id=$Request.LabId}).der
+    }
+    [pscustomobject]$answer
+}
+
+function Save-McmArchive([string]$Uri,[string]$File,[string]$Hash) {
+    if (!$Hash -or $Hash -notmatch '\A[a-f0-9]{64}\z') { throw 'Missing download digest.' }
+    if (!(Test-Path -LiteralPath $File)) {
+        $temp="$File.$([guid]::NewGuid().ToString('N')).tmp"
+        $request=[Net.HttpWebRequest]::Create($Uri)
+        $request.AllowAutoRedirect=$false
+        $request.Timeout=120000
+        $request.ReadWriteTimeout=120000
+        $request.Proxy=$null
+        try {
+            $response=$request.GetResponse()
+            try {
+                if ([int]$response.StatusCode -ne 200 -or $response.ContentLength -le 0 -or
+                    $response.ContentLength -gt 24GB) { throw 'Unexpected HTTP download.' }
+                $fileStream=[IO.File]::Open($temp,'CreateNew','Write','None')
+                try { $response.GetResponseStream().CopyTo($fileStream) } finally { $fileStream.Dispose() }
+            } finally { $response.Dispose() }
+            if ((Get-FileHash -LiteralPath $temp).Hash -ne $Hash) { throw 'Archive hash mismatch.' }
+            [IO.File]::Move($temp,$File)
+        } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
+    }
+    if ((Get-Item -LiteralPath $File -Force).Attributes -band [IO.FileAttributes]::ReparsePoint -or
+        (Get-FileHash -LiteralPath $File).Hash -ne $Hash) { throw 'Unapproved archive.' }
+}
+
+function Install-McmArchive($Request) {
+    . 'C:\Program Files\Hpc08Agent\mcm\site\Site.Common.ps1'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $data=Read-GuestEnvelope $Request.Payload.Envelope $Request.Payload.Recipient
+    $name=$data.Name
+    if ($data.Node -cne $env:COMPUTERNAME -or $data.RunId -cne $Request.RunId -or
+        $name -cnotin 'Sql','SqlModule','Site','Prerequisites' -or
+        ($name -eq 'SqlModule' -and $Request.Node -ne 'SQL01') -or
+        ($name -in 'Site','Prerequisites' -and $Request.Node -ne 'CM01') -or
+        $data.Uri -cnotmatch '\Ahttps://[a-z0-9]{3,24}\.blob\.core\.windows\.net/') { throw 'Foreign ZIP.' }
+    $folder="C:\Hpc08Media\$name"
+    $archive="$folder.zip"
+    if (!(Test-Path -LiteralPath $folder)) {
+        Save-McmArchive $data.Uri $archive $data.Sha256
+        $temp="$folder.$([guid]::NewGuid().ToString('N'))"
+        try {
+            [IO.Compression.ZipFile]::ExtractToDirectory($archive,$temp)
+            Assert-SiteMedia $temp $data.TreeSha256
+            [IO.Directory]::Move($temp,$folder)
+        } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force -Recurse } }
+    }
+    Assert-SiteMedia $folder $data.TreeSha256
+    if ([IO.File]::Exists($archive)) { [IO.File]::Delete($archive) }
+    [pscustomobject]@{ready=$true}
+}
+
+function Install-McmPublisher($Request) {
+    $data=$Request.Payload
+    $bytes=[Convert]::FromBase64String($data.PublicDer)
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try { $pin=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','') } finally { $sha.Dispose() }
+    $leaf=[Security.Cryptography.X509Certificates.X509Certificate2]::new($bytes)
+    try {
+        $eku=@($leaf.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' })
+        if ($leaf.HasPrivateKey -or $pin -cne $data.Signer -or $leaf.NotAfter -le (Get-Date) -or
+            $leaf.NotBefore -gt (Get-Date) -or $eku.Count -ne 1 -or
+            ($eku[0].EnhancedKeyUsages.Value -join ',') -ne '1.3.6.1.5.5.7.3.3' -or
+            @($leaf.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' -and $_.CertificateAuthority }).Count) {
+            throw 'Expected an approved public code-signing leaf.'
+        }
+        $stores=@('TrustedPublisher')
+        if ($data.TrustLabSigner -eq $true) {
+            if ($leaf.Issuer -cne $leaf.Subject) { throw 'Lab trust requires the dedicated self-signed leaf.' }
+            $stores=@('Root','TrustedPublisher')
+        }
+        foreach ($target in $stores) {
+            if ($target -eq 'TrustedPublisher' -and !$leaf.Verify()) { throw 'Untrusted code signer chain.' }
+            $store=[Security.Cryptography.X509Certificates.X509Store]::new($target,'LocalMachine')
+            try { $store.Open('ReadWrite'); $store.Add($leaf) } finally { $store.Close() }
+        }
+        [pscustomobject]@{ready=$true;signer=$pin}
+    } finally { $leaf.Dispose() }
+}
+
+function Publish-McmSource($Request) {
+    . 'C:\Program Files\Hpc08Agent\mcm\common\Content.ps1'
+    $path="C:\ProgramData\HpcMcm08\Source\$($Request.RunId)"
+    $null=[IO.Directory]::CreateDirectory($path)
+    foreach ($file in Get-McmFiles) {
+        $destination=Join-Path $path $file
+        $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+        if ($file -eq 'media/v8364.zip') {
+            Save-McmArchive 'https://download.microsoft.com/download/382cfed8-60e9-49d3-b98f-56e7d7da7dca/HPCPack2019Update3-Full-v8364.zip' $destination '30d5949c3994812d93aeff7dd518f5fb421e9baf1a375f0cdd901831b32fe04f'
+        } else {
+            Write-McmPinnedBytes $destination ([Convert]::FromBase64String($Request.Payload.Files.$file))
+            if ($Request.Payload.Signed) {
+                $sig=Get-AuthenticodeSignature -FilePath $destination
+                if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -cne $Request.Payload.Thumbprint) {
+                    throw 'Invalid package signature.'
+                }
+            }
+        }
+    }
+    foreach ($file in 'Manifest.json','Plan.json') {
+        Write-McmPinnedBytes (Join-Path $path $file) ([Convert]::FromBase64String($Request.Payload.Files.$file))
+    }
+    Test-McmContent -SourcePath $path -ExpectedRevision $Request.Payload.Revision
+    [pscustomobject]@{ready=$true;Revision=$Request.Payload.Revision}
+}
+
+function Set-McmInbox($Request) {
+    $phase=$Request.Payload.Phase
+    if ($phase -cnotin 'Access','Probe','Issue') { throw 'Wrong delivery phase.' }
+    foreach ($entry in $Request.Payload.Files.PSObject.Properties) {
+        if ($entry.Name -cnotmatch '\A(HN01|CN01|CN02)/(access|probe|revoked|stage-v1|stage-v2)\.cms\.json\z') {
+            throw 'Invalid delivery path.'
+        }
+        $dest=Join-Path "C:\ProgramData\HpcMcm08\Inbox\$phase" $entry.Name
+        Write-McmPinnedBytes $dest ([Convert]::FromBase64String($entry.Value))
+    }
+    [pscustomobject]@{ready=$true}
+}
+
+function Invoke-McmGuest($Request) {
+    $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
+        ![Environment]::Is64BitProcess -or $Request.Node -cne $env:COMPUTERNAME -or
+        $Request.RunId -cnotmatch '\A[0-9a-f]{32}\z' -or
+        $Request.Node -notin 'HN01','CN01','CN02','CM01','SQL01' -or
+        ($Request.Identity -eq 'SYSTEM' -and !$principal.Identity.IsSystem) -or
+        ($Request.Identity -ne 'SYSTEM' -and $principal.Identity.Name -ine $Request.Identity)) {
+        throw 'Wrong MCM bootstrap target or token.'
+    }
+    $root='C:\Program Files\Hpc08Agent\mcm'
+    if ($Request.Action -eq 'Bootstrap') { return Install-McmSupport $Request }
+    if ([IO.File]::ReadAllText('C:\Program Files\Hpc08Agent\run.txt') -cne $Request.RunId) { throw 'Wrong run.' }
+    $env:SMS_ADMIN_UI_PATH=[Environment]::GetEnvironmentVariable('SMS_ADMIN_UI_PATH','Machine')
+    switch ($Request.Action) {
+        Boot { [pscustomobject]@{boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks.ToString()} }
+        Media { Install-McmArchive $Request }
+        Publisher { Install-McmPublisher $Request }
+        Package { Publish-McmSource $Request }
+        StageInbox { Set-McmInbox $Request }
+        { $_ -in 'Shares','ImportDrop','Rollout','Export','ReadResult' } {
+            . "$root\agent\rollout\Rollout.ps1"
+            Invoke-McmRolloutPhase $Request
+        }
+        default {
+            . "$root\agent\site\Site.ps1"
+            Invoke-McmSitePhase $Request
+        }
+    }
+}

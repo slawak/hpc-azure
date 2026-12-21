@@ -1,0 +1,48 @@
+# https://developers.openai.com/codex/permissions/
+default_permissions = "hpc-mcm"
+approval_policy = "never"
+allow_login_shell = false
+
+[features]
+network_proxy = true
+
+[shell_environment_policy]
+inherit = "core"
+
+[shell_environment_policy.filters]
+"ARM_*" = "exclude"
+"AZURE_*" = "exclude"
+"TF_*" = "exclude"
+"SSH_AUTH_SOCK" = "exclude"
+"DOCKER_HOST" = "exclude"
+"GPG_AGENT_INFO" = "exclude"
+
+[shell_environment_policy.set]
+AZURE_CONFIG_DIR = __AUTH_DIRECTORY__
+AZURE_CORE_COLLECT_TELEMETRY = "no"
+
+[permissions.hpc-mcm]
+description = "Run 08 in an isolated WSL checkout"
+extends = ":workspace"
+
+[permissions.hpc-mcm.filesystem]
+":root" = "deny"
+":minimal" = "read"
+":slash_tmp" = "deny"
+":tmpdir" = "deny"
+"/opt/az" = "read"
+"/run/user" = "deny"
+"/run/docker.sock" = "deny"
+"/run/containerd" = "deny"
+"/run/podman" = "deny"
+# __FILESYSTEM_RULES__
+
+[permissions.hpc-mcm.network]
+enabled = true
+allow_upstream_proxy = false
+# Terraform needs dynamically named sockets. Keep host socket trees hidden.
+dangerously_allow_all_unix_sockets = true
+
+[permissions.hpc-mcm.network.domains]
+"management.azure.com" = "allow"
+"login.microsoftonline.com" = "allow"

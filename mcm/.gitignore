@@ -2,3 +2,5 @@
 *.cms.json
 transport.json
 run08-inventory.json
+media.json
+agent.json

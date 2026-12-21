@@ -92,9 +92,10 @@ run "standard24" {
       length(random_password.lab) == 14 &&
       output.lab.sql_fqdn == "SQL01.hpc.test" &&
       output.lab.sql_private_ip == "10.77.0.7" &&
-      azurerm_windows_virtual_machine.node["CM01"].os_disk[0].disk_size_gb == 256 &&
       alltrue([for k, v in azurerm_windows_virtual_machine.node : (
         v.size == (contains(["CA01", "DC01"], k) ? "Standard_D2s_v5" : contains(["SQL01", "CM01"], k) ? "Standard_D4s_v5" : "Standard_D4as_v7") &&
+        v.os_disk[0].name == "os-${local.lab_id}-${lower(k)}" &&
+        v.os_disk[0].disk_size_gb == (k == "CM01" ? 256 : 128) &&
         v.disk_controller_type == (contains(["HN01", "CN01", "CN02"], k) ? "NVMe" : "SCSI") &&
         v.secure_boot_enabled && v.vtpm_enabled && length(v.identity) == 0 &&
         v.source_image_reference[0].sku == "2025-datacenter-g2"
@@ -108,6 +109,8 @@ run "standard24" {
       azurerm_virtual_machine_data_disk_attachment.directory.caching == "None" &&
       azurerm_virtual_machine_data_disk_attachment.directory.virtual_machine_id == azurerm_windows_virtual_machine.node["DC01"].id &&
       azurerm_managed_disk.directory.disk_size_gb == 32 &&
+      azurerm_managed_disk.directory.network_access_policy == "DenyAll" &&
+      !azurerm_managed_disk.directory.public_network_access_enabled &&
       length(azurerm_bastion_host.admin) == 0 &&
       !azurerm_subnet.nodes.default_outbound_access_enabled &&
       alltrue([for k, nic in azurerm_network_interface.node : (

@@ -54,7 +54,8 @@ resource "azurerm_windows_virtual_machine" "node" {
   }
 
   os_disk {
-    disk_size_gb         = each.key == "CM01" ? 256 : null
+    name                 = "os-${local.lab_id}-${lower(each.key)}"
+    disk_size_gb         = each.key == "CM01" ? 256 : 128
     caching              = "ReadWrite"
     storage_account_type = "StandardSSD_LRS"
   }
@@ -70,13 +71,15 @@ resource "azurerm_windows_virtual_machine" "node" {
 # NTDS, logs and SYSVOL belong on persistent storage with host caching off.
 # https://learn.microsoft.com/en-us/azure/architecture/example-scenario/identity/adds-extend-domain
 resource "azurerm_managed_disk" "directory" {
-  name                 = "disk-${local.lab_id}-adds"
-  location             = data.azurerm_resource_group.lab.location
-  resource_group_name  = data.azurerm_resource_group.lab.name
-  storage_account_type = "StandardSSD_LRS"
-  create_option        = "Empty"
-  disk_size_gb         = 32
-  tags                 = local.tags
+  name                          = "disk-${local.lab_id}-adds"
+  location                      = data.azurerm_resource_group.lab.location
+  resource_group_name           = data.azurerm_resource_group.lab.name
+  storage_account_type          = "StandardSSD_LRS"
+  create_option                 = "Empty"
+  disk_size_gb                  = 32
+  network_access_policy         = "DenyAll"
+  public_network_access_enabled = false
+  tags                          = local.tags
 }
 
 resource "azurerm_virtual_machine_data_disk_attachment" "directory" {

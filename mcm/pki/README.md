@@ -1,5 +1,7 @@
 # Zertifikate für Lauf 08
 
+Beim [Agentenlauf](../agent/README.md) übernimmt der Controller die Übergabe und prüft vor der Ausstellung [alle drei Gerätebelege](../agent/rollout/Rollout.md). Die folgenden Befehle dienen der manuellen Durchführung.
+
 Der Standardpfad entspricht Lauf 07B. Alle drei HPC-Knoten erhalten dasselbe von CA01 ausgestellte Zertifikat v1 und anschließend v2 mit einem neuen Schlüssel. Die MCM-Tasksequenzen prüfen Vertrauen und Sperrung, importieren die Schlüssel und wechseln die Bindungen. CA01 bleibt als eigenständige Arbeitsgruppen-CA außerhalb von MCM. Nur der Betreiber löst dort über den [bestehenden CA-Code](../../src/Pki.ps1) Ausstellung und Sperrung aus. Auf DC01 prüft dieser Code die AD-Veröffentlichungen.
 
 ## Vorbereitung und Übergabe
