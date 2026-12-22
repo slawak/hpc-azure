@@ -2,7 +2,7 @@
 
 Mit `McmStandard24` prüfst du, ob sich **HPC Pack 2019 Update 3, Build 6.3.8364.0**, über Configuration Manager verteilen lässt. Der Ablauf folgt [Lauf 07B](../docs/experiment-logs/20261220-07/README.md). Der Cluster startet mit einem Zertifikat der eigenen CA. Er muss nach dem Wechsel auf einen neuen Schlüssel erneut Jobs auf beiden Compute-Knoten ausführen.
 
-**Stand vor dem ersten Azure-Lauf**. Paketbau, Tasksequenzen und Auswertung sind offline geprüft. Die [Abnahmeliste](Review.md) trennt diese Ergebnisse von den offenen Prüfungen auf Windows. Ein In-place-Update von 8363 ist ein eigener Testfall. Hier kommt ausschließlich das 8364-Vollmedium zum Einsatz.
+Der [Bericht zu Lauf 08](../docs/experiment-logs/20261221-08/README.md) dokumentiert den Azure-Test und die erforderlichen Eingriffe. Die [Abnahmeliste](Review.md) beschreibt die Prüfungen im Detail. Dieser Ablauf verwendet ausschließlich das 8364-Vollmedium. Beim späteren In-place-Test müssen die Erkennungsregeln den [Unterschied zwischen Vollinstallation und KB5134825](../research/versions-8363-8364.md#konsequenzen-für-die-abnahme) berücksichtigen.
 
 ## Ausführungsweg wählen
 

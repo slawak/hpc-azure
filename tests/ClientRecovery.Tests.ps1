@@ -80,7 +80,13 @@ function Invoke-GuestCommand($Context,$Node,$Config) {
                 @{catalog=$catalog;sessions=1;sid_matches=$sim.sqlMatch;name_matches=1}
             })}
         }
-        { $_ -in 'Health','Check','Verify','Drain','Resume' } { return @{ready=$true} }
+        'Health' {
+            if ($Node -eq 'HN01') {
+                return @{role='HN';version='6.3.8364.0';verified_files=@('HpcSchedulerCore.dll','HpcSessionCore.dll','HpcScheduler.exe')}
+            }
+            return @{role='CN';version='6.3.8364.0';verified_files=@('HpcServerVersion.dll','HpcManagementCore.dll','HpcNodeManager.exe')}
+        }
+        { $_ -in 'Check','Verify','Drain','Resume' } { return @{ready=$true} }
         default { throw "Unexpected command $($Config.action)" }
     }
 }

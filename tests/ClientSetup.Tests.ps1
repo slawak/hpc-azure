@@ -12,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../src/guest/ClientRuntime.ps1"
 
 if ($ClientBin) {
-    $pins=Get-ClientBinaryHashes
+    $pins=Get-HpcFullInstallHashes Client
     foreach ($name in $pins.Keys) {
         $path=(Resolve-Path -LiteralPath (Join-Path $ClientBin $name)).ProviderPath
         $bytes=[IO.File]::ReadAllBytes($path)
@@ -22,7 +22,7 @@ if ($ClientBin) {
         $text=[Text.Encoding]::Unicode.GetString($bytes) + [Text.Encoding]::Unicode.GetString($bytes,1,$bytes.Length-1)
         if ($text -cnotmatch 'FileVersion\x00+6\.3\.8364\.0\x00') { throw "Wrong version in $name." }
     }
-    Write-Host 'PASS four extracted 8364 client payloads, pinned SHA-256 and PE version strings'
+    Write-Host 'PASS seven extracted 8364 client payloads, pinned SHA-256 and PE version strings'
 }
 
 function Assert-Test($Ok,$Message) { if (!$Ok) { throw $Message } }
@@ -117,7 +117,7 @@ function Get-HpcSetupMedia($Work) { Join-Path $Work 'setup.exe' }
 function Get-FileHash($LiteralPath,$Algorithm) {
     Assert-Test ($Algorithm -eq 'SHA256') 'Wrong digest'
     $name = Split-Path $LiteralPath -Leaf
-    $pins = Get-ClientBinaryHashes
+    $pins = Get-HpcFullInstallHashes Client
     $pins['HpcClient_x64.msi']='2af4c4f61fb79e1caac37eb7aa9ee82e9e7956b1a7439ebec02f4b7567d9ec1c'
     $pins['HpcSetupChainer.exe']='8302c5f9b53e24820c7b2049847f8d2a17ed2d659256d98ed292c5f9820c781b'
     Assert-Test ($pins.ContainsKey($name)) 'Unexpected file'
@@ -134,7 +134,7 @@ function Start-Process($FilePath,$WorkingDirectory,$ArgumentList,[switch]$PassTh
 function Get-Item($LiteralPath,[switch]$Force) {
     @{Attributes=0;VersionInfo=@{FileMajorPart=6;FileMinorPart=3;FileBuildPart=$state.build;FilePrivatePart=0}}
 }
-function Get-AuthenticodeSignature($FilePath) { @{Status='Valid';SignerCertificate=@{Subject=$state.signer}} }
+function Get-AuthenticodeSignature($LiteralPath) { @{Status='Valid';SignerCertificate=@{Subject=$state.signer}} }
 function Import-Module($Name,[switch]$Global) {
     Assert-Test ($Global -and $Name -eq (Join-Path $binPath 'ccppsh.dll')) 'Unexpected module'
     $state.imports++
@@ -216,13 +216,15 @@ try {
     $config.action='ClientCheck'
     $health=Invoke-ClientSetup $config
     Assert-Test ($health.ready -and $health.firewall -and $health.sql_tcp -eq 'timeout' -and
-        $health.version -ceq '6.3.8364.0' -and $health.role -eq 'Client' -and $health.validation -eq 2 -and
+        $health.version -ceq '6.3.8364.0' -and $health.verified_files.Count -eq 7 -and $health.role -eq 'Client' -and $health.validation -eq 2 -and
         $health.ports.Count -eq 1 -and $health.ports[0] -eq 5802) 'Client health'
     foreach ($case in @(
         @('domain','other.test','*domain member*'),@('service','HpcNodeManager','*service*'),
         @('service','MSSQL$TEST','*service*'),@('firewall','False','*firewall*'),@('listener',9093,'*listener*'),
         @('ports',@(),'*endpoint*'),@('sql','open','*SQL access*'),@('dns','127.0.0.1','*address*'),
         @('signer','CN=Other','*Authenticode*'),@('build',8363,'*binary*'),@('badHash','job.exe','*binary*'),
+        @('badHash','HpcClientVersion.dll','*binary*'),@('badHash','HpcCommon.dll','*binary*'),
+        @('badHash','Microsoft.Hpc.Scheduler.Session.dll','*binary*'),
         @('cmdlet','Function','*implementation*'),@('leaf',$true,'*leaf*'),@('identity','HPCLAB\hpcsubmit09','*SYSTEM*')
     )) {
         $old=$state[$case[0]]

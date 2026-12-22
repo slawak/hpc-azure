@@ -3,6 +3,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../src/Workflow.ps1"
 . "$PSScriptRoot/../src/ClientExport.ps1"
+. "$PSScriptRoot/../src/guest/Main.ps1"
 
 function Assert-Export($Condition,$Case) { if (!$Condition) { throw "FAIL $Case" } }
 function Assert-NoExport([scriptblock]$Change,[string]$Expected='*') {
@@ -26,6 +27,7 @@ function Assert-BadCheckpoint([scriptblock]$Mutate,[string]$Expected) {
         $events = @(Get-Content "$dir/evidence.jsonl" | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable })
         $boots = @($events | Where-Object action -ceq ClientReboot)
         $reads = @($events | Where-Object action -ceq SqlSessions)
+        $builds = @($events | Where-Object { $_.action -cin 'Health','ClientCheck' })
         & $mutate
         $events | ForEach-Object { $_ | ConvertTo-Json -Depth 9 -Compress } | Set-Content "$dir/evidence.jsonl"
     } $Expected
@@ -85,6 +87,13 @@ try {
             })
             Write-LabEvent $ctx HN01 Job @{generation=$gen;jobs=$pair}
         }
+        foreach ($node in 'HN01','CN01','CN02','CL01') {
+            $role = if ($node -eq 'CL01') { 'Client' } else { $node.Substring(0,2) }
+            $action = if ($role -eq 'Client') { 'ClientCheck' } else { 'Health' }
+            $data = @{role=$role;version='6.3.8364.0';verified_files=@((Get-HpcFullInstallHashes $role).Keys)}
+            Write-LabEvent $ctx $node $action $data
+            if ($node -eq 'CL01' -and $gen -eq 'v1') { Write-LabEvent $ctx $node $action $data }
+        }
         foreach ($mode in 'Automatic','Multi','Sweep') {
             $id++; $state.jobIds += $id
             $count = @{Automatic=1;Multi=8;Sweep=32}[$mode]
@@ -139,9 +148,14 @@ try {
     $files = @(Get-ChildItem -LiteralPath $out)
     $summary = Get-Content "$out/client-install.json" -Raw | ConvertFrom-Json
     $jobs = @(Import-Csv "$out/jobs.csv")
-    Assert-Export ($files.Count -eq 6 -and $summary.head_sql_sessions_sid_verified -eq 6 -and
+    Assert-Export ($files.Count -eq 7 -and $summary.head_sql_sessions_sid_verified -eq 6 -and
         $summary.head_sql_sessions_sid_verified_v1 -eq 7 -and $summary.head_sql_sessions_sid_verified_v2 -eq 6 -and
         !$summary.cleaned) 'summary and separate session checks'
+    $versions = @(Import-Csv "$out/versions.csv")
+    Assert-Export ($versions.Count -eq 32 -and @($versions | Where-Object generation -eq v1).Count -eq 16 -and
+        @($versions | Where-Object node -eq CL01).Count -eq 14 -and
+        @($versions | Where-Object file -ceq HpcSchedulerCore.dll).Count -eq 2 -and
+        !@($versions | Where-Object { $_.version -cne '6.3.8364.0' -or $_.sha256_verified -cne 'True' }).Count) 'file evidence'
     $reboots = @(Import-Csv "$out/reboots.csv")
     Assert-Export (($reboots.node -join ',') -ceq 'CN01,CL01,CN01,CN02,HN01' -and
         ($reboots.operation -join ',') -ceq 'Setup,ClientSetup,Switch,Switch,Switch' -and
@@ -161,6 +175,12 @@ try {
     foreach ($event in $onlyRotation) { if ($event.action -eq 'Setup') { $event.result.code=0 } }
     Assert-BadCheckpoint { ($events | Where-Object action -ceq Setup)[0].action='Other' } '*Missing server setup*'
     Assert-Export (@(Get-ExportReboots @{install=@{code=0}} $onlyRotation).Count -eq 3) 'no setup restart after code zero'
+    Assert-BadCheckpoint { $builds[0].action='Other' } '*Missing v1 build check for HN01*'
+    Assert-BadCheckpoint { $builds[-1].action='Other' } '*Missing v2 build check for CL01*'
+    Assert-BadCheckpoint { $builds[3].result.version='6.3.8363.0' } '*build evidence*'
+    Assert-BadCheckpoint { $builds[1].result.role='HN' } '*build evidence*'
+    Assert-BadCheckpoint { $builds[2].result.verified_files[0]=$builds[2].result.verified_files[1] } '*build evidence*'
+    Assert-BadCheckpoint { $builds[-1].result.verified_files[2]='=SUM(1,1)' } '*build evidence*'
     Assert-BadCheckpoint { $reads[0].action='Other' } '*Missing v1 SQL*'
     Assert-BadCheckpoint { $reads[1].node='CN01' } '*Missing v2 SQL*'
     Assert-BadCheckpoint { $reads[0].result.samples[1].sid_matches=0 } '*unverified SQL*'

@@ -157,6 +157,9 @@ function Invoke-LabStep {
         $Context.Journal.restart[$Node] = $result.boot
         Save-LabJournal $Context
     }
+    if ($Action -eq 'Health' -and $Context.Journal['client']) {
+        $null = Get-Run09BuildFiles $Node $result
+    }
     if ($Action -in 'Boot','Health' -and $Context.Journal.restart[$Node]) {
         if (!$result.boot -or $result.boot -eq $Context.Journal.restart[$Node]) { throw "No reboot observed on $Node." }
         $Context.Journal.restart.Remove($Node)

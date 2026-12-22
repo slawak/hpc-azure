@@ -150,6 +150,59 @@ function Assert-ExportTrust($State,$Events) {
     }
 }
 
+# Keep a separate allowlist for the public report. Never forward a guest path.
+# These names match Get-HpcFullInstallHashes in src/guest/Main.ps1.
+function Get-Run09BuildFiles($Node,$Result) {
+    $expected = switch -CaseSensitive ($Node) {
+        'HN01' {
+            $role = 'HN'
+            'HpcSchedulerCore.dll','HpcSessionCore.dll','HpcScheduler.exe'
+        }
+        { $_ -cin 'CN01','CN02' } {
+            $role = 'CN'
+            'HpcServerVersion.dll','HpcManagementCore.dll','HpcNodeManager.exe'
+        }
+        'CL01' {
+            $role = 'Client'
+            'HpcClientVersion.dll','HpcCommon.dll','Microsoft.Hpc.Scheduler.Session.dll',
+            'job.exe','ccppsh.dll','Microsoft.Hpc.Scheduler.dll','HpcJobManager.exe'
+        }
+        default { throw 'Unexpected Run 09 build target.' }
+    }
+    $files = $Result.verified_files
+    if ($Result.role -isnot [string] -or $Result.role -cne $role -or
+        $Result.version -isnot [string] -or $Result.version -cne '6.3.8364.0' -or
+        $files -isnot [array] -or $files.Count -ne $expected.Count -or
+        @($files | Where-Object { $_ -isnot [string] -or $_ -cnotin $expected }).Count -or
+        @($expected | Where-Object { $_ -cnotin $files }).Count) {
+        throw "Missing or inconsistent full 8364 build evidence for $Node."
+    }
+    $expected
+}
+
+function Get-ExportBuildRows($Events) {
+    foreach ($generation in 'v1','v2') {
+        foreach ($node in 'HN01','CN01','CN02','CL01') {
+            $action = if ($node -eq 'CL01') { 'ClientCheck' } else { 'Health' }
+            $checks = @($Events | Where-Object {
+                $_.node -ceq $node -and $_.action -ceq $action -and $_.phase -ceq $generation
+            })
+            if (!$checks.Count) { throw "Missing $generation build check for $node." }
+            # CL01 is checked during ClientInstall and again before each round.
+            # Accept repeated checks only if every one passed the same contract.
+            foreach ($check in $checks) {
+                $files = @(Get-Run09BuildFiles $node $check.result)
+            }
+            foreach ($name in $files) {
+                [pscustomobject][ordered]@{
+                    generation=$generation;node=$node;role=$check.result.role;file=$name
+                    version=$check.result.version;sha256_verified=$true
+                }
+            }
+        }
+    }
+}
+
 # SQL returns aggregate counts from the seven fixed catalogs. Empty catalogs
 # are permitted. A display-name match alone cannot replace a matching SID.
 function Get-VerifiedSessionCount($Data) {
@@ -289,6 +342,7 @@ function Export-ClientEvidence {
         throw 'Missing or inconsistent final SQL checkpoint.'
     }
     $reboots = @(Get-ExportReboots $client $events)
+    $versions = @(Get-ExportBuildRows $events)
     $ids = @{}
     $controls = @(Get-ExportControls $state $events $ids)
     $networkIds = @{}
@@ -354,6 +408,7 @@ function Export-ClientEvidence {
         $trust | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$stage/trust.json" -Encoding utf8
         $submissions | Export-Csv -LiteralPath "$stage/submissions.csv" -NoTypeInformation -Encoding utf8
         $network | Export-Csv -LiteralPath "$stage/network.csv" -NoTypeInformation -Encoding utf8
+        $versions | Export-Csv -LiteralPath "$stage/versions.csv" -NoTypeInformation -Encoding utf8
         $reboots | Export-Csv -LiteralPath "$stage/reboots.csv" -NoTypeInformation -Encoding utf8
         ($controls + $rows) | Export-Csv -LiteralPath "$stage/jobs.csv" -NoTypeInformation -Encoding utf8
         if (!(Test-Path -LiteralPath $out)) {

@@ -6,6 +6,8 @@ Der Ablauf erweitert [Lauf 07B](experiment-logs/20261220-07/README.md) mit CA01,
 
 **Prüfstand** Die Offline-Tests verwenden simulierte Azure- und Windows-Antworten. Die Werte unten sind Abnahmekriterien für den ersten Azure-Lauf. Die [Quellen und offenen Nachweise](../research/client09.md) trennen die Befunde aus dem Installationsmedium von den Laufzeittests.
 
+Verwende auf HN01, CN01, CN02 und CL01 das geprüfte [8364-Vollmedium](https://www.microsoft.com/en-us/download/details.aspx?id=108895). Die MSI-Version `6.3.8328.0` ist für die regulären Server- und Clientpakete auch bei Build 8364 normal. Installiere auf diesen Maschinen kein zusätzliches Update. Der [Vergleich der Vollmedien und Patches](../research/versions-8363-8364.md) erklärt, warum für einen späteren In-place-Test andere Kriterien gelten.
+
 ## 1. Kapazität und Zugang vorbereiten
 
 Verwende das [lokale WSL-Profil](../agent/LocalCodex.md) aus Lauf 07. Betreiber und Agent benötigen zwei saubere Arbeitskopien desselben geprüften Commits. Prüfe für das vorige Labor den Ressourcenbestand und separat den Entzug des alten Agentenzugangs. Lauf 08 dokumentiert den Abbau und lässt die Bestätigung des Rechteentzugs offen. Verwende für Lauf 09 eine eigene, leere Laborgruppe, einen frisch eingerichteten Zugang und ein eigenes Journal. Der Agent hat über Run Command administrative Kontrolle über alle sechs Labor-VMs.
@@ -123,6 +125,7 @@ Der [Export](../src/ClientExport.ps1) liegt im privaten Laufzeitverzeichnis unte
 | Datei | Inhalt |
 |---|---|
 | `client-install.json` | Version, Setupcode, Prüfmodus, Firewall, SQL-Abgrenzung, Zahl der SID-geprüften Sitzungen je Generation und Summen |
+| `versions.csv` | 32 Zeilen mit Generation, Rechner, Rolle, Dateiname, geprüfter Dateiversion und Ergebnis des SHA-256-Abgleichs |
 | `reboots.csv` | Knoten, Generation, Anlass, Code und belegter Wechsel der Startzeit ohne rohe Zeitstempel |
 | `submissions.csv` | Clientaufträge und korrelierte Scheduler-Daten |
 | `jobs.csv` | 176 geprüfte Aufgabenergebnisse beider Quellen |
@@ -132,6 +135,20 @@ Der [Export](../src/ClientExport.ps1) liegt im privaten Laufzeitverzeichnis unte
 Erwarte genau drei Neustarts für den Zertifikatswechsel in der Reihenfolge CN01, CN02, HN01. Hinzu kommt für jedes Setup mit Rückgabecode `3010` genau ein Neustart. Code `0` löst beim direkten Setup keinen Neustart aus. Neustarts beim Domänenbeitritt zählen separat. Eine fehlgeschlagene Wiederholung von `SqlSessions` entwertet den vorherigen Nachweis dieser Generation. Wiederhole die Prüfung vor dem nächsten Schritt.
 
 Prüfe die bereinigten Ausgaben vor einer Veröffentlichung. Behalte `state.json`, `evidence.jsonl`, vollständige Pläne, Terraform-State und PFX im geschützten Arbeitsbereich. Der State enthält im Sechs-VM-Profil 14 Kennwörter.
+
+### Build vor und nach dem Zertifikatswechsel prüfen
+
+`Test` prüft die drei Clusterrechner. `ClientCheck` läuft automatisch während `ClientInstall` und vor jeder Clientserie. Auf jedem Rechner prüft [der Gast](../src/guest/Main.ps1) Dateiversion `6.3.8364.0`, SHA-256 und Microsoft-Signatur aller folgenden Dateien unter `CCP_HOME\Bin`.
+
+| Rechner | DLLs, die auch KB5134825 enthält | Zusätzliche Dateien des Vollmediums |
+|---|---|---|
+| HN01 | `HpcSchedulerCore.dll`, `HpcSessionCore.dll` | `HpcScheduler.exe` |
+| CN01 und CN02 | `HpcServerVersion.dll`, `HpcManagementCore.dll` | `HpcNodeManager.exe` |
+| CL01 | `HpcClientVersion.dll`, `HpcCommon.dll`, `Microsoft.Hpc.Scheduler.Session.dll` | `job.exe`, `ccppsh.dll`, `Microsoft.Hpc.Scheduler.dll`, `HpcJobManager.exe` |
+
+Prüfe in `versions.csv` für **v1 und v2 jeweils 16 Zeilen**. Jede Generation umfasst drei Dateien pro Clusterrechner und sieben für CL01. Die Generation bezeichnet das aktive Zertifikat. Der Softwarestand bleibt gleich. Der Export fasst wiederholte erfolgreiche Prüfungen zusammen und verweigert fehlende oder widersprüchliche Belege. Ein älteres Journal ohne Dateinachweise reicht für diese Abnahme nicht aus.
+
+Sichere die bereinigten Ergebnisse zusammen mit dem getesteten Git-Commit. Sie bilden die Vergleichsbasis für Lauf 10. Das tatsächliche Dateibild nach einem Patch, dessen Registrierung bei Windows Installer und die Kompatibilität gemischter Builds sind dort gesondert zu prüfen.
 
 ## 4. Aufräumen und Fehler behandeln
 
@@ -153,6 +170,7 @@ Prüfe jeden Rückgabecode. Auch bei einer fehlgeschlagenen Abnahme bleiben Kont
 | Azure meldet Updating | Der Controller prüft VM-ID und Computername bei jeder Leseabfrage. Er wartet mit höchstens 30 Pausen zu je acht Sekunden. Bei Austausch oder unbekanntem Zustand abbrechen und das Inventar abgleichen. |
 | Neustartantwort fehlt | Prüfe `client.pendingRestart` und den tatsächlichen Start der VM. Die Wiederaufnahme derselben Aktion liest die Startzeit erneut. Sie sendet keinen zweiten Neustart. Bei unveränderter oder älterer Startzeit den Vorgang in Azure klären. |
 | `readiness=seclogon` | CL01 wartet vor der Benutzerprüfung mit höchstens 30 Pausen zu je zehn Sekunden auf den automatisch startenden Dienst „Sekundäre Anmeldung“. Prüfe Dienstzustand, Richtlinien und Ereignisse auf CL01. Starte Setup nicht manuell erneut. |
+| Versionsprüfung schlägt fehl | Prüfe Rolle, Installationsquelle, Dateiversion, Prüfsumme und Signatur auf der betroffenen VM. Kläre einen möglichen Patchstand separat. Bei bestätigter CL01-Installation wiederholt `ClientInstall` die Prüfung anhand des Belegs. Keine MSI-Reparatur erzwingen und keine Prüfsumme an die vorgefundene Datei anpassen. |
 | Setup meldet 3010 | Der Controller prüft einen tatsächlichen Neustart gegen den gespeicherten Startzeitpunkt. Einen unklaren Installationsbeleg anhand der geschützten Gastprotokolle klären. |
 | Antwort auf ClientSubmit fehlt | Nach Klärung offener VM-Befehle `ClientTest` wiederholen. Der Controller liest den schon vor dem Senden gespeicherten Namen. Fehlt der Auftrag, ist er mehrdeutig oder fehlt der Prozessbeleg, stoppt die Abnahme. |
 | Unklarer Kontrolljob oder Negativtest | Eintrag `controlPending` oder offener Negativtest sperrt eine automatische Wiederholung. Schedulerzustand prüfen. Im Zweifel abbrechen, Zugänge entziehen und neu aufbauen. |
@@ -161,7 +179,7 @@ Prüfe jeden Rückgabecode. Auch bei einer fehlgeschlagenen Abnahme bleiben Kont
 ## 5. Technische Details und lokale Tests
 
 - [Controller](../src/Client.ps1), [Transport](../src/ClientRemote.ps1) und [Gastprozesse](../src/guest/ClientRuntime.ps1) trennen SYSTEM, `HPCLAB\hpcsetup` auf HN01, `HPCLAB\hpcsubmit09` und `HPCLAB\hpcdeny09`. Das Testkonto hat keine Azure-Rolle. Der [Domänenbeitritt](../src/guest/ClientDomain.ps1) verwendet eine separate OU und eine kurzlebige Delegation.
-- [Client-Setup](../src/guest/ClientSetup.ps1) verwendet `setup.exe -Unattend -Client -CertificateValidation:CheckCACN`. Die Gastprüfung kontrolliert unter anderem vier Binärdateien und den Prüfmodus im Benutzerkontext.
+- [Client-Setup](../src/guest/ClientSetup.ps1) verwendet `setup.exe -Unattend -Client -CertificateValidation:CheckCACN`. Die Gastprüfung kontrolliert unter anderem sieben Binärdateien und den Prüfmodus im Benutzerkontext.
 - [Client-PKI](../src/ClientPki.ps1) verteilt nur öffentliche Daten der HPC-PKI an CL01. Temporäre Schlüssel zum Schutz des Kennworttransports sind davon getrennt. Die Sperrprüfung nutzt lokal verteilte CRLs. Ein online erreichbarer Sperrlistenserver und Kerberos als tatsächlich ausgehandeltes Verfahren gehören zu einer weiteren Standortprüfung.
 - [Netzwerkregeln](../infra/security.tf) erlauben dem Client die Domänenkommunikation und zu HN01 initial TCP 443, 5800, 5801, 5802, 5969 und 5999. Die Liste ist ein Testumfang. Es gibt keine direkte CL01-Freigabe zu CN01, CN02, CA01 oder SQL. Der gemeinsame Web-Ausgang für die Laborinstallation bleibt aktiv.
 - [Jobprüfung](../src/guest/ClientJobs.ps1) und [Windows-Überwachung](../src/guest/ClientNetwork.ps1) liefern die Belege. Ein von 5156 beobachteter Port ist kein vollständiger Mitschnitt aller benötigten Dienste.
@@ -172,4 +190,4 @@ Prüfe jeden Rückgabecode. Auch bei einer fehlgeschlagenen Abnahme bleiben Kont
 ./tests/Run.ps1 -LoopbackProviders -WithOpenTofu
 ```
 
-[ClientRecovery.Tests.ps1](../tests/ClientRecovery.Tests.ps1) simuliert unter anderem den Verlust der Neustartantwort und prüft die Fortsetzung anhand des gespeicherten Journals. Die dritte Prüfung benötigt die Werkzeuge aus der [Loopback-Anleitung](../research/loopback.md). Für die statische Prüfung des Vollmediums und der entpackten Clientdateien siehe [Prüfschritte](../research/client09.md). Keine dieser lokalen Prüfungen legt ein Labor in Azure an.
+[ClientRecovery.Tests.ps1](../tests/ClientRecovery.Tests.ps1) simuliert unter anderem den Verlust der Neustartantwort und prüft die Fortsetzung anhand des gespeicherten Journals. Die dritte Prüfung benötigt die Werkzeuge aus der [Loopback-Anleitung](../research/loopback.md). Für die statische Prüfung der entpackten Clientdateien siehe [Prüfschritte](../research/client09.md). [BuildEvidence.Tests.ps1](../tests/BuildEvidence.Tests.ps1) vergleicht optional beide Vollmedien mit dem [extrahierten Patch](../research/versions-8363-8364.md#vergleich-offline-wiederholen). Keine dieser lokalen Prüfungen legt ein Labor in Azure an.
