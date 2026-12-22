@@ -1,0 +1,118 @@
+# Lauf 08 | Ausgewählte Konsolenausgaben | 21.12.2026 UTC
+# Kommentare redaktionell ergänzt. Auslassungen zwischen Blöcken.
+# Verify
+Verified the seven McmStandard24 VMs, VM identities, NICs, disk layout, subnet, NAT and all 17 NSG rules.
+
+# Abgleich vor neuem Setup
+06-head-HN01-assigned.json [id] [id] 5 The task sequence manager could not successfully complete execution of the task sequence
+Setup.ps1 line=93 type=RuntimeException hresult=-2146233087
+installation.json
+1603
+InstalledRole present: False
+Active tasks: 0
+HPC services: 0
+Setup processes: 0
+
+# SQL01 Sicherung und Wiederanlauf
+HPCManagement verified 606208
+HPCScheduler verified 4136960
+HPCReporting verified 610304
+HPCDiagnostics verified 569344
+HPCMonitoring verified 544768
+HPCHAStorage verified 540672
+HPCHAWitness verified 532480
+Client removal 0
+Archived 4
+Pending reboot False
+Archived and returned to step 04
+
+# Neue SQL-Zuweisung und unabhängige Kontrolle
+H08 05-sql [SQL01]
+05-sql-SQL01-assigned.json [id] [id] 4
+HPCManagement sa ONLINE
+HPCScheduler sa ONLINE
+HPCReporting sa ONLINE
+HPCDiagnostics sa ONLINE
+HPCMonitoring sa ONLINE
+HPCHAStorage sa ONLINE
+HPCHAWitness sa ONLINE
+
+# HN01 und erneute Verifikation nach verzögertem Dienststart
+H08 06-head [HN01]
+installation.json
+0
+mcm-[id]-06-head.json
+0
+Run08 failed step=06-head phase=Verify line=47 type=RuntimeException
+06-head-HN01-assigned.json [id] [id] 4
+H08 07-databases [HN01]
+
+# Konfiguration, Compute-Knoten und Bindungen
+H08 08-configure [HN01]
+H08 09-cn01 [CN01]
+H08 10-cn02 [CN02]
+H08 11-binding [HN01, CN01, CN02]
+H08 12-join [HN01]
+H08 13-jobs [HN01]
+
+# Schritt 13 | Ausgewählte Felder des CM01-Belegs
+job_id          : 1
+target          : CN01
+hostname        : CN01
+identity        : [job-account]
+exit_code       : 0
+state           : Finished
+allocated_nodes : CN01
+
+job_id          : 2
+target          : CN02
+hostname        : CN02
+identity        : [job-account]
+exit_code       : 0
+state           : Finished
+allocated_nodes : CN02
+
+# v1 und Beginn der Rotation
+H08 14-health [HN01, CN01, CN02]
+H08 15-binding [HN01, CN01, CN02]
+H08 16-databases [HN01]
+H08 17-jobs [HN01]
+H08 18-automatic [HN01]
+H08 19-multi [HN01]
+H08 20-sweep [HN01]
+H08 21-machine-sql [HN01]
+H08 22-stage [HN01, CN01, CN02]
+H08 23-drain [HN01]
+H08 24-switch-cn01 [CN01]
+H08 25-switch-cn02 [CN02]
+H08 26-switch-hn01 [HN01]
+H08 27-health [HN01, CN01, CN02]
+H08 28-binding [HN01, CN01, CN02]
+H08 29-databases [HN01]
+H08 30-resume [HN01]
+H08 31-jobs [HN01]
+H08 32-health [HN01, CN01, CN02]
+H08 33-binding [HN01, CN01, CN02]
+H08 34-databases [HN01]
+H08 35-jobs [HN01]
+H08 36-automatic [HN01]
+H08 37-multi [HN01]
+H08 38-sweep [HN01]
+H08 39-machine-sql [HN01]
+
+# Export
+profile      : McmStandard24
+steps        : 39
+deployments  : 64
+jobs         : 14
+tasks        : 90
+reboots      : 6
+CN01         : 52
+CN02         : 38
+rollback     : False
+retired      : False
+
+# Erste Bestandsprüfung nach dem Export
+Unexpected resource in the MCM group.
+# Erneutes Verify nach der Bestandsabfrage
+Verified the seven McmStandard24 VMs, VM identities, NICs, disk layout, subnet, NAT and all 17 NSG rules.

@@ -1,0 +1,41 @@
+# Offline-Tests. Nur Statuszeilen.
+PASS parsed 76 Run 08 PowerShell files.
+PASS parsed 49 PowerShell examples and checked 218 relative links.
+PASS generated bootstrap scripts, restricted scope, two joins/restarts, sealed replay and nested CMS delivery
+PASS MCM CMS recipient, probe, CRL advance, stage, receipt binding and migration
+PASS MCM operator CA bridge, CSR, real issued keys, isolated targets and journal replay
+PASS 07B HPC action order and 90 task rows against published reference evidence
+PASS offline evidence audit, four profiles, baseline 14 simulated jobs / 90 tasks, 6 boots, negative cases and output allowlist
+PASS MCM guest setup/SQL guards, restart receipts, certificate checks, cluster and workload dispatch
+PASS numeric and string quota counts, insufficient capacity and invalid counts
+PASS McmStandard24 quota, SKU restrictions, expiry scope and budget rejection
+PASS McmStandard24 preview and eight-hour lease without a budget
+PASS McmStandard24 simulated lease, verification, drift rejection and cleanup
+PASS isolated agent expiry, scope, positive lab read and explicit denials on both control targets
+PASS operator lifecycle, simulated Graph and ARM, real short-lived certificate, replay and partial revocation
+PASS manual group, eight-hour access, probe denials and revocation without lab deletion
+PASS MCM guard: 160 checks, 98 aliases, 36 actions and mocked ARM lifecycle.
+PASS VM evaluation approval, download boundaries, replay, SQL comparison and CM01 signature binding
+PASS one MCM barrier per command, expiry, journal gaps, replay and pinned three-device probe
+PASS real sanitized CM export, bounded report transfer, tampering and truncated result rejection
+Verified 71 Run 08 runtime pins.
+PASS approved runtime publication, no operator bootstrap, no overwrite, extra, changed or missing file
+PASS Linux hpc-mcm profile, denied overlap, private launcher, read-only gate and quoting
+PASS MCM guest phase boundaries, SQL leaf pin, encrypted read-only client, restart journal and readiness wait
+PASS SQL guest safety task, deadline, default-instance constraints, duplicate grant and failed revoke
+PASS 38 initial changes, restricted VM profile, associations, identities and replacement rejection.
+PASS MCM group scope, expiry, ARM readback, public NIC, VM replacement and SQL exposure rejection.
+PASS MCM destroy plan, partial teardown and foreign association rejection.
+PASS 5 Terraform tests with mock providers.
+PASS staged MCM driver, stale and altered plans, manifest binding, added sources, state and inventory.
+PASS signed source text binding and four ZIP round trips
+PASS isolated media scope, pinned script set, generated guest, recipient encryption and lost ARM reply
+PASS WSL workflow, site reboot, SQL finally revoke, checkpoint replay, 39 barriers and export
+PASS 24-vCPU inventory, VM replacement, 39 barriers, 64 device assignments and negative role gates
+SKIP physical package build. Supply the official v8364 ZIP with -MediaPath.
+PASS active firewall filters for MCM and SQL, excess addresses, ports and profiles
+PASS H08 site and SQL separation, client trust, media integrity and SQL01 certificate policy
+PASS H08 boundary first creation, replay and site-drift rejection
+PASS MCM SQL guard, grant, revocation, seven catalogs, setup and machine identities, TLS and readback
+PASS Run 08 coordinator, 64 simulated assignments, replay and negative cases
+PASS 17 isolated Run 08 suites. Review SKIP messages.

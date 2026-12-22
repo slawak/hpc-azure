@@ -1,0 +1,12 @@
+{
+  "profile": "McmStandard24",
+  "steps": 39,
+  "deployments": 64,
+  "jobs": 14,
+  "tasks": 90,
+  "reboots": 6,
+  "CN01": 52,
+  "CN02": 38,
+  "rollback": false,
+  "retired": false
+}
