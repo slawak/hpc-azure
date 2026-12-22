@@ -137,12 +137,14 @@ function Install-LabClient($Context) {
     Save-LabJournal $Context
     $null = Invoke-ClientCommand $Context HN01 ClientRole
     if (!$client['untrusted']) {
-        if ((Invoke-ClientCommand $Context CL01 ClientTrustDenied).trust -cne 'Denied') {
+        $negative = Invoke-ClientCommand $Context CL01 ClientTrustDenied
+        if ($negative.trust -cne 'Denied') {
             throw 'Missing untrusted-root failure.'
         }
         $client.untrusted = $true
         Save-LabJournal $Context
-        Write-LabEvent $Context CL01 ClientTrustDenied @{trust='Denied'}
+        $proof = if ($negative.PSObject.Properties['proof'] -and $negative.proof -ceq 'PeerChain') { 'PeerChain' } else { 'Exception' }
+        Write-LabEvent $Context CL01 ClientTrustDenied @{trust='Denied';proof=$proof}
     }
     Invoke-ClientPki $Context
     if ((Invoke-ClientCommand $Context CL01 ClientTrustOk).trust -cne 'Accepted') { throw 'Client trust failed.' }

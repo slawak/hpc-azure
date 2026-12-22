@@ -4,7 +4,7 @@ function Get-ClientRoute([string]$Action) {
     $hostName = 'CL01'
     $account = 'SYSTEM'
     $modules = switch -CaseSensitive ($Action) {
-        { $_ -cin 'ClientDirectory','ClientSeal','ClientDirectoryCheck','ClientDisable' } {
+        { $_ -cin 'ClientDirectory','ClientSeal','ClientDirectoryCheck','ClientGroups','ClientDisable' } {
             $hostName = 'DC01'; 'Forest'; 'Member'; 'ClientDomain'
         }
         { $_ -cin 'ClientJoin','ClientMember' } { 'Forest'; 'Member'; 'ClientDomain' }
@@ -87,13 +87,26 @@ function Invoke-ClientUserJob($Config,$Secrets) {
 function Get-ClientErrorSummary($Action,$Failure) {
     # Emit only allowlisted diagnostics. Never forward exception text to ARM.
     $detail = '{0} line={1} type={2} hresult={3}' -f $Action,
-        $Failure.InvocationInfo.ScriptLineNumber,$Failure.Exception.GetType().Name,$Failure.Exception.HResult
+        $Failure.InvocationInfo.ScriptLineNumber,$Failure.Exception.GetBaseException().GetType().Name,$Failure.Exception.GetBaseException().HResult
     if ($Action -ceq 'ClientCheck' -and $Failure.Exception.Message -cin
         'Secondary Logon readiness timeout.','Secondary Logon configuration invalid.') {
         $detail += ' readiness=seclogon'
     }
     if ($Action -ceq 'ClientSetup' -and $Failure.Exception.Message -cmatch '^HPC setup exit code (-?[0-9]{1,10})\z') {
         $detail += " setup=$($Matches[1])"
+    }
+    if ($Action -in 'ClientTrustDenied','ClientTrustOk','ClientReject') {
+        $parts = foreach ($ex in $Failure.Exception) {
+            for ($item=$ex; $null -ne $item; $item=$item.InnerException) {
+                $item.GetType().Name
+                foreach ($term in 'certificate','chain','root','trust','valid','authority','SSL','TLS','security','denied','permission','authentication','credential','refused','timeout','unreachable','endpoint','remote','Kerberos','NTLM','name','principal','SSPI','scheduler','connection','failed') {
+                    if ($item.Message -match $term) { $term }
+                }
+            }
+        }
+        $summary = ($parts | Select-Object -Unique) -join '_'
+        $detail = '{0} line={1} type={2} hresult={3}' -f $Action,$Failure.InvocationInfo.ScriptLineNumber,
+            $summary.Substring(0,[Math]::Min(155,$summary.Length)),$Failure.Exception.GetBaseException().HResult
     }
     return $detail
 }

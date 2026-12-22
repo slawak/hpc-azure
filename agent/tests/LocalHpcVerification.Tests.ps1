@@ -291,6 +291,12 @@ try {
     $scheduler.sourceAddressPrefix='*'
     Assert-Rejected ClientTest 'AllowClientSchedulerOutbound'
     $scheduler.Remove('sourceAddressPrefix')
+    $scheduler.destinationPortRange=$scheduler.destinationPortRanges[0]
+    $null = Invoke-LocalHpcController $manifest $temp ClientTest
+    $originalPorts=$scheduler.destinationPortRanges
+    $scheduler.destinationPortRanges=@($originalPorts[0])
+    Assert-Rejected ClientTest 'AllowClientSchedulerOutbound'
+    $scheduler.destinationPortRanges=$originalPorts
     $scheduler.destinationPortRange='1433'
     Assert-Rejected ClientTest 'AllowClientSchedulerOutbound'
     $scheduler.Remove('destinationPortRange')

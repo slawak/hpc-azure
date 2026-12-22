@@ -196,6 +196,12 @@ function Get-ClientHeadPorts {
 # https://learn.microsoft.com/windows/win32/secauthn/common-hresult-values
 function Test-ClientUntrustedRoot([Exception]$Failure) {
     for ($ex=$Failure; $null -ne $ex; $ex=$ex.InnerException) {
+        if ($ex -is [AggregateException]) {
+            foreach ($inner in $ex.Flatten().InnerExceptions) {
+                if (Test-ClientUntrustedRoot $inner) { return $true }
+            }
+            return $false
+        }
         if ($ex.HResult -in 0x800B0109,0x80090325 -or
             $ex.Message -match '\b(UntrustedRoot|CERT_E_UNTRUSTEDROOT|SEC_E_UNTRUSTED_ROOT|0x800B0109|0x80090325)\b' -or
             $ex.Message -match 'certificate chain was issued by an authority that is not trusted|terminated in a root certificate which is not trusted') {
@@ -203,6 +209,48 @@ function Test-ClientUntrustedRoot([Exception]$Failure) {
         }
     }
     return $false
+}
+
+# .NET Framework can wrap the TLS rejection without the chain HRESULT.
+# Read only the failed query's in-process ServicePoint. Never initiate a
+# replacement connection, install a root or change the validation callback.
+function Test-ClientPeerRoot($Failure,$Config) {
+    $peerFailure = $false
+    for ($ex=$Failure; $null -ne $ex; $ex=$ex.InnerException) {
+        if ($ex -is [Net.WebException] -and $ex.Status -eq 'TrustFailure' -and
+            $ex.InnerException -is [Security.Authentication.AuthenticationException]) {
+            $peerFailure = $true
+        }
+    }
+    if (!$peerFailure) { return $false }
+    $issuer = [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($Config.ca_der))
+    try {
+        if ($issuer.Thumbprint -cne $Config.ca_thumbprint) { throw 'Unexpected public issuer.' }
+        $seen = $false
+        foreach ($hostName in 'HN01','HN01.hpc.test') {
+            foreach ($port in 443,5800,5801,5802,5969,5999) {
+                $point = [Net.ServicePointManager]::FindServicePoint([uri]"https://${hostName}:$port/")
+                if (!$point.Certificate) { continue }
+                $leaf = [Security.Cryptography.X509Certificates.X509Certificate2]::new($point.Certificate)
+                $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
+                try {
+                    if ($leaf.Thumbprint -cne $Config.thumbprint) { throw 'Unexpected scheduler peer.' }
+                    $null = $chain.ChainPolicy.ExtraStore.Add($issuer)
+                    # Isolate issuer trust. The separate CRL test requires explicit revocation.
+                    $chain.ChainPolicy.RevocationMode = 'NoCheck'
+                    $null = $chain.ChainPolicy.ApplicationPolicy.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.1'))
+                    if ($chain.Build($leaf) -or $chain.ChainElements.Count -ne 2 -or
+                        $chain.ChainElements[1].Certificate.Thumbprint -cne $Config.ca_thumbprint -or
+                        $chain.ChainStatus.Count -ne 1 -or $chain.ChainStatus[0].Status -ne 'UntrustedRoot') {
+                        throw 'Expected only an untrusted scheduler root.'
+                    }
+                    $seen = $true
+                } finally { $chain.Dispose(); $leaf.Dispose() }
+            }
+        }
+        if (!$seen) { throw 'Missing scheduler peer.' }
+        return $true
+    } finally { $issuer.Dispose() }
 }
 
 function Invoke-ClientTrustQuery($Config) {
@@ -220,7 +268,21 @@ function Invoke-ClientTrustQuery($Config) {
     try {
         $null = Get-HpcJob -Scheduler HN01 -Owner 'HPCLAB\hpcsubmit09' -State All -ErrorAction Stop
     } catch {
-        if (!$before -or !(Test-ClientUntrustedRoot $_.Exception)) { throw }
+        if (!$before) {
+            if ($_.Exception.Message -cne 'Cannot find any job.' -or $_.InvocationInfo.MyCommand.Name -ne 'Get-HpcJob') { throw }
+            $scheduler = New-Object -ComObject Microsoft.Hpc.Scheduler.Scheduler
+            try { $scheduler.Connect('HN01') }
+            finally {
+                if ([Runtime.InteropServices.Marshal]::IsComObject($scheduler)) {
+                    $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($scheduler)
+                } elseif ($scheduler -is [IDisposable]) { $scheduler.Dispose() }
+            }
+            return [pscustomobject]@{ready=$true;trust='Accepted'}
+        }
+        if (!(Test-ClientUntrustedRoot $_.Exception)) {
+            if (!(Test-ClientPeerRoot $_.Exception $Config)) { throw }
+            return [pscustomobject]@{ready=$true;trust='Denied';proof='PeerChain'}
+        }
         return [pscustomobject]@{ready=$true;trust='Denied'}
     }
     if ($before) { throw 'HPC query unexpectedly succeeded before CA trust.' }

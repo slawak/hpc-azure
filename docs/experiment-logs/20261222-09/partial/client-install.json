@@ -1,0 +1,14 @@
+{
+  "firewall": true,
+  "sql_tcp": "timeout",
+  "version": "6.3.8364.0",
+  "code": 0,
+  "validation": 2,
+  "role": "Client",
+  "complete_run": false,
+  "control_jobs": 7,
+  "control_tasks": 45,
+  "client_jobs": 3,
+  "client_tasks": 3,
+  "cleaned": true
+}
