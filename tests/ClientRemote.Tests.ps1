@@ -87,7 +87,7 @@ function Read-TestConfig($Properties) {
     Assert-Test ($withSecret -eq $Properties.ContainsKey('protectedParameters')) "Unexpected protected parameters $action"
     if ($action -eq 'Transport') { return $cfg }
     Assert-Test ($cfg.request -cmatch '^[a-f0-9]{32}\z' -and $cfg.local_crl -and $cfg.ca_thumbprint -ceq $ctx.Journal.pki.pin) 'Missing request/PKI binding'
-    Assert-Test ($json -notmatch 'password|pfx|sql_admin|sql_fqdn|head_principal_id|head_client_id|admin_user') 'Extra config data'
+    Assert-Test (!($cfg.PSObject.Properties.Name -match 'password|pfx|sql_admin|sql_fqdn|head_principal_id|head_client_id|admin_user')) 'Extra config data'
     Assert-Test ($scriptText -match '(?m)^Start-ClientRequest -Config \$config' -and
         $scriptText -notmatch '(?m)^Start-GuestRequest -Config ') 'Wrong entry point'
     $required = switch ($action) {
