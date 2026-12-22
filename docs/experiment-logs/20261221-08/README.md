@@ -1,6 +1,46 @@
 # Lauf 08 am 21. Dezember 2026
 
-Alle Zeiten in UTC. Der Betreiber übernimmt den Abbau. Die Ressourcen bleiben nach Ablauf des Zugangs kostenpflichtig.
+Alle Zeiten in UTC.
+
+## Ergebnis
+
+**Alle 39 Schritte und der Export wurden erfolgreich geprüft.** Die 64 bestätigten Gerätezuweisungen im Abschlussbericht zählen nur die abgenommenen Ergebnisse. Fehlversuche und ersetzte Zuweisungen stehen im Verlauf. Nach dem Export entfernte der Betreiber die Infrastruktur und behielt die leere Laborgruppe.
+
+| Zertifikat | Jobs | Tasks auf CN01 | Tasks auf CN02 | Summe |
+| --- | ---: | ---: | ---: | ---: |
+| v1 | 7 | 27 | 18 | 45 |
+| v2 | 7 | 25 | 20 | 45 |
+| Gesamt | 14 | 52 | 38 | 90 |
+
+Alle Tasks endeten mit Exitcode 0. Beide Compute-Knoten waren an jedem Mehrfachjob und Parameterlauf beteiligt. Die sechs geprüften Neustarts umfassen je drei für Installation und Zertifikatswechsel. Die Rollenbinärdateien meldeten Version 6.3.8364.0. Der Standardlauf enthält weder einen Rückwechsel noch das Entfernen von v1.
+
+[Zusammenfassung](summary.json) · [Taskergebnisse](jobs.csv) · [Neustarts](reboots.csv) · [Kontrollpunkte](checkpoints.md)
+
+## Vorschlag für die nächsten Schritte
+
+**Lauf 09 sollte zeigen, ob sich das Ergebnis aus einer leeren Laborgruppe ohne manuelle Reparaturen reproduzieren lässt.** In Lauf 08 blieb der veröffentlichte Starter unverändert. Für Reparaturen nutzte der Agent zusätzlich den zugehörigen Dienstprinzipal in der zugewiesenen Gruppe. Die Clusterfunktion ist im Labor belegt. Eine Produktionsfreigabe steht noch aus.
+
+### Vor Lauf 09
+
+1. **Lauf 08 abschließen.** Der Abbau ist dokumentiert. Der Entzug des Zugangs ist separat zu prüfen. Die bereinigten Berichte bleiben als Vergleichsbasis erhalten.
+2. **Eine Paketrevision freigeben.** Das SQL-ISO und die Herausgeber unabhängig prüfen, die Korrekturen für Medienbezug, SQL und Neustarts zusammenführen und den Starter neu veröffentlichen. Alle 17 isolierten Testsuiten erneut ausführen und den in Lauf 08 übersprungenen Paketbau mit dem geprüften v8364-ZIP nachholen.
+3. **Die Wiederaufnahme testen.** In einer Testsequenz die Paketabhängigkeit verspätet zustellen und den Start von `CcmExec` verzögern. Der Client soll `WaitingRetry` ohne manuellen Anstoß verlassen. Nach dem Neustart muss die Gastprüfung auf den Dienst warten und bei Zeitüberschreitung mit einer eindeutigen Diagnose abbrechen. Ein bereits abgeschlossenes Setup darf dabei kein zweites Mal starten.
+4. **Das Zugangsfenster planen.** Lauf 08 dauerte einschließlich Fehlerbehebung rund 11½ Stunden und benötigte eine Verlängerung. Bei erneut acht Stunden Zugang vorab festlegen, wann der Betreiber verlängert oder der Controller am letzten bestätigten Kontrollpunkt pausiert. Zeit für Export und Abbau einplanen.
+
+### Abnahmekriterien für Lauf 09
+
+| Prüfung | Erfolgskriterium |
+| --- | --- |
+| Neuaufbau | Der veröffentlichte Starter plant bei unverändertem Profil 38 Neuanlagen. Terraform erstellt die NSG ohne manuellen ARM-Aufruf oder Import. `Verify` bestätigt sieben VMs und 17 NSG-Regeln. |
+| Ausführung | Alle 39 Schritte und 64 Gerätezuweisungen bestehen mit derselben freigegebenen Paketrevision. Weder manuelle Zeitplanstarts noch nachträgliche Journaländerungen oder separate Verifikationszuweisungen sind nötig. |
+| Sicherheit und Funktion | Der Entzug der temporären SQL-Rolle ist bestätigt. Beide Compute-Knoten führen unter v1 und v2 Jobs aus. Alle 90 Tasks aus 14 Jobs enden mit Exitcode 0 und sechs Neustarts sind belegt. |
+| Abschluss | Die drei Ergebnisdateien sind geprüft und gesichert. Das Protokoll enthält Laufzeit, Wartezeiten und etwaige Eingriffe. Der Betreiber bestätigt den Abbau. |
+
+Falls ein manueller Eingriff nötig wird, die Ursache mit dem letzten bestätigten Kontrollpunkt festhalten und den Neuaufbau nach der Korrektur wiederholen. Nach erfolgreicher Abnahme in einem separaten Lauf den Rückwechsel auf v1 und anschließend die kontrollierte Entfernung von v1 nach erneutem Wechsel auf v2 testen.
+
+## Bereinigte Konsolenausgaben
+
+Das [Betriebsprotokoll](logs/operations.txt) enthält ausgewählte Ausgaben aus der Sitzung. Die [Offline-Tests](logs/offline.txt) sind separat aufgeführt. Die Auswahl ist lückenhaft, da frühere Konsolenausgaben nur teilweise erhalten sind. Die Zeilen mit `H08` zeigen den Start eines Schritts. Sein Abschluss steht im Kontrollpunktprotokoll. Die internen Bereitstellungskennungen wurden entfernt.
 
 ## Ablauf
 
@@ -30,7 +70,7 @@ Die Kennung nennt den Rechner und die Aktion. Beispielsweise bedeutet `CN01/Clie
 - 10:13 · Check erfolgreich. Zugriff auf die Laborgruppe und beide erwarteten Ablehnungen außerhalb der Gruppe bestätigt. Die Übergabe sieht VM-Downloads, Signatur auf CM01, temporäre SQL-Administration und zwei CA-Generationen vor. Kein Rollback und keine Entfernung von v1.
 - 10:13 · Plan über den veröffentlichten Starter angefordert.
 
-## Abnahme
+## Abnahmeziele zu Beginn
 
 Nach Planprüfung und Betreiberfreigabe folgen Apply, Verify, Domain, Site, Preflight, Install, Rotate, Workloads und Export. Erwartet werden 39 Schritte, 64 Gerätezuweisungen, 14 Jobs mit 90 Tasks und sechs HPC-Neustarts. Beide Compute-Knoten müssen unter beiden Zertifikatsgenerationen arbeiten. Die Abnahme erfordert geprüfte Berichte und die Bestätigung des Abbaus durch den Betreiber.
 - 10:14 · Plan erfolgreich. Der Starter prüfte die leere Gruppe, den Zielbereich, alle 17 NSG-Regeln und ausschließlich Neuanlagen. SHA-256 der gespeicherten Datei separat bestätigt, `95622CAAE153289398F0748E3EBCB4202B2D623629D497B53BECD1844A1126C5`. Betreiberfreigabe angefragt.
@@ -261,7 +301,7 @@ Zeitpunkt der ersten Beobachtung im Journal ab Start des Monitors, jeweils UTC.
 
 - 16:53 · Pause auf Betreiberwunsch zur Zertifikatserneuerung. Keine laufenden Azure-Befehle, kein Abbau. Letzter bestätigter Schritt 05. Schritt 06 InstallModels meldet Named Pipes Fehler 40, während HN01 als Computerkonto per TLS über TCP 22 Zeilen aus HPCHAStorage lesen konnte. Ursache der abweichenden Verbindung offen. Signiertes Server-MSI für weitere Diagnose privat auf HN01 unter ModelProbe bereitgestellt. Nach Erneuerung zunächst Identität, Gruppe, VM-IDs, Zeitreserve und Checkpoints prüfen. Fehlgeschlagene Zuweisung H0820011 und teilweise befüllte Datenbanken vor Wiederanlauf abgleichen.
 
-- 17:04 · Verlängerungssignal ready=true erkannt. Check um 16:59 im neuen veröffentlichten Starter erfolgreich, beide erwarteten Ablehnungen bestätigt. Der Zugang wurde verlängert. Zustand vor Abgleich Index 5, SQL-Recht geschlossen. Keine Installation angefordert.
+- 17:04 · Zugang verlängert und beide Zugriffsgrenzen erneut geprüft. Kontrollpunkt 5 blieb erhalten. Das temporäre SQL-Recht war geschlossen.
 
 - 17:08 · Verify nach Verlängerung erfolgreich. Abgleich HN01 ohne Serverrolle, Dienste, Worker oder Installationsprozess. MPI 10.1.12498.52 und Client 6.3.8328.0 bleiben. CM01 Status 5, kein Erfolgsbeleg, keine Zuweisung 07. SQL01 alle sieben DBs befüllt (112/487/129/153/27/7/9 Objekte), SYSTEM sysadmin=0, HN01$ liest 22 Zeilen. Keine Installation wiederholt.
 
@@ -308,3 +348,56 @@ Zeitpunkt der ersten Beobachtung im Journal ab Start des Monitors, jeweils UTC.
 - 19:21 · Bestätigter Kontrollpunkt `H08 Schritt 20`.
 
 - 19:25 · v1 hat gezielte Jobs auf beiden Knoten, automatische Zuteilung, acht parallele Tasks und den Parameterlauf bestanden. Die gezielten Jobs 1 und 2 liefen unter HPCLAB\hpcjob auf CN01 und CN02 mit Exitcode 0. Die letzte v1-Prüfung prüft das Computerkonto und aktive Dienstverbindungen.
+
+- 19:30 · Bestätigter Kontrollpunkt `H08 Schritt 21`.
+
+- 19:33 · Bestätigter Kontrollpunkt `H08 Schritt 22`.
+
+- 19:39 · Bestätigter Kontrollpunkt `H08 Schritt 23`.
+
+- 19:48 · Bestätigter Kontrollpunkt `H08 Schritt 24`.
+
+- 19:52 · Der Betreiber übernimmt den Abbau der Laborinfrastruktur. CN01 hat v2 bestätigt, CN02 ist in Bearbeitung.
+
+- 19:57 · Bestätigter Kontrollpunkt `H08 Schritt 25`.
+
+- 20:01 · CN01 und CN02 nach Wechsel auf v2 bestätigt, HN01 in Bearbeitung.
+
+- 20:09 · Bestätigter Kontrollpunkt `H08 Schritt 26`.
+
+- 20:15 · Bestätigter Kontrollpunkt `H08 Schritt 27`.
+
+- 20:21 · Bestätigter Kontrollpunkt `H08 Schritt 28`.
+
+- 20:27 · Bestätigter Kontrollpunkt `H08 Schritt 29`.
+
+- 20:39 · Bestätigter Kontrollpunkt `H08 Schritt 30`.
+
+- 20:45 · Bestätigter Kontrollpunkt `H08 Schritt 31`.
+
+- 20:45 · Rotation abgeschlossen. Knoten unter v2 neu gestartet, Gesundheit, Bindungen und SQL geprüft, Jobannahme wieder freigegeben und gezielte Jobs auf beiden Knoten erfolgreich. Schritt 31 erreicht. Zweite vollständige Prüfreihe gestartet.
+
+- 20:49 · Bestätigter Kontrollpunkt `H08 Schritt 32`.
+
+- 20:57 · Bestätigter Kontrollpunkt `H08 Schritt 33`.
+
+- 21:03 · Bestätigter Kontrollpunkt `H08 Schritt 34`.
+
+- 21:09 · Bestätigter Kontrollpunkt `H08 Schritt 35`.
+
+- 21:15 · Bestätigter Kontrollpunkt `H08 Schritt 36`.
+
+- 21:21 · Bestätigter Kontrollpunkt `H08 Schritt 37`.
+
+- 21:27 · Bestätigter Kontrollpunkt `H08 Schritt 38`.
+
+- 21:33 · Bestätigter Kontrollpunkt `H08 Schritt 39`.
+
+- 21:37 · Bestätigter Kontrollpunkt `Export`.
+
+- 21:39 · Abschlusskontrolle nach Export. 14 eindeutige Jobs, 90 Tasks und sechs Bootwechsel unabhängig nachgezählt. Alle Rechenergebnisse, Zielknoten und Rückgabecodes korrekt. Die lokalen Originalberichte stimmten bytegenau mit dem Export überein. In der veröffentlichten Zusammenfassung fehlt die interne SQL-Revisionskennung. Das erste Verify direkt nach dem Export meldete eine unerwartete Ressource. Die Nachprüfung fand keinen zusätzlichen Eintrag und das erneute Verify bestätigte die gesamte Infrastruktur. Keine ausstehenden Befehle, SQL-Recht geschlossen.
+
+## Abbau nach dem Export
+
+- 21:39 · Der Agent hat die Tests beendet und die Ergebnisse für alle 39 Schritte gesichert. Er hat keinen weiteren Gastbefehl gestartet.
+- 21:43 · Der Betreiber hat die 26 Infrastrukturressourcen über Azure entfernt. Die Laborgruppe war anschließend leer, die Prüfgruppe blieb erhalten. Der lokale Terraform-Zustand beschreibt noch die frühere Bereitstellung. Die Zugriffsrechte wurden beim Abbau nicht geändert.
