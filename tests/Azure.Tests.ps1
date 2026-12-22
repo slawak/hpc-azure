@@ -61,6 +61,10 @@ function Invoke-WebRequest {
         }
         if ($sim.mode -eq 'bad') { $view.output='no output' }
         if ($sim.mode -eq 'exit') { $view.exitCode=1; $view.output=$sentinel }
+        if ($sim.mode -eq 'readiness') {
+            $view.executionState='Failed'
+            $view.output="LAB_ERROR:ClientCheck line=1 type=TestException hresult=-3 readiness=seclogon`n$sentinel"
+        }
         if ($sim.mode -eq 'failure') {
             $view.executionState='Failed'
             $view.output="LAB_ERROR:Health line=1 type=TestException hresult=-3`n$sentinel"
@@ -111,13 +115,14 @@ try {
         $data = Invoke-GuestCommand $ctx HN01 $cfg
         if (!$data.ok -or $sim.poll -lt 4) { throw 'Incomplete poll.' }
     }
-    foreach ($mode in 'wrong','bad','exit','failure') {
+    foreach ($mode in 'wrong','bad','exit','failure','readiness') {
         $sim.mode=$mode
         $pattern = switch ($mode) {
             'wrong' {'*mismatch*'}
             'bad' {'*Missing or truncated*'}
             'exit' {'*failed*'}
             'failure' {'*hresult=-3*'}
+            'readiness' {'*readiness=seclogon*'}
         }
         Expect-Failure { Invoke-GuestCommand $ctx HN01 $cfg } $pattern
     }
@@ -132,7 +137,7 @@ try {
     Expect-Failure { Invoke-GuestCommand $ctx DC01 @{action='Seal'} } '*parallel CA preparation*'
     Expect-Failure { Invoke-GuestCommand $ctx CA01 @{action='CaRevoke'} } '*parallel CA preparation*'
     $ctx.Remove('PreparingCa')
-    if ($sim.deleted -ne 18) { throw 'Missing ARM cleanup.' }
+    if ($sim.deleted -ne 19) { throw 'Missing ARM cleanup.' }
     foreach ($mode in 'denied','lost','timeout') {
         $sim.mode=$mode
         $pattern = switch ($mode) {

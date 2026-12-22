@@ -128,6 +128,21 @@ function Assert-ClientServices {
     }).Count) { throw 'Unexpected local HPC server or SQL service.' }
 }
 
+# A boot change alone does not mean the service used by RunAs is ready.
+# ClientJoin configured automatic startup. Observe it as SYSTEM without
+# starting a second setup, changing policy or retrying any user request.
+# https://learn.microsoft.com/azure/virtual-machines/windows/run-command-managed
+function Wait-ClientSecondaryLogon {
+    for ($attempt=0; $attempt -le 30; $attempt++) {
+        $service = @(Get-CimInstance Win32_Service -Filter "Name='seclogon'" -ErrorAction Stop)
+        if ($service.Count -ne 1 -or $service[0].Name -ne 'seclogon' -or
+            $service[0].StartMode -ne 'Auto') { throw 'Secondary Logon configuration invalid.' }
+        if ($service[0].State -eq 'Running') { return }
+        if ($attempt -lt 30) { Start-Sleep -Seconds 10 }
+    }
+    throw 'Secondary Logon readiness timeout.'
+}
+
 function Install-ClientUtilities($Config) {
     $work = Get-GuestWorkPath
     $receipt = Join-Path $work 'client-install.json'
@@ -251,6 +266,7 @@ function Invoke-ClientSetup($Config) {
     $install = Install-ClientUtilities $Config
     if ($Config.action -eq 'ClientSetup') { return $install }
     if (!$install.ready) { throw 'Client restart required.' }
+    Wait-ClientSecondaryLogon
     $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)
     if ($profiles.Count -ne 3 -or ($profiles.Name | Sort-Object) -join ',' -ne 'Domain,Private,Public' -or
         @($profiles | Where-Object {

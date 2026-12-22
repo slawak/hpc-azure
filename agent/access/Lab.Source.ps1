@@ -36,6 +36,7 @@ function Read-LabSource {
         'src/guest/ClientTrust.ps1'
         'src/guest/Main.ps1'
         'src/guest/Member.ps1'
+        'src/guest/Setup.ps1'
     )
     $result = @{}
     $zip = $null

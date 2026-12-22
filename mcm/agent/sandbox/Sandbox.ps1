@@ -20,6 +20,8 @@ function Get-McmSandboxPaths {
 # The pin file is trusted only in the reviewed operator checkout or the published
 # read-only tree. It is never obtained from a writable agent workspace.
 function Test-McmRuntimeName([string]$Name) {
+    # The CL01 controller and guest scripts are not dependencies of the MCM launcher.
+    if ($Name -cmatch '\Asrc/(guest/)?Client[A-Za-z0-9_-]*\.ps1\z') { return $false }
     if ($Name -cmatch '(\.Tests|/Test-Orchestration)\.ps1\z') { return $false }
     if ($Name -cmatch '\Amcm/agent/(New-McmArchives|New-McmSignedScripts|Register-McmMedia)\.ps1\z') { return $false }
     $Name -cmatch '\Aagent/access/(Operator\.Common|LocalHpc\.Common|Access\.Model)\.ps1\z' -or

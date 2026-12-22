@@ -89,7 +89,7 @@ az vm list-skus --subscription $account.id --location $settings.Location --size 
 
 Prüfe die freie regionale Quote und beide Familien. Fünf Server benötigen 20 vCPUs der DSv5-Familie und CL01 zusätzlich zwei vCPUs der Dasv7-Familie. Als Alternative kann der Betreiber vorab `Standard_D2s_v5` oder `Standard_D4s_v5` für CL01 wählen. Dann müssen in der DSv5-Familie 22 oder 24 vCPUs frei sein. Die [Policy](access/Client09.Guard.ps1) bindet jede VM an Größe, Datenträger und Netzwerkkarte. Die bisherige Rolle bleibt auf die eine Laborgruppe begrenzt. Der Agent hat über VM-Befehle administrativen Zugriff auf alle sechs Systeme.
 
-Nach `Prepare` und `Audit` kann der Betreiber den [unabhängigen Abbau](Client09Expiry.md) einrichten. Für den Test gelten die [Einzelschritte von Lauf 09](../docs/Run09.md). Der Launcher sperrt `Full` für dieses Profil. Er prüft CL01 und sechs effektive Netzregelsätze vor `ClientInstall` und jedem `ClientTest`. `ClientExport` arbeitet lokal und benötigt das Manifest. Führe `ClientCleanup` vor `Destroy` aus.
+Nach `Prepare` und `Audit` kann der Betreiber den [unabhängigen Abbau](Client09Expiry.md) einrichten. Für den Test gelten die [Einzelschritte von Lauf 09](../docs/Run09.md). Der Launcher sperrt `Full` für dieses Profil. Prüfe den Plan innerhalb von 15 Minuten und beachte die [Restzeit je Schritt](../docs/Run09.md#restzeit-vor-jedem-schritt). Führe `SqlSessions` nach jedem `ClientTest` aus, zuerst vor `Rotate` und erneut vor dem Export. Er prüft CL01 und sechs effektive Netzregelsätze vor `ClientInstall` und jedem `ClientTest`. `ClientExport` arbeitet lokal und benötigt das Manifest. Führe `ClientCleanup` vor `Destroy` aus.
 
 ### Gemeinsame Prüfung und Freigabe
 

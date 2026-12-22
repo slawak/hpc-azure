@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../src/guest/Main.ps1"
 . "$PSScriptRoot/../src/guest/Setup.ps1"
 . "$PSScriptRoot/../src/guest/ClientSetup.ps1"
+. "$PSScriptRoot/../src/guest/ClientRuntime.ps1"
 
 if ($ClientBin) {
     $pins=Get-ClientBinaryHashes
@@ -38,6 +39,7 @@ $state = @{
     identity='NT AUTHORITY\SYSTEM';boot=[datetime]::UtcNow.AddHours(-2);starts=0;exit=3010
     installed=$false;root=$false;userRoot=$false;leaf=$false;query='UntrustedRoot';queries=0
     domain='hpc.test';service='EventLog';firewall='True';listener=5985;ports=@(5802);sql='timeout';dns='10.77.0.10'
+    logonMode='Auto';logonWaits=0;logonDelay=0
     build=8364;signer='CN=Microsoft Corporation';badHash='';cmdlet='Cmdlet';imports=0
 }
 $keys = @{}
@@ -57,11 +59,20 @@ function Get-GuestAddress($Name) {
     Assert-Test ($Name -in 'HN01','HN01.hpc.test') 'Wrong DNS target'
     $state.dns
 }
-function Get-CimInstance($ClassName) {
+function Start-Sleep($Seconds) {
+    Assert-Test ($Seconds -eq 10 -and $state.logonWaits -lt 30) 'Unexpected wait during client validation'
+    $state.logonWaits++
+}
+function Get-CimInstance($ClassName,$Filter,$ErrorAction) {
     switch ($ClassName) {
         'Win32_OperatingSystem' { @{LastBootUpTime=$state.boot} }
         'Win32_ComputerSystem' { @{PartOfDomain=$true;DomainRole=3;Domain=$state.domain;Name='CL01'} }
-        'Win32_Service' { @{Name=$state.service} }
+        'Win32_Service' {
+            if (!$Filter) { return @{Name=$state.service} }
+            Assert-Test ($Filter -ceq "Name='seclogon'") 'Unexpected service probe'
+            $status = if ($state.logonWaits -lt $state.logonDelay) { 'Start Pending' } else { 'Running' }
+            @{Name='seclogon';StartMode=$state.logonMode;State=$status}
+        }
         default { throw 'Unexpected CIM class' }
     }
 }
@@ -169,6 +180,28 @@ try {
     $config.action='ClientSetup'
     $resumed=Invoke-ClientSetup $config
     Assert-Test (!$resumed.reboot -and $resumed.ready -and $resumed.boot -eq $pending.boot -and $state.starts -eq 1) 'Repeated setup'
+    # Reproduce delayed service startup after boot without a second installation.
+    $config.action='ClientCheck'
+    $state.logonDelay=31
+    try { $null=Invoke-ClientSetup $config; throw 'Missing timeout.' }
+    catch {
+        Assert-Test ($_.Exception.Message -ceq 'Secondary Logon readiness timeout.') 'Unexpected readiness error'
+        Assert-Test ((Get-ClientErrorSummary ClientCheck $_) -clike '* readiness=seclogon') 'Missing readiness diagnostic'
+    }
+    Assert-Test ($state.logonWaits -eq 30 -and $state.starts -eq 1 -and $state.queries -eq 0) 'Unbounded or unsafe retry'
+    $state.logonWaits=0
+    $state.logonMode='Disabled'
+    Expect-Failure { Invoke-ClientSetup $config } '*Secondary Logon configuration*'
+    Assert-Test ($state.logonWaits -eq 0) 'Disabled service must fail immediately'
+    $state.logonMode='Auto'
+    $state.logonDelay=3
+    $health=Invoke-ClientSetup $config
+    Assert-Test ($health.ready -and $state.logonWaits -eq 3 -and $state.starts -eq 1) 'Did not resume verification only.'
+    try { throw 'Secondary Logon readiness timeout. PRIVATE' }
+    catch { Assert-Test ((Get-ClientErrorSummary ClientCheck $_) -notmatch 'PRIVATE|readiness') 'Leaked guest error.' }
+    try { throw 'HPC setup exit code 1603' }
+    catch { Assert-Test ((Get-ClientErrorSummary ClientSetup $_) -clike '* setup=1603') 'Missing setup diagnostic.' }
+    $config.action='ClientSetup'
     $config.lab_id='changed'
     Expect-Failure { Invoke-ClientSetup $config } '*receipt*'
     $config.lab_id='run09-12345678'

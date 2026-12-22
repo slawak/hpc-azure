@@ -84,6 +84,20 @@ function Invoke-ClientUserJob($Config,$Secrets) {
     [pscustomobject]@{ready=$true;receipt=$receipt;origin=$origin}
 }
 
+function Get-ClientErrorSummary($Action,$Failure) {
+    # Emit only allowlisted diagnostics. Never forward exception text to ARM.
+    $detail = '{0} line={1} type={2} hresult={3}' -f $Action,
+        $Failure.InvocationInfo.ScriptLineNumber,$Failure.Exception.GetType().Name,$Failure.Exception.HResult
+    if ($Action -ceq 'ClientCheck' -and $Failure.Exception.Message -cin
+        'Secondary Logon readiness timeout.','Secondary Logon configuration invalid.') {
+        $detail += ' readiness=seclogon'
+    }
+    if ($Action -ceq 'ClientSetup' -and $Failure.Exception.Message -cmatch '^HPC setup exit code (-?[0-9]{1,10})\z') {
+        $detail += " setup=$($Matches[1])"
+    }
+    return $detail
+}
+
 function Start-ClientRequest($Config,[string]$Envelope) {
     try {
         $route = Get-ClientRoute $Config.action
@@ -124,8 +138,7 @@ function Start-ClientRequest($Config,[string]$Envelope) {
         if ($encoded.Length -gt 3700) { throw 'Client response too long.' }
         Write-Output "LAB_RESULT:$encoded"
     } catch {
-        Write-Output ('LAB_ERROR:{0} line={1} type={2} hresult={3}' -f $Config.action,
-            $_.InvocationInfo.ScriptLineNumber,$_.Exception.GetType().Name,$_.Exception.HResult)
+        Write-Output ('LAB_ERROR:' + (Get-ClientErrorSummary $Config.action $_))
         exit 1
     }
 }

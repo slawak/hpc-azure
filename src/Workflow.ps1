@@ -145,7 +145,8 @@ function Invoke-LabStep {
     }
     if ($Action -eq 'Seal' -and $result.sealed -ne $true) { throw 'Temporary join access still open.' }
     if ($Action -eq 'Setup') {
-        if ($result.code -notin 0,3010) { throw 'Setup did not complete.' }
+        if (($result.code -isnot [int] -and $result.code -isnot [long]) -or $result.code -notin 0,3010 -or
+            ($result.code -eq 3010 -and !$result.boot)) { throw 'Setup did not complete.' }
         if ($result.code -eq 3010) {
             $Context.Journal.restart[$Node] = $result.boot
             Save-LabJournal $Context
@@ -181,6 +182,15 @@ function Invoke-LabStep {
         if ($Context.Journal['client']) { $Context.Journal.client.Remove('controlPending') }
         Save-LabJournal $Context
         foreach ($job in $result.jobs) { Write-Host "  $Generation job $($job.job_id) on $($job.target) succeeded." }
+    } elseif ($Action -eq 'SqlSessions' -and $Context.Journal['client']) {
+        $verified = Get-VerifiedSessionCount $result
+        Write-LabEvent $Context $Node $Action $result
+        $round = $Context.Journal.client.rounds[$Generation]
+        if ($round -and $round['complete']) {
+            $round.sqlVerified = $verified
+            Save-LabJournal $Context
+        }
+        Write-Host "Verified $verified active HN01 SQL sessions for $Generation."
     } else { Write-LabEvent $Context $Node $Action $result }
     if ($Once) {
         $Context.Journal.done += $id
@@ -206,6 +216,7 @@ function Test-LabDeployment {
 function Complete-DomainRestart {
     param($Context,[string]$Node)
     if ($Context.Journal.restart[$Node]) {
+        if ($Context.Journal['client']) { Complete-ClientRestart $Context $Node Domain; return }
         Restart-LabVM $Context $Node
         Invoke-LabStep $Context $Node Boot ad
     }
@@ -244,7 +255,10 @@ function Install-LabNodes {
         Invoke-LabStep $Context $node Stage v1 -Once
         if ($node -eq 'HN01') { Invoke-LabStep $Context HN01 Prepare v1 -Once }
         Invoke-LabStep $Context $node Setup v1 -Once
-        if ($Context.Journal.restart[$node]) { Restart-LabVM $Context $node }
+        if ($Context.Journal.restart[$node]) {
+            if ($Context.Journal['client']) { Complete-ClientRestart $Context $node Setup }
+            else { Restart-LabVM $Context $node }
+        }
         Confirm-LabNode $Context $node v1
         if ($node -eq 'HN01') {
             Invoke-LabStep $Context HN01 Verify v1
@@ -274,6 +288,10 @@ function Switch-LabGeneration {
         $id = "$node/reboot/$Target"
         if ($id -notin $Context.Journal.done) {
             Invoke-LabStep $Context $node Switch $Target $Previous -Once
+            if ($Context.Journal['client']) {
+                Complete-ClientRestart $Context $node Switch
+                continue
+            }
             Restart-LabVM $Context $node
             Invoke-LabStep $Context $node Boot $Target
             $Context.Journal.done += $id

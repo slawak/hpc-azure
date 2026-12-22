@@ -35,7 +35,7 @@ function Invoke-LabWorkflow($Context,$Action) {
         'Rotate' { $state.phase='v2';$state.certs.v2='B'*40;$state.jobIds+=@(8,9) }
         'Test' { $state.jobIds+=@(($state.jobIds.Count+1)..($state.jobIds.Count+2)) }
         'Workloads' { $state.jobIds+=@(($state.jobIds.Count+1)..($state.jobIds.Count+3)) }
-        'SqlSessions' {}
+        'SqlSessions' { $state.client.rounds[$state.phase].sqlVerified=1 }
         default { throw 'Unexpected control action.' }
     }
     Save-LabJournal $Context
@@ -49,7 +49,7 @@ function Invoke-ClientPki($Context) {
 function Restart-LabVM($Context,$Node) { $sim.calls += "$Node/reboot" }
 function Invoke-GuestCommand($Context,$Node,$Config) {
     if ($Node -ne 'CL01' -or $Config.action -ne 'Boot') { throw 'Unexpected legacy request.' }
-    @{boot='1234'}
+    @{boot='639333000000000000'}
 }
 function Invoke-ClientCommand($Context,$Node,$Action,$Fields) {
     if ((Get-ClientRoute $Action).node -cne $Node) { throw 'Wrong target.' }
@@ -60,12 +60,12 @@ function Invoke-ClientCommand($Context,$Node,$Action,$Fields) {
         }
         'ClientJoin' {
             if ($sim.fault -eq 'join') { throw 'join failed' }
-            @{ready=$true;reboot=$true;boot='1000'}
+            @{ready=$true;reboot=$true;boot='639331000000000000'}
         }
         { $_ -in 'ClientSeal','ClientDisable' } { @{ready=$true;sealed=$true;disabled=$true} }
-        'ClientSetup' { $sim.setup++;@{ready=($sim.setup -gt 1);code=3010;boot='1111';reboot=($sim.setup -eq 1)} }
+        'ClientSetup' { $sim.setup++;@{ready=($sim.setup -gt 1);code=3010;boot='639332000000000000';reboot=($sim.setup -eq 1)} }
         'ClientCheck' {
-            @{role='Client';version='6.3.8364.0';boot='1111';firewall=$true;sql_tcp='timeout';ports=@(5802);validation=2}
+            @{role='Client';version='6.3.8364.0';boot='639332000000000000';firewall=$true;sql_tcp='timeout';ports=@(5802);validation=2}
         }
         'ClientTrustDenied' { @{trust='Denied'} }
         'ClientTrustOk' { @{trust='Accepted'} }
@@ -148,6 +148,8 @@ try {
     $sim.fault=''
     Step ClientTest
     Step ClientTest
+    Expect-Stop { Step Rotate } '*SqlSessions*'
+    Step SqlSessions
     Step Rotate
     Expect-Stop { Step ClientTest } '*control jobs*'
     Step Test

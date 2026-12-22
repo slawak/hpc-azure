@@ -15,6 +15,7 @@ $serverId = "$scope/Microsoft.Sql/servers/sql-lab-1234abcd"
 $vmId = "$scope/Microsoft.Compute/virtualMachines/lab-1234abcd-cl01"
 $nicId = "$network/networkInterfaces/nic-lab-1234abcd-cl01"
 $clientVm = @{id=$vmId; properties=@{
+    vmId=[guid]::NewGuid().ToString()
     provisioningState='Succeeded'
     osProfile=@{computerName='CL01'}; hardwareProfile=@{vmSize='Standard_D2as_v7'}
     networkProfile=@{networkInterfaces=@(@{id=$nicId})}
@@ -70,6 +71,17 @@ $group = @{
     )
 }
 $seen = [Collections.Generic.List[string]]::new()
+$poll = @{waits=0;mode='none'}
+function Start-Sleep([int]$Seconds) {
+    if ($Seconds -ne 8) { throw 'Unexpected polling interval.' }
+    $poll.waits++
+    switch ($poll.mode) {
+        'ready' { $clientVm.properties.provisioningState='Succeeded' }
+        'replaced' { $clientVm.properties.vmId=[guid]::NewGuid().ToString() }
+        'timeout' { if ($poll.waits -gt 30) { throw 'Unbounded preflight.' } }
+        default { throw 'Unexpected wait.' }
+    }
+}
 function Read-LocalHpcAzure($Subscription,$Arguments,$Check) {
     if ($Subscription -ne 'sub') { throw 'Wrong scope.' }
     $arm = 'https://management.azure.com'
@@ -108,7 +120,10 @@ function Assert-Rejected($Stage,$Pattern) {
     throw "Expected $Stage to stop at $Pattern."
 }
 try {
-    Set-Content "$temp/Invoke-Lab.ps1" 'param($LabId,$Action,[switch]$AcceptHpcLicense,$CertificateMode,[switch]$PrepareCaInParallel,[switch]$UseLocalCrlProfile)
+    Set-Content "$temp/Invoke-Lab.ps1" 'param($LabId,$Action,[switch]$AcceptHpcLicense,$CertificateMode,[switch]$PrepareCaInParallel,[switch]$UseLocalCrlProfile,[long]$ClientExpiresUnix)
+        if ($manifest.Contains("clientVmSize") -and $Action -ne "ClientExport") {
+            if ($ClientExpiresUnix -ne ([datetimeoffset]$manifest.localExpiresUtc).ToUnixTimeSeconds()) { throw "Missing or changed Run 09 expiry" }
+        } elseif ($PSBoundParameters.ContainsKey("ClientExpiresUnix")) { throw "Unexpected expiry option" }
         if ($Action -eq "ClientExport") { return "$Action/$UseLocalCrlProfile/$AcceptHpcLicense" }
         if (!$UseLocalCrlProfile) { throw "Missing local profile" }
         if ($Action -eq "Install") { return "$Action/$CertificateMode/$PrepareCaInParallel/$AcceptHpcLicense" }
@@ -205,6 +220,7 @@ try {
 
     $manifest.authentication = 'LocalCertificate'
     $manifest.profile = 'Infra'
+    $manifest.localExpiresUtc = [datetimeoffset]::UtcNow.AddHours(1)
     $manifest.clientVmSize = 'Standard_D2as_v7'
     $manifest.vmSizes = @('Standard_D4s_v5',$manifest.clientVmSize)
     $group.association.subnet.id = "$network/virtualNetworks/vnet-lab-1234abcd/subnets/hpc"
@@ -233,6 +249,55 @@ try {
         if ((Invoke-LocalHpcController $manifest $temp $stage)[-1] -cne $expected -or $seen.Count -ne 6) {
             throw "$stage did not verify six effective NSGs and pass the correct license flag."
         }
+    }
+    # Read-only retry after Run Command deletion. Never accept a replacement,
+    # wait on an unrelated state, or continue through access expiry.
+    $clientVm.properties.provisioningState='Updating'
+    $poll.mode='ready'
+    $null = Invoke-LocalHpcController $manifest $temp ClientTest
+    if ($poll.waits -ne 1) { throw 'Expected one wait for CL01.' }
+    $clientVm.properties.provisioningState='Updating'
+    $poll.mode='replaced'
+    $originalId = $clientVm.properties.vmId
+    Assert-Rejected ClientTest 'CL01 VM, size'
+    $clientVm.properties.vmId=$originalId
+    $poll.mode='timeout'
+    $poll.waits=0
+    Assert-Rejected ClientTest 'CL01 VM preflight timed out'
+    if ($poll.waits -ne 30) { throw 'Incorrect preflight retry bound.' }
+    $poll.mode='none'
+    $manifest.localExpiresUtc = [datetimeoffset]::UtcNow.AddSeconds(5)
+    Assert-Rejected ClientTest 'Insufficient access time'
+    $manifest.localExpiresUtc = [datetimeoffset]::UtcNow.AddHours(-1)
+    Assert-Rejected ClientTest 'Access expired'
+    $manifest.localExpiresUtc = [datetimeoffset]::UtcNow.AddHours(1)
+    $clientVm.properties.provisioningState='Failed'
+    Assert-Rejected ClientTest 'CL01 VM provisioning'
+    $clientVm.properties.provisioningState='Succeeded'
+    $clientVm.properties.vmId=[guid]::Empty.ToString()
+    Assert-Rejected ClientTest 'CL01 VM, size'
+    $clientVm.properties.vmId=$originalId
+
+    # Azure can omit unused arrays or send them empty. Both must produce
+    # the same result. Conflicting selectors must never be ignored.
+    $scheduler.sourceAddressPrefix='10.77.0.20'
+    $scheduler.sourceAddressPrefixes=@()
+    $scheduler.sourceApplicationSecurityGroups=@()
+    $scheduler.destinationApplicationSecurityGroups=@()
+    $scheduler.sourcePortRanges=@()
+    $null = Invoke-LocalHpcController $manifest $temp ClientTest
+    $scheduler.sourceAddressPrefixes=@('10.77.0.20/32')
+    $null = Invoke-LocalHpcController $manifest $temp ClientTest
+    $scheduler.sourceAddressPrefix='*'
+    Assert-Rejected ClientTest 'AllowClientSchedulerOutbound'
+    $scheduler.Remove('sourceAddressPrefix')
+    $scheduler.destinationPortRange='1433'
+    Assert-Rejected ClientTest 'AllowClientSchedulerOutbound'
+    $scheduler.Remove('destinationPortRange')
+    foreach ($field in 'sourceApplicationSecurityGroups','destinationApplicationSecurityGroups') {
+        $scheduler[$field]=@(@{id='foreign'})
+        Assert-Rejected ClientTest 'Unexpected application security group'
+        $scheduler.Remove($field)
     }
     $clientVm.identity = @{type='SystemAssigned'}
     Assert-Rejected ClientInstall 'CL01 VM'

@@ -2,13 +2,13 @@
 
 **Ziel** ist eine nachvollziehbare Jobübermittlung von einem gewöhnlichen Domänenkonto auf CL01. CL01 erhält ausschließlich die Client Utilities von HPC Pack 2019 Update 3, Build 6.3.8364.0. Der Cluster besteht weiterhin aus HN01, CN01 und CN02. Ein zweites Konto prüft, ob der Scheduler einen Benutzer ohne HPC-Rechte abweist.
 
-Der Ablauf erweitert [Lauf 07B](experiment-logs/20261220-07/README.md) mit CA01, lokaler Sperrliste und zwei Zertifikatsgenerationen. Beginne mit einem neuen Labor. Die bisherigen Profile bleiben ohne `-Client09` beziehungsweise `client_enabled = true` unverändert. Lauf 09 verwendet die direkte PowerShell-Installation. Er benötigt keinen Configuration Manager.
+Der Ablauf erweitert [Lauf 07B](experiment-logs/20261220-07/README.md) mit CA01, lokaler Sperrliste und zwei Zertifikatsgenerationen. Beginne mit einem neuen Labor. Die bisherigen Profile bleiben ohne `-Client09` beziehungsweise `client_enabled = true` unverändert. Lauf 09 verwendet die direkte PowerShell-Installation. Er benötigt keinen Configuration Manager. Der [Bericht zu Lauf 08](experiment-logs/20261221-08/README.md) nennt eine Wiederholung der MCM-Installation ebenfalls „Lauf 09“. Hier bezeichnet Lauf 09 den Test mit sechs VMs und dem dedizierten Client CL01. Die [Auswertung von Lauf 08](../research/client09.md#was-lauf-08-für-den-clienttest-ändert) erklärt die übernommenen Prüfungen.
 
 **Prüfstand** Die Offline-Tests verwenden simulierte Azure- und Windows-Antworten. Die Werte unten sind Abnahmekriterien für den ersten Azure-Lauf. Die [Quellen und offenen Nachweise](../research/client09.md) trennen die Befunde aus dem Installationsmedium von den Laufzeittests.
 
 ## 1. Kapazität und Zugang vorbereiten
 
-Verwende das [lokale WSL-Profil](../agent/LocalCodex.md) aus Lauf 07. Betreiber und Agent benötigen zwei saubere Arbeitskopien desselben geprüften Commits. Schließe vorherige Laborfreigaben ab. Verwende für Lauf 09 eine eigene, leere Laborgruppe, einen frisch eingerichteten Zugang und ein eigenes Journal. Der Agent hat über Run Command administrative Kontrolle über alle sechs Labor-VMs.
+Verwende das [lokale WSL-Profil](../agent/LocalCodex.md) aus Lauf 07. Betreiber und Agent benötigen zwei saubere Arbeitskopien desselben geprüften Commits. Prüfe für das vorige Labor den Ressourcenbestand und separat den Entzug des alten Agentenzugangs. Lauf 08 dokumentiert den Abbau und lässt die Bestätigung des Rechteentzugs offen. Verwende für Lauf 09 eine eigene, leere Laborgruppe, einen frisch eingerichteten Zugang und ein eigenes Journal. Der Agent hat über Run Command administrative Kontrolle über alle sechs Labor-VMs.
 
 | Maschine | Adresse | Aufgabe | Größe im Beispiel |
 |---|---|---|---|
@@ -38,7 +38,7 @@ az vm list-usage --subscription $account.id --location $settings.Location -o tab
 az vm list-skus --subscription $account.id --location $settings.Location --size $settings.ClientVmSize --all -o table
 ```
 
-480 Minuten sind die maximale Laufzeit dieses Zugangs. Reserviere darin Zeit für Installation, Nachweise und Abbau. Das ist keine Kostengarantie für ein Visual-Studio-Guthaben. Die Rolle des Betreibers bleibt für die endgültige Bereinigung erforderlich.
+480 Minuten sind die maximale Laufzeit dieses Zugangs. Die Frist im Manifest gilt auch bei Wiederaufnahme. Der Agent kann sie nicht verlängern. Reserviere darin Zeit für Installation, Nachweise und Abbau. Das ist keine Kostengarantie für ein Visual-Studio-Guthaben. Die Rolle des Betreibers bleibt für die endgültige Bereinigung erforderlich.
 
 ## 2. Den Test als Agent ausführen
 
@@ -51,7 +51,9 @@ run="$HOME/.local/state/hpc-azure-lab/tools/run-hpc-lab"
 "$run" -Action Plan
 ```
 
-Prüfe den Plan auf die sechs erwarteten VMs, die sieben Datenbanken, den privaten SQL-Endpunkt und die fehlenden öffentlichen VM-Adressen. `Apply` verwendet den gespeicherten Plan. Nutze anschließend die Einzelaktionen in dieser Reihenfolge. Jede Zeile mit `&&` stoppt die Kette beim ersten Fehler. Der Abbau steht separat in Abschnitt 4.
+Prüfe den Plan auf die sechs erwarteten VMs, die sieben Datenbanken, den privaten SQL-Endpunkt und die fehlenden öffentlichen VM-Adressen. `Apply` verwendet den gespeicherten Plan. Im Clientprofil muss der Plan bei der Prüfung vor `Apply` jünger als 15 Minuten sein. Maßgeblich ist der Zeitstempel im gespeicherten Terraform-Plan. Bei Ablauf `Plan` wiederholen und die Änderungen neu prüfen. Nach einem teilweise ausgeführten `Apply` zuerst Ressourcenbestand und State abgleichen.
+
+Nutze anschließend die Einzelaktionen in dieser Reihenfolge. Jede Zeile mit `&&` stoppt die Kette beim ersten Fehler. Der Abbau steht separat in Abschnitt 4.
 
 ```bash
 "$run" -Action Apply &&
@@ -62,6 +64,7 @@ Prüfe den Plan auf die sechs erwarteten VMs, die sieben Datenbanken, den privat
 "$run" -Action Workloads &&
 "$run" -Action ClientInstall &&
 "$run" -Action ClientTest &&
+"$run" -Action SqlSessions &&
 "$run" -Action Rotate &&
 "$run" -Action Test &&
 "$run" -Action Workloads &&
@@ -77,15 +80,31 @@ Prüfe den Plan auf die sechs erwarteten VMs, die sieben Datenbanken, den privat
 | Install, Test, Workloads | Die Installation und die zweite Kontrolle liefern je zwei fest zugewiesene Jobs. Drei weitere Jobs testen die automatische Auswahl, acht Tasks und die Parameterreihe. |
 | ClientInstall | CL01 installiert die Client Utilities. HN01 vergibt die HPC-Rolle User. Die Abfrage auf CL01 scheitert zuerst an der fehlenden Stamm-CA. Nach Verteilung von Stammzertifikat und Sperrliste funktioniert dieselbe Abfrage. Eine eigene Wegwerfprobe wird geprüft und gesperrt. |
 | ClientTest | Der unberechtigte Benutzer erhält einen eindeutigen Autorisierungsfehler. Der berechtigte Benutzer sendet fünf Jobs. Client und Head prüfen die Ergebnisse getrennt. |
-| Rotate | Erst nach vollständigem v1-Durchgang und geprüftem Scheduler wechselt das Serverzertifikat. Die Compute-Knoten und der Head starten neu. CL01 bleibt installiert. Die Rotation enthält das erste Kontrolljobpaar für v2. |
+| SqlSessions | Nach jedem ClientTest fragt HN01 die sieben SQL-Kataloge ab. Insgesamt muss mindestens eine aktive Sitzung vorhanden sein. Jede beobachtete Sitzung muss anhand der SID zur verwalteten Identität von HN01 gehören. |
+| Rotate | Erst nach vollständigem v1-Durchgang, erfolgreicher SQL-Prüfung und geprüftem Scheduler wechselt das Serverzertifikat. Die Compute-Knoten und der Head starten neu. CL01 bleibt installiert. Die Rotation enthält das erste Kontrolljobpaar für v2. |
 | Test, Workloads, ClientTest | Der Head ergänzt die zweite Kontrollserie. CL01 prüft denselben Installationsbeleg, das neue aktive Blatt und die aktuelle Sperrliste. Fünf Jobs aus neuen Benutzerprozessen folgen. |
-| SqlSessions, ClientExport | Der Head prüft die SQL-Sitzungen. Der Export gleicht Journal und Ereignisse offline ab. |
+| SqlSessions, ClientExport | Die SQL-Prüfung für v2 abschließen. Der Export gleicht beide SQL-Prüfungen, die Neustarts und die Jobbelege offline mit dem Journal ab. |
+
+### Restzeit vor jedem Schritt
+
+Der [Starter](../agent/access/LocalHpc.Common.ps1) prüft vor jeder folgenden Aktion die geschätzte Dauer **dieser Aktion plus 20 Minuten für den Abbau**. Für `Install` müssen also noch 85 Minuten verbleiben. Der Starter prüft jeweils den nächsten Schritt. Plane zusätzlich Zeit für alle verbleibenden Schritte ein.
+
+| Aktion | Schätzwert je Aufruf in Minuten |
+|---|---:|
+| Apply, Domain, CaTestFirst | 15, 55, 45 |
+| Install, Test, Workloads | 65, 25, 10 |
+| ClientInstall, ClientTest | 50, 45 |
+| Rotate, SqlSessions | 45, 5 |
+
+Die Werte sind Planungsannahmen. Mit beiden Testserien ergeben sich 445 Minuten plus einmalig 20 Minuten Reserve. Bei 480 Minuten bleiben rechnerisch 15 Minuten für Vorbereitung nach der Freigabe und Verzögerungen. Bereite Werkzeuge und Quoten vor der Freigabe vor. Prüfe nach jeder Etappe die Restzeit. Wenn sie nicht reicht, sichere die Belege und beginne den Abbau. `Check`, `ClientCleanup`, `ClientExport` und `Destroy` haben keine zusätzliche Zeitreserve. Für Azure-Aktionen muss der Zugang weiter gültig sein.
+
+Der Controller setzt vor einem neuen Neustart mehr als 18 Minuten Restzeit voraus. In den letzten drei Minuten startet er keine regulären Gastbefehle mehr. Er kann bereits gestartete Befehle weiter beobachten und Berechtigungen entziehen, solange der Zugang gültig ist. Das beendet weder laufende Befehle noch die Abrechnung. Der optionale Abbautimer arbeitet unabhängig vom Controller.
 
 ### Direkter Betrieb ohne WSL-Starter
 
 Für eine gesondert autorisierte manuelle Bereitstellung verwende die [Terraform-Anleitung](../infra/README.md) mit einem neuen State. Setze `workgroup_ca = true`, `client_enabled = true` und `client_vm_size = "Standard_D2as_v7"`. Die Betreiber-Policy und der Timer des Agentenprofils gehören zu dessen separatem Aufbau.
 
-Rufe [Invoke-Lab.ps1](../Invoke-Lab.ps1) in derselben Reihenfolge mit `-LabId $lab.lab_id -UseLocalCrlProfile` auf. Anstelle des Starter-Namens `CaTestFirst` verwende `-Action CaTest -CertificateMode Adcs`. `Install` und `ClientInstall` benötigen nach Lizenzprüfung `-AcceptHpcLicense`. `ClientExport` benötigt ausschließlich `-LabId` und das lokale Journal. Das Profil schließt parallele CA-Vorbereitung, Selbstsignierung, `Full` und `All` aus. Der Abbau erfolgt hier mit Terraform.
+Rufe [Invoke-Lab.ps1](../Invoke-Lab.ps1) in derselben Reihenfolge mit `-LabId $lab.lab_id -UseLocalCrlProfile` auf. Anstelle des Starter-Namens `CaTestFirst` verwende `-Action CaTest -CertificateMode Adcs`. `Install` und `ClientInstall` benötigen nach Lizenzprüfung `-AcceptHpcLicense`. `ClientExport` benötigt ausschließlich `-LabId` und das lokale Journal. Das Profil schließt parallele CA-Vorbereitung, Selbstsignierung, `Full` und `All` aus. Der Abbau erfolgt hier mit Terraform. Ohne Starter liegen die Prüfung des Planalters und die Zeitplanung beim Betreiber. Mit `-ClientExpiresUnix` kann er dem Controller das absolute Zugangsende als Unix-Zeit in Sekunden mitgeben.
 
 ## 3. Ergebnisse auswerten
 
@@ -103,11 +122,14 @@ Der [Export](../src/ClientExport.ps1) liegt im privaten Laufzeitverzeichnis unte
 
 | Datei | Inhalt |
 |---|---|
-| `client-install.json` | Version, Setupcode, Prüfmodus, Firewall, SQL-Abgrenzung und Summen |
+| `client-install.json` | Version, Setupcode, Prüfmodus, Firewall, SQL-Abgrenzung, Zahl der SID-geprüften Sitzungen je Generation und Summen |
+| `reboots.csv` | Knoten, Generation, Anlass, Code und belegter Wechsel der Startzeit ohne rohe Zeitstempel |
 | `submissions.csv` | Clientaufträge und korrelierte Scheduler-Daten |
 | `jobs.csv` | 176 geprüfte Aufgabenergebnisse beider Quellen |
 | `network.csv` | Verbindungsbelege der zehn Clientaufträge |
 | `trust.json` | Negativtests, Sperrung der Probe und beide Generationen |
+
+Erwarte genau drei Neustarts für den Zertifikatswechsel in der Reihenfolge CN01, CN02, HN01. Hinzu kommt für jedes Setup mit Rückgabecode `3010` genau ein Neustart. Code `0` löst beim direkten Setup keinen Neustart aus. Neustarts beim Domänenbeitritt zählen separat. Eine fehlgeschlagene Wiederholung von `SqlSessions` entwertet den vorherigen Nachweis dieser Generation. Wiederhole die Prüfung vor dem nächsten Schritt.
 
 Prüfe die bereinigten Ausgaben vor einer Veröffentlichung. Behalte `state.json`, `evidence.jsonl`, vollständige Pläne, Terraform-State und PFX im geschützten Arbeitsbereich. Der State enthält im Sechs-VM-Profil 14 Kennwörter.
 
@@ -128,6 +150,9 @@ Prüfe jeden Rückgabecode. Auch bei einer fehlgeschlagenen Abnahme bleiben Kont
 |---|---|
 | Ungeklärter VM-Befehl | Prüfe `pending.json`, `pending-seal.json` und gegebenenfalls `ca/pending.json` nach der [Anleitung zur Wiederaufnahme](../README.md#fehler-und-wiederaufnahme). Während einer offenen CL01-Beitrittsanfrage ist nur die getrennte Versiegelung auf DC01 zulässig. Keine laufenden Befehle überschreiben. |
 | Beitritt abgebrochen | Prüfe die OU, die Delegation und den Zustand von `hpcjoin09`. Der Beitrittszugang läuft nach 30 Minuten ab. Bei unklarem Zustand nach der Klärung `ClientCleanup` ausführen und neu aufbauen. |
+| Azure meldet Updating | Der Controller prüft VM-ID und Computername bei jeder Leseabfrage. Er wartet mit höchstens 30 Pausen zu je acht Sekunden. Bei Austausch oder unbekanntem Zustand abbrechen und das Inventar abgleichen. |
+| Neustartantwort fehlt | Prüfe `client.pendingRestart` und den tatsächlichen Start der VM. Die Wiederaufnahme derselben Aktion liest die Startzeit erneut. Sie sendet keinen zweiten Neustart. Bei unveränderter oder älterer Startzeit den Vorgang in Azure klären. |
+| `readiness=seclogon` | CL01 wartet vor der Benutzerprüfung mit höchstens 30 Pausen zu je zehn Sekunden auf den automatisch startenden Dienst „Sekundäre Anmeldung“. Prüfe Dienstzustand, Richtlinien und Ereignisse auf CL01. Starte Setup nicht manuell erneut. |
 | Setup meldet 3010 | Der Controller prüft einen tatsächlichen Neustart gegen den gespeicherten Startzeitpunkt. Einen unklaren Installationsbeleg anhand der geschützten Gastprotokolle klären. |
 | Antwort auf ClientSubmit fehlt | Nach Klärung offener VM-Befehle `ClientTest` wiederholen. Der Controller liest den schon vor dem Senden gespeicherten Namen. Fehlt der Auftrag, ist er mehrdeutig oder fehlt der Prozessbeleg, stoppt die Abnahme. |
 | Unklarer Kontrolljob oder Negativtest | Eintrag `controlPending` oder offener Negativtest sperrt eine automatische Wiederholung. Schedulerzustand prüfen. Im Zweifel abbrechen, Zugänge entziehen und neu aufbauen. |
@@ -147,4 +172,4 @@ Prüfe jeden Rückgabecode. Auch bei einer fehlgeschlagenen Abnahme bleiben Kont
 ./tests/Run.ps1 -LoopbackProviders -WithOpenTofu
 ```
 
-Die dritte Prüfung benötigt die Werkzeuge aus der [Loopback-Anleitung](../research/loopback.md). Für die statische Prüfung des Vollmediums und der entpackten Clientdateien siehe [Prüfschritte](../research/client09.md). Keine dieser lokalen Prüfungen legt ein Labor in Azure an.
+[ClientRecovery.Tests.ps1](../tests/ClientRecovery.Tests.ps1) simuliert unter anderem den Verlust der Neustartantwort und prüft die Fortsetzung anhand des gespeicherten Journals. Die dritte Prüfung benötigt die Werkzeuge aus der [Loopback-Anleitung](../research/loopback.md). Für die statische Prüfung des Vollmediums und der entpackten Clientdateien siehe [Prüfschritte](../research/client09.md). Keine dieser lokalen Prüfungen legt ein Labor in Azure an.

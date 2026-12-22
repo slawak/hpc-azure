@@ -21,7 +21,7 @@ $bad = $paths.Clone()
 $bad.Auth = $paths.Operator
 Assert-McmRejected { Assert-McmSandbox $bad } '*Wrong sandbox path*'
 Assert-McmRejected { Assert-McmSandbox $paths } '*run-hpc-mcm*'
-foreach ($name in '../Guard.ps1','mcm/agent/../bootstrap.ps1','mcm/agent/access/Directory.ps1',
+foreach ($name in 'src/Client.ps1','src/guest/ClientJobs.ps1','../Guard.ps1','mcm/agent/../bootstrap.ps1','mcm/agent/access/Directory.ps1',
     'mcm/infra/credentials.tfvars','mcm/infra/terraform.tfstate','mcm/agent/access/Guard.ps1',
     'mcm/.gitignore','mcm/tests/McmSandbox.Tests.ps1','mcm/site/Site.Tests.ps1',
     'mcm/agent/sandbox/Initialize-McmSandbox.ps1','mcm/agent/credentials.pem','mcm/agent/media.json') {
