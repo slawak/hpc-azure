@@ -28,7 +28,8 @@ try {
     $manifest | ConvertTo-Json | Set-Content $json
     $options = @{Manifest=$json; Destination=$target}
     $result = & $converter @options
-    Assert-Test ($result.labId -ceq $manifest.labId -and $result.files -eq 26) 'Unexpected deployment'
+    $pins = Get-Content -Raw "$PSScriptRoot/../access/Lab.files.json" | ConvertFrom-Json -AsHashtable
+    Assert-Test ($result.labId -ceq $manifest.labId -and $result.files -eq $pins.Count) 'Unexpected deployment'
     $hcl = (Get-Content -Raw "$target/infra/*.tf") -join "`n"
     Assert-Test ($hcl -notmatch 'resource\s+"azurerm_resource_group"' -and
         $hcl -notmatch '(?<![.\w])azurerm_resource_group\.lab' -and
@@ -53,8 +54,36 @@ try {
     $local = & $converter -Manifest $localJson -Destination (Join-Path $fixture 'local lab')
     $localHcl = Get-Content -Raw "$($local.destination)/infra/main.tf"
     Assert-Test ($local.group -ceq 'rg-hpc-test-05' -and
+        $localHcl.Contains('!var.client_enabled') -and
         $localHcl -cmatch 'data "azurerm_resource_group" "lab" \{\s+name\s*=\s*"rg-hpc-test-05"' -and
         $localHcl.Contains("/subscriptions/$($localManifest.subscriptionId)/resourceGroups/rg-hpc-test-05")) 'Incorrect named local group binding'
+    $client = $localManifest.Clone()
+    $client.caNode = 'CA01'
+    $client.location = 'swedencentral'
+    foreach ($sku in 'Standard_D2as_v7','Standard_D2s_v5','Standard_D4s_v5') {
+        $client.clientVmSize = $sku
+        $client.vmSizes = @('Standard_D4s_v5')
+        if ($sku -cne 'Standard_D4s_v5') { $client.vmSizes += $sku }
+        $client | ConvertTo-Json | Set-Content $localJson
+        $run09 = & $converter -Manifest $localJson -Destination (Join-Path $fixture "run09-$sku")
+        $clientHcl = Get-Content -Raw "$($run09.destination)/infra/main.tf"
+        $clientVars = Get-Content -Raw "$($run09.destination)/infra/agent.auto.tfvars.json" | ConvertFrom-Json
+        Assert-Test ($run09.clientVmSize -ceq $sku -and $clientVars.client_enabled -and $clientVars.workgroup_ca -and
+            $clientVars.vm_size -ceq 'Standard_D4s_v5' -and $clientVars.client_vm_size -ceq $sku -and
+            $clientHcl.Contains("var.client_enabled && var.client_vm_size == `"$sku`" && var.workgroup_ca") -and
+            $clientHcl.Contains('var.vm_size == "Standard_D4s_v5"')) "Missing Run 09 bindings for $sku."
+        if ($sku -ne 'Standard_D4s_v5') {
+            Expect-Error { & $converter -Manifest $localJson -Destination (Join-Path $fixture 'bad server') -VmSize $sku } '*Unapproved VM size*'
+        }
+    }
+    foreach ($field in 'caNode','authentication','location','clientVmSize','edition') {
+        $invalid = $client.Clone()
+        $invalid[$field] = 'other'
+        if ($field -eq 'authentication') { $invalid.resourceGroup = "rg-$($invalid.labId)" }
+        $invalid | ConvertTo-Json | Set-Content $localJson
+        Expect-Error { & $converter -Manifest $localJson -Destination (Join-Path $fixture 'bad run09') } '*Run 09 requires*'
+    }
+    Write-Host 'PASS local 07 client exclusion and 09 conversion for all three approved client SKUs.'
     $localManifest.resourceGroup = 'rg-hpc-test-05/providers/foreign'
     $localManifest | ConvertTo-Json | Set-Content $localJson
     Expect-Error { & $converter -Manifest $localJson -Destination (Join-Path $fixture 'invalid local lab') } '*Invalid local lab resource group name*'
@@ -83,6 +112,7 @@ try {
         rg_location=$manifest.location
     }
     $configuration = @('resource "terraform_data" "lab" {' + $guard + '}')
+    $configuration += 'variable "client_enabled" { default = false }'
     $runs = @('run "accept" { command = plan }')
     foreach ($pair in $inputs.GetEnumerator()) {
         $configuration += "variable `"$($pair.Key)`" { default = `"$($pair.Value)`" }"
@@ -94,11 +124,18 @@ run "reject_$($pair.Key)" {
 }
 "@
     }
+    $runs += @'
+run "reject_client" {
+  command = plan
+  variables { client_enabled = true }
+  expect_failures = [terraform_data.lab]
+}
+'@
     $configuration | Set-Content "$projection/main.tf"
     $runs | Set-Content "$projection/contract.tftest.hcl"
     & terraform "-chdir=$projection" test -no-color | Out-Null
     Assert-Test ($LASTEXITCODE -eq 0) 'Isolated Terraform identity test failed.'
-    Write-Host 'PASS isolated Terraform projection, one permitted and eleven rejected identity/target combinations'
+    Write-Host 'PASS isolated Terraform projection, one permitted and twelve rejected identity/target combinations'
 
 
     # VisualStudio50 is a separate contract. The original, single-size profile
@@ -117,7 +154,7 @@ run "reject_$($pair.Key)" {
     $module = (Get-Content -Raw "$budget/infra/*.tf") -join "`n"
     $auto = Get-Content -Raw "$budget/infra/agent.auto.tfvars.json" | ConvertFrom-Json -AsHashtable
     Assert-Test ($deployment.expiresUtc -ceq $limited.expiresUtc -and $module.Contains($limited.expiresUtc) -and
-        !$auto.Contains('vm_size') -and !$module.Contains('var.vm_size') -and
+        !$auto.Contains('vm_size') -and !$module.Contains('var.vm_size') -and $module.Contains('!var.client_enabled') -and
         $module -match 'size\s*=\s*var\.node_sizes\[each.key\]' -and
         $module.Contains('os-${local.lab_id}-${lower(each.key)}') -and $module.Contains('nic-${local.lab_id}-sql') -and
         $module -match 'network_access_policy\s*=\s*"DenyAll"' -and $module -match 'public_network_access_enabled\s*=\s*false' -and
@@ -254,7 +291,6 @@ run "reject_stale_apply" {
     $sample = Join-Path $fixture 'copy'
     $null = New-Item -ItemType Directory -Path $sample
     $repo = (Resolve-Path "$PSScriptRoot/../..").Path
-    $pins = Get-Content -Raw "$PSScriptRoot/../access/Lab.files.json" | ConvertFrom-Json -AsHashtable
     foreach ($name in $pins.Keys) {
         $dest = Join-Path $sample $name
         $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
@@ -267,7 +303,7 @@ run "reject_stale_apply" {
     $manifest | ConvertTo-Json | Set-Content $json
     $other = & $converter @options -Source $sample
     Assert-Test ($other.vmSize -ceq 'Standard_D2s_v5') 'Selected a non-approved SKU.'
-    Assert-Test (@(Get-ChildItem -LiteralPath $other.destination -File -Recurse -Force).Count -eq 27) 'Extra material copied'
+    Assert-Test (@(Get-ChildItem -LiteralPath $other.destination -File -Recurse -Force).Count -eq ($pins.Count + 1)) 'Extra material copied'
     $options.Destination = Join-Path $fixture 'must-not-exist'
     Add-Content "$sample/infra/main.tf" '  backend "azurerm" {}'
     Expect-Error { & $converter @options -Source $sample } '*differs from the reviewed*'

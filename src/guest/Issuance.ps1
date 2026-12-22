@@ -174,7 +174,7 @@ function Invoke-LabIssue {
     $info = Get-LabCaInfo -Config $Config
     $generation = $Config.generation
     if ($generation -isnot [string] -or $Config.node -notin 'DC01','CA01' -or $Config.domain_fqdn -ne 'hpc.test' -or
-        $Config.domain_netbios -ne 'HPCLAB' -or $generation -cnotin 'probe','v1','v2','v3' -or
+        $Config.domain_netbios -ne 'HPCLAB' -or $generation -cnotin 'probe','clientprobe','v1','v2','v3' -or
         $Config.ca_thumbprint -notmatch '\A[0-9A-F]{40}\z' -or $Config.ca_thumbprint -ne $info.Thumbprint -or
         $info.Name -ne "HPC8364-$($Config.lab_id)") { throw 'Unexpected lab CA or generation.' }
     $issuing = $Action -eq 'CaIssue'
@@ -183,16 +183,30 @@ function Invoke-LabIssue {
         # The strict PKCS#10 verifier checks proof of possession and the complete fixed profile.
         $keyHash = Get-IssueDigest (Assert-LabHpcCsr -Csr $Config.csr -PassThru)
         $csrHash = Get-IssueDigest $Config.csr
-    } elseif ($generation -notin 'probe','v1' -or $Config.revoke_thumbprint -isnot [string] -or
+    } elseif ($generation -notin 'probe','clientprobe','v1' -or $Config.revoke_thumbprint -isnot [string] -or
         $Config.revoke_thumbprint -notmatch '\A[0-9A-F]{40}\z') {
-        throw 'Only the probe or the retired v1 can be revoked.'
+        throw 'Only a probe or the retired v1 can be revoked.'
     }
     $file = Join-Path $info.Directory "issue-$generation.json"
     $lock = [IO.File]::Open((Join-Path $info.Directory 'issue.lock'),'OpenOrCreate','ReadWrite','None')
     try {
+        # Run 09 may add exactly one independent, disposable generation on CA01.
+        if ($generation -ceq 'clientprobe') {
+            if ($Config.node -cne 'CA01' -or $Config.local_crl -isnot [bool] -or !$Config.local_crl -or
+                $Config.private_ips.CL01 -cne '10.77.0.20') { throw 'Unexpected client probe topology.' }
+            foreach ($priorGeneration in 'probe','v1') {
+                $priorFile = Join-Path $info.Directory "issue-$priorGeneration.json"
+                $receipt = [IO.File]::ReadAllText($priorFile) | ConvertFrom-Json
+                $expectedStage = if ($priorGeneration -eq 'probe') { 'revoked' } else { 'issued' }
+                if ($receipt.ca -ne $info.Thumbprint -or $receipt.lab -cne $Config.lab_id -or
+                    $receipt.generation -cne $priorGeneration -or $receipt.stage -cne $expectedStage) {
+                    throw 'Client probe requires the revoked 07B probe and issued v1.'
+                }
+            }
+        }
         if (![IO.File]::Exists($file)) {
             if (!$issuing) { throw 'Cannot revoke without local issue receipt.' }
-            foreach ($other in 'v1','v2','v3','probe') {
+            foreach ($other in 'v1','v2','v3','probe','clientprobe') {
                 $prior = Join-Path $info.Directory "issue-$other.json"
                 if ([IO.File]::Exists($prior) -and ([IO.File]::ReadAllText($prior) | ConvertFrom-Json).keyHash -ceq $keyHash) {
                     throw 'Public key reuse across generations.'

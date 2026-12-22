@@ -6,7 +6,7 @@ function Test-LoopbackRandom($Context, [string]$Root, [string]$Main) {
     $RandomVersion = $Context.Random
     # Copy only the two Random resources and their node map from the approved lab.
     # No lab backend, Azure provider, user variables or existing state are loaded.
-    $nodes = [regex]::Match($main, '(?ms)^  hpc_nodes = \{.*?^  \}\r?\n  nodes += merge\([^\r\n]+\)')
+    $nodes = [regex]::Match($main, '(?ms)^  hpc_nodes = \{.*?^  nodes += merge\([^\r\n]+\)')
     $blocks = [regex]::Matches($main, '(?ms)^resource "random_(?:id|password)" "lab" \{\r?\n.*?^\}')
     if (!$nodes.Success -or $blocks.Count -ne 2) { throw 'Review the Random test fixture against infra/main.tf.' }
     $fixture = @"
@@ -19,14 +19,20 @@ terraform {
   }
 }
 
-# Exercise the default four-VM topology and its nine passwords.
+# Exercise the four-VM lab and the six-VM client variant.
 variable "workgroup_ca" {
+  type    = bool
+  default = false
+}
+
+variable "client_enabled" {
   type    = bool
   default = false
 }
 
 locals {
 $($nodes.Value)
+  password_count = var.client_enabled ? 14 : 9
 }
 $($blocks[0].Value)
 $($blocks[1].Value)
@@ -39,8 +45,8 @@ output "fixture_id" {
   precondition {
     condition = (
       can(regex("^[0-9a-f]{8}$", random_id.lab.hex)) &&
-      length(random_password.lab) == 9 &&
-      length(distinct([for p in random_password.lab : p.result])) == 9 &&
+      length(random_password.lab) == local.password_count &&
+      length(distinct([for p in random_password.lab : p.result])) == local.password_count &&
       alltrue([for p in random_password.lab : (
         issensitive(p.result) &&
         length(p.result) == 32 &&
@@ -92,8 +98,11 @@ output "fixture_id" {
         if (![IO.File]::Exists("$scratch/terraform.tfstate")) { throw 'Missing disposable local Random state.' }
         # With -detailed-exitcode both errors (1) and changes (2) fail this test.
         Invoke-RandomTerraform @('plan','-detailed-exitcode')
+        $client = @('-var=workgroup_ca=true','-var=client_enabled=true')
+        Invoke-RandomTerraform (@('apply','-auto-approve') + $client)
+        Invoke-RandomTerraform (@('plan','-detailed-exitcode') + $client)
     } finally {
         [IO.Directory]::Delete($scratch, $true)
     }
-    Write-Host "PASS Random $RandomVersion generated nine unique compliant passwords and a stable four-byte ID. Replan found no changes."
+    Write-Host "PASS Random $RandomVersion generated 9 and 14 unique compliant passwords. Both replans found no changes."
 }

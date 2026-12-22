@@ -1,0 +1,150 @@
+# Lauf 09 mit eigenem HPC-Client
+
+**Ziel** ist eine nachvollziehbare Jobübermittlung von einem gewöhnlichen Domänenkonto auf CL01. CL01 erhält ausschließlich die Client Utilities von HPC Pack 2019 Update 3, Build 6.3.8364.0. Der Cluster besteht weiterhin aus HN01, CN01 und CN02. Ein zweites Konto prüft, ob der Scheduler einen Benutzer ohne HPC-Rechte abweist.
+
+Der Ablauf erweitert [Lauf 07B](experiment-logs/20261220-07/README.md) mit CA01, lokaler Sperrliste und zwei Zertifikatsgenerationen. Beginne mit einem neuen Labor. Die bisherigen Profile bleiben ohne `-Client09` beziehungsweise `client_enabled = true` unverändert. Lauf 09 verwendet die direkte PowerShell-Installation. Er benötigt keinen Configuration Manager.
+
+**Prüfstand** Die Offline-Tests verwenden simulierte Azure- und Windows-Antworten. Die Werte unten sind Abnahmekriterien für den ersten Azure-Lauf. Die [Quellen und offenen Nachweise](../research/client09.md) trennen die Befunde aus dem Installationsmedium von den Laufzeittests.
+
+## 1. Kapazität und Zugang vorbereiten
+
+Verwende das [lokale WSL-Profil](../agent/LocalCodex.md) aus Lauf 07. Betreiber und Agent benötigen zwei saubere Arbeitskopien desselben geprüften Commits. Schließe vorherige Laborfreigaben ab. Verwende für Lauf 09 eine eigene, leere Laborgruppe, einen frisch eingerichteten Zugang und ein eigenes Journal. Der Agent hat über Run Command administrative Kontrolle über alle sechs Labor-VMs.
+
+| Maschine | Adresse | Aufgabe | Größe im Beispiel |
+|---|---|---|---|
+| DC01 | 10.77.0.4 | AD DS und DNS für `hpc.test` | Standard_D4s_v5 |
+| CA01 | 10.77.0.5 | Eigenständige AD CS, außerhalb der Domäne | Standard_D4s_v5 |
+| HN01 | 10.77.0.10 | Scheduler, Azure SQL und Kontrollabfragen | Standard_D4s_v5 |
+| CN01 und CN02 | 10.77.0.11 und .12 | Aufträge ausführen | Je Standard_D4s_v5 |
+| CL01 | 10.77.0.20 | Client Utilities und Jobübermittlung | Standard_D2as_v7 |
+
+In Sweden Central braucht dieses Beispiel **22 freie regionale vCPUs**, davon 20 in der DSv5-Familie und zwei in der Dasv7-Familie. Ein regionales Limit von 50 reicht bei ausreichender Restkapazität beider Familien. Kläre vorab Angebot, Einschränkungen, Windows-Image, Trusted Launch und die sieben Azure-SQL-Datenbanken. Für `Standard_D2s_v5` oder `Standard_D4s_v5` auf CL01 müssen insgesamt 22 beziehungsweise 24 DSv5-vCPUs frei sein. Die Größe wird vor `Prepare` festgelegt.
+
+1. Führe [Werkzeuge und Sandbox vorbereiten](../agent/LocalCodex.md#1-werkzeuge-und-sandbox-vorbereiten) einschließlich `Probe` und `TestProviders` durch.
+2. Erstelle in der Betreiberkopie die Variablen `$azure` und `$settings` aus [Azure vorbereiten](../agent/LocalCodex.md#2-azure-vorbereiten-und-die-rechte-prüfen). Prüfe Abonnement, Budget, HPC-Lizenz, Grenzgruppe und Quoten. Verwende den Abschnitt [Optionaler Client für Lauf 09](../agent/LocalCodex.md#optionaler-client-für-lauf-09) vor der Freigabe.
+3. Überprüfe die Policy-Aliase im Zielabonnement und folge der [gemeinsamen Prüfung und Freigabe](../agent/LocalCodex.md#gemeinsame-prüfung-und-freigabe) bis einschließlich `Prepare` und `Audit`. Die [zusätzliche Policy](../agent/access/Client09.Guard.ps1) bindet unter anderem VM-Namen, Größen, Datenträger und Netzwerkkarten. Die Agentenrolle bekommt keine weiteren Azure-Aktionen.
+4. Richte bei Bedarf vor dem Agentenstart den [unabhängigen Abbautimer](../agent/Client09Expiry.md) ein und prüfe einen erfolgreichen Durchlauf. Er darf nach der Frist **die gesamte markierte Laborgruppe löschen**. Ohne Timer bleibt der Abbau manuell. Ein abgelaufenes Agentenzertifikat stoppt keine Ressourcen.
+
+Diese Einstellungen ergänzen die Werte aus Schritt 2 in der PowerShell des Betreibers.
+
+```powershell
+$settings.Prefix = 'hpcwsl09'
+$settings.ResourceGroupName = 'rg-hpc-test-09'
+$settings.Client09 = $true
+$settings.ClientVmSize = 'Standard_D2as_v7'
+$settings.LifetimeMinutes = 480
+./agent/tests/Client09Guard.Tests.ps1 -CheckAliasesInSubscription $account.id
+az vm list-usage --subscription $account.id --location $settings.Location -o table
+az vm list-skus --subscription $account.id --location $settings.Location --size $settings.ClientVmSize --all -o table
+```
+
+480 Minuten sind die maximale Laufzeit dieses Zugangs. Reserviere darin Zeit für Installation, Nachweise und Abbau. Das ist keine Kostengarantie für ein Visual-Studio-Guthaben. Die Rolle des Betreibers bleibt für die endgültige Bereinigung erforderlich.
+
+## 2. Den Test als Agent ausführen
+
+Arbeite im Profil `hpc-lab`. Der generierte Starter prüft das Manifest und den Anmeldekontext. Die erste Prüfung muss für die fremde Prüfgruppe eine Zugriffsverweigerung und für die Laborgruppe null Ressourcen ergeben. `Initialize` ist nur für eine neue Übergabe gedacht.
+
+```bash
+run="$HOME/.local/state/hpc-azure-lab/tools/run-hpc-lab"
+"$run" -Action Check &&
+"$run" -Action Initialize &&
+"$run" -Action Plan
+```
+
+Prüfe den Plan auf die sechs erwarteten VMs, die sieben Datenbanken, den privaten SQL-Endpunkt und die fehlenden öffentlichen VM-Adressen. `Apply` verwendet den gespeicherten Plan. Nutze anschließend die Einzelaktionen in dieser Reihenfolge. Jede Zeile mit `&&` stoppt die Kette beim ersten Fehler. Der Abbau steht separat in Abschnitt 4.
+
+```bash
+"$run" -Action Apply &&
+"$run" -Action Domain &&
+"$run" -Action CaTestFirst &&
+"$run" -Action Install &&
+"$run" -Action Test &&
+"$run" -Action Workloads &&
+"$run" -Action ClientInstall &&
+"$run" -Action ClientTest &&
+"$run" -Action Rotate &&
+"$run" -Action Test &&
+"$run" -Action Workloads &&
+"$run" -Action ClientTest &&
+"$run" -Action SqlSessions &&
+"$run" -Action ClientExport
+```
+
+| Schritt | Erwartetes Ergebnis |
+|---|---|
+| Domain | Serverdomäne aufgebaut. CL01 ist einziger Computer der OU HPCClients. Temporäre Beitrittsrechte sind entzogen. DC und Client melden dieselben Benutzer-SIDs. |
+| CaTestFirst | Die ursprüngliche 07B-Probe wird auf den drei Clusterrechnern geprüft und gesperrt. CL01 hat noch kein Vertrauen in die Labor-CA. |
+| Install, Test, Workloads | Die Installation und die zweite Kontrolle liefern je zwei fest zugewiesene Jobs. Drei weitere Jobs testen die automatische Auswahl, acht Tasks und die Parameterreihe. |
+| ClientInstall | CL01 installiert die Client Utilities. HN01 vergibt die HPC-Rolle User. Die Abfrage auf CL01 scheitert zuerst an der fehlenden Stamm-CA. Nach Verteilung von Stammzertifikat und Sperrliste funktioniert dieselbe Abfrage. Eine eigene Wegwerfprobe wird geprüft und gesperrt. |
+| ClientTest | Der unberechtigte Benutzer erhält einen eindeutigen Autorisierungsfehler. Der berechtigte Benutzer sendet fünf Jobs. Client und Head prüfen die Ergebnisse getrennt. |
+| Rotate | Erst nach vollständigem v1-Durchgang und geprüftem Scheduler wechselt das Serverzertifikat. Die Compute-Knoten und der Head starten neu. CL01 bleibt installiert. Die Rotation enthält das erste Kontrolljobpaar für v2. |
+| Test, Workloads, ClientTest | Der Head ergänzt die zweite Kontrollserie. CL01 prüft denselben Installationsbeleg, das neue aktive Blatt und die aktuelle Sperrliste. Fünf Jobs aus neuen Benutzerprozessen folgen. |
+| SqlSessions, ClientExport | Der Head prüft die SQL-Sitzungen. Der Export gleicht Journal und Ereignisse offline ab. |
+
+### Direkter Betrieb ohne WSL-Starter
+
+Für eine gesondert autorisierte manuelle Bereitstellung verwende die [Terraform-Anleitung](../infra/README.md) mit einem neuen State. Setze `workgroup_ca = true`, `client_enabled = true` und `client_vm_size = "Standard_D2as_v7"`. Die Betreiber-Policy und der Timer des Agentenprofils gehören zu dessen separatem Aufbau.
+
+Rufe [Invoke-Lab.ps1](../Invoke-Lab.ps1) in derselben Reihenfolge mit `-LabId $lab.lab_id -UseLocalCrlProfile` auf. Anstelle des Starter-Namens `CaTestFirst` verwende `-Action CaTest -CertificateMode Adcs`. `Install` und `ClientInstall` benötigen nach Lizenzprüfung `-AcceptHpcLicense`. `ClientExport` benötigt ausschließlich `-LabId` und das lokale Journal. Das Profil schließt parallele CA-Vorbereitung, Selbstsignierung, `Full` und `All` aus. Der Abbau erfolgt hier mit Terraform.
+
+## 3. Ergebnisse auswerten
+
+| Quelle | Jobs je Generation | Ausführungen je Generation | Beide Generationen |
+|---|---:|---:|---:|
+| Kontrollen auf HN01 | 7 | 45 | 14 Jobs, 90 Ausführungen |
+| Einreichung auf CL01 | 5 | 43 | 10 Jobs, 86 Ausführungen |
+| **Gesamt** | **12** | **88** | **24 Jobs, 176 Ausführungen** |
+
+Auf CL01 umfassen die fünf Fälle `Pin1` auf CN01, `Pin2` auf CN02, `Automatic` auf einem der Computes, `Multi` mit acht Einzeltasks und `Sweep` für die Zahlen 1 bis 32. Die beiden großen Jobs müssen beide Knoten nutzen. Jede Eingabe hat genau ein korrektes Quadrat. Die abgewiesenen Aufträge und der Sammeldatensatz des Sweeps zählen nicht mit.
+
+Für jeden Clientjob müssen Jobname und ID, Eigentümer, ausführender Benutzer, Zeit, Zuordnung und Ergebnis zusammenpassen. Die Compute-Aufgabe liefert Rechnername, Identität, Eingabe, Quadrat und Testkennung. HN01 liest über eine eigene Sitzung zurück. CL01 korreliert den sendenden PowerShell-Prozess und das Zeitfenster mit [Security-Ereignis 5156](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-5156). Das Ereignis belegt die Freigabe einer Verbindung durch Windows. Die erfolgreiche Jobausführung wird separat nachgewiesen.
+
+Der [Export](../src/ClientExport.ps1) liegt im privaten Laufzeitverzeichnis unter `.lab/<LabId>/export/`.
+
+| Datei | Inhalt |
+|---|---|
+| `client-install.json` | Version, Setupcode, Prüfmodus, Firewall, SQL-Abgrenzung und Summen |
+| `submissions.csv` | Clientaufträge und korrelierte Scheduler-Daten |
+| `jobs.csv` | 176 geprüfte Aufgabenergebnisse beider Quellen |
+| `network.csv` | Verbindungsbelege der zehn Clientaufträge |
+| `trust.json` | Negativtests, Sperrung der Probe und beide Generationen |
+
+Prüfe die bereinigten Ausgaben vor einer Veröffentlichung. Behalte `state.json`, `evidence.jsonl`, vollständige Pläne, Terraform-State und PFX im geschützten Arbeitsbereich. Der State enthält im Sechs-VM-Profil 14 Kennwörter.
+
+## 4. Aufräumen und Fehler behandeln
+
+Nach der Auswertung entzieht `ClientCleanup` die HPC-Rolle und deaktiviert die drei Testkonten. Der Schritt beendet die Client-Testphase. Ein zweiter Export bestätigt die Bereinigung. Der lokale Export funktioniert auch nach dem Abbau, solange das Laufzeitverzeichnis erhalten ist.
+
+```bash
+"$run" -Action ClientCleanup
+"$run" -Action ClientExport
+"$run" -Action Destroy
+"$run" -Action Check
+```
+
+Prüfe jeden Rückgabecode. Auch bei einer fehlgeschlagenen Abnahme bleiben Kontosperrung und Abbau erforderlich. Ein unvollständiger Lauf kann keinen vollständigen Export erzeugen. Prüfe nach `Destroy` den leeren Ressourcenbestand. Stoppe den Agenten. Führe als Betreiber [Revoke und Cleanup](../agent/LocalCodex.md) sowie bei aktivem Timer [Remove](../agent/Client09Expiry.md) aus. Kontrolliere Gruppen, verbleibende Zugänge und Kosten.
+
+| Störung | Sichere Fortsetzung |
+|---|---|
+| Ungeklärter VM-Befehl | Prüfe `pending.json`, `pending-seal.json` und gegebenenfalls `ca/pending.json` nach der [Anleitung zur Wiederaufnahme](../README.md#fehler-und-wiederaufnahme). Während einer offenen CL01-Beitrittsanfrage ist nur die getrennte Versiegelung auf DC01 zulässig. Keine laufenden Befehle überschreiben. |
+| Beitritt abgebrochen | Prüfe die OU, die Delegation und den Zustand von `hpcjoin09`. Der Beitrittszugang läuft nach 30 Minuten ab. Bei unklarem Zustand nach der Klärung `ClientCleanup` ausführen und neu aufbauen. |
+| Setup meldet 3010 | Der Controller prüft einen tatsächlichen Neustart gegen den gespeicherten Startzeitpunkt. Einen unklaren Installationsbeleg anhand der geschützten Gastprotokolle klären. |
+| Antwort auf ClientSubmit fehlt | Nach Klärung offener VM-Befehle `ClientTest` wiederholen. Der Controller liest den schon vor dem Senden gespeicherten Namen. Fehlt der Auftrag, ist er mehrdeutig oder fehlt der Prozessbeleg, stoppt die Abnahme. |
+| Unklarer Kontrolljob oder Negativtest | Eintrag `controlPending` oder offener Negativtest sperrt eine automatische Wiederholung. Schedulerzustand prüfen. Im Zweifel abbrechen, Zugänge entziehen und neu aufbauen. |
+| Kein eindeutiger Zertifikats-, Berechtigungs- oder Verbindungsbeleg | Prüfe Benutzerprofil, Vertrauenskette, Scheduler, Firewall, Uhrzeit und Ereignisprotokoll. Weder Prüfmodus absenken noch Administratorrechte erteilen. `ClientCleanup` versucht auch die ursprüngliche WFP-Überwachung wiederherzustellen. |
+
+## 5. Technische Details und lokale Tests
+
+- [Controller](../src/Client.ps1), [Transport](../src/ClientRemote.ps1) und [Gastprozesse](../src/guest/ClientRuntime.ps1) trennen SYSTEM, `HPCLAB\hpcsetup` auf HN01, `HPCLAB\hpcsubmit09` und `HPCLAB\hpcdeny09`. Das Testkonto hat keine Azure-Rolle. Der [Domänenbeitritt](../src/guest/ClientDomain.ps1) verwendet eine separate OU und eine kurzlebige Delegation.
+- [Client-Setup](../src/guest/ClientSetup.ps1) verwendet `setup.exe -Unattend -Client -CertificateValidation:CheckCACN`. Die Gastprüfung kontrolliert unter anderem vier Binärdateien und den Prüfmodus im Benutzerkontext.
+- [Client-PKI](../src/ClientPki.ps1) verteilt nur öffentliche Daten der HPC-PKI an CL01. Temporäre Schlüssel zum Schutz des Kennworttransports sind davon getrennt. Die Sperrprüfung nutzt lokal verteilte CRLs. Ein online erreichbarer Sperrlistenserver und Kerberos als tatsächlich ausgehandeltes Verfahren gehören zu einer weiteren Standortprüfung.
+- [Netzwerkregeln](../infra/security.tf) erlauben dem Client die Domänenkommunikation und zu HN01 initial TCP 443, 5800, 5801, 5802, 5969 und 5999. Die Liste ist ein Testumfang. Es gibt keine direkte CL01-Freigabe zu CN01, CN02, CA01 oder SQL. Der gemeinsame Web-Ausgang für die Laborinstallation bleibt aktiv.
+- [Jobprüfung](../src/guest/ClientJobs.ps1) und [Windows-Überwachung](../src/guest/ClientNetwork.ps1) liefern die Belege. Ein von 5156 beobachteter Port ist kein vollständiger Mitschnitt aller benötigten Dienste.
+
+```powershell
+./tests/Run.ps1
+./agent/tests/Run.ps1
+./tests/Run.ps1 -LoopbackProviders -WithOpenTofu
+```
+
+Die dritte Prüfung benötigt die Werkzeuge aus der [Loopback-Anleitung](../research/loopback.md). Für die statische Prüfung des Vollmediums und der entpackten Clientdateien siehe [Prüfschritte](../research/client09.md). Keine dieser lokalen Prüfungen legt ein Labor in Azure an.

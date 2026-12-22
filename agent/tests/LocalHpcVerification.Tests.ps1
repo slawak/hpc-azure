@@ -2,6 +2,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../access/Operator.Common.ps1"
+. "$PSScriptRoot/../access/Access.Model.ps1"
 . "$PSScriptRoot/../access/LocalHpc.Verification.ps1"
 
 $manifest = @{
@@ -11,6 +12,22 @@ $manifest = @{
 $scope = '/subscriptions/sub/resourceGroups/rg-test/providers'
 $network = "$scope/Microsoft.Network"
 $serverId = "$scope/Microsoft.Sql/servers/sql-lab-1234abcd"
+$vmId = "$scope/Microsoft.Compute/virtualMachines/lab-1234abcd-cl01"
+$nicId = "$network/networkInterfaces/nic-lab-1234abcd-cl01"
+$clientVm = @{id=$vmId; properties=@{
+    provisioningState='Succeeded'
+    osProfile=@{computerName='CL01'}; hardwareProfile=@{vmSize='Standard_D2as_v7'}
+    networkProfile=@{networkInterfaces=@(@{id=$nicId})}
+    storageProfile=@{osDisk=@{name='os-lab-1234abcd-cl01'}; dataDisks=@()}
+}}
+$clientIp = @{
+    privateIPAllocationMethod='Static'; privateIPAddress='10.77.0.20'
+    subnet=@{id="$network/virtualNetworks/vnet-lab-1234abcd/subnets/hpc"}
+}
+$clientNic = @{id=$nicId; properties=@{
+    provisioningState='Succeeded'; virtualMachine=@{id=$vmId}
+    dnsSettings=@{dnsServers=@('10.77.0.4')}; ipConfigurations=@(@{properties=$clientIp})
+}}
 $admin = @{azureADOnlyAuthentication=$true; sid='object'; tenantId='tenant'}
 $sql = @{state='Ready'; publicNetworkAccess='Disabled'; minimalTlsVersion='1.2'; administrators=$admin}
 $policy = @{connectionType='Proxy'}
@@ -66,6 +83,8 @@ function Read-LocalHpcAzure($Subscription,$Arguments,$Check) {
     }
     if (($Arguments[0..3] -join ' ') -ne 'rest --method get --url') { throw 'Expected an ARM GET.' }
     switch ($Arguments[4]) {
+        "$arm${vmId}?api-version=2024-03-01" { return $clientVm }
+        "$arm${nicId}?api-version=2024-05-01" { return $clientNic }
         "$arm${serverId}?api-version=2023-08-01&`$expand=administrators/activedirectory" {
             return @{id=$serverId; location='swedencentral'; properties=$sql}
         }
@@ -90,6 +109,7 @@ function Assert-Rejected($Stage,$Pattern) {
 }
 try {
     Set-Content "$temp/Invoke-Lab.ps1" 'param($LabId,$Action,[switch]$AcceptHpcLicense,$CertificateMode,[switch]$PrepareCaInParallel,[switch]$UseLocalCrlProfile)
+        if ($Action -eq "ClientExport") { return "$Action/$UseLocalCrlProfile/$AcceptHpcLicense" }
         if (!$UseLocalCrlProfile) { throw "Missing local profile" }
         if ($Action -eq "Install") { return "$Action/$CertificateMode/$PrepareCaInParallel/$AcceptHpcLicense" }
         "$LabId/$Action/$AcceptHpcLicense"'
@@ -178,5 +198,69 @@ try {
             throw "Expected license acceptance for $stage."
         }
     }
+
+    foreach ($stage in 'ClientInstall','ClientTest','ClientCleanup','ClientExport') {
+        Assert-Rejected $stage 'Prepare -Client09'
+    }
+
+    $manifest.authentication = 'LocalCertificate'
+    $manifest.profile = 'Infra'
+    $manifest.clientVmSize = 'Standard_D2as_v7'
+    $manifest.vmSizes = @('Standard_D4s_v5',$manifest.clientVmSize)
+    $group.association.subnet.id = "$network/virtualNetworks/vnet-lab-1234abcd/subnets/hpc"
+    $group.effectiveSecurityRules = @($group.effectiveSecurityRules | Where-Object name -NotLike '*Bypass')
+    foreach ($rule in $group.effectiveSecurityRules) {
+        if ($rule.name -match '/Allow(Ad|Web|Activation)') { $rule.sourceAddressPrefixes += '10.77.0.20/32' }
+    }
+    Assert-Rejected ClientInstall 'AllowClientScheduler'
+    foreach ($direction in 'Inbound','Outbound') {
+        $scheduler = New-Rule "AllowClientScheduler$direction" 114 $direction Allow Tcp '10.77.0.20' '10.77.0.10' @('443','5800-5802','5969','5999')
+        $group.effectiveSecurityRules += $scheduler
+    }
+    Set-Content "$journal/state.json" '{"lab":"lab-1234abcd","phase":"domain"}'
+    Assert-Rejected Install 'CaTestFirst'
+    $seen.Clear()
+    if ((Invoke-LocalHpcController $manifest $temp CaTest)[-1] -cne 'lab-1234abcd/CaTest/False' -or
+        ($seen -join ',').Replace('nic-lab-1234abcd-','') -cne 'dc01,ca01,hn01,cn01,cn02,cl01') {
+        throw 'Missing CA-first probe or effective NSG for one of the six nodes.'
+    }
+    Set-Content "$journal/state.json" '{"lab":"lab-1234abcd","phase":"domain","certificate_mode":"Adcs"}'
+    if ((Invoke-LocalHpcController $manifest $temp Install)[-1] -cne 'Install//False/True') { throw 'CA-first license or mode drift.' }
+    Set-Content "$journal/state.json" '{"lab":"lab-1234abcd","phase":"v1","certificate_mode":"Adcs"}'
+    foreach ($stage in 'ClientInstall','ClientTest') {
+        $seen.Clear()
+        $expected = "lab-1234abcd/$stage/$($stage -eq 'ClientInstall')"
+        if ((Invoke-LocalHpcController $manifest $temp $stage)[-1] -cne $expected -or $seen.Count -ne 6) {
+            throw "$stage did not verify six effective NSGs and pass the correct license flag."
+        }
+    }
+    $clientVm.identity = @{type='SystemAssigned'}
+    Assert-Rejected ClientInstall 'CL01 VM'
+    $clientVm.Remove('identity')
+    $clientVm.properties.hardwareProfile.vmSize = 'Standard_D4s_v5'
+    Assert-Rejected ClientTest 'CL01 VM'
+    $clientVm.properties.hardwareProfile.vmSize = 'Standard_D2as_v7'
+    $clientIp.publicIPAddress = @{id='foreign'}
+    Assert-Rejected ClientTest 'private static'
+    $clientIp.Remove('publicIPAddress')
+    $clientIp.privateIPAddress = '10.77.0.21'
+    Assert-Rejected ClientInstall 'private static'
+    $clientIp.privateIPAddress = '10.77.0.20'
+    $clientNic.properties.dnsSettings.dnsServers += '8.8.8.8'
+    Assert-Rejected ClientTest 'CL01 NIC'
+    $clientNic.properties.dnsSettings.dnsServers = @('10.77.0.4')
+    $scheduler.destinationAddressPrefixes = @('10.77.0.11')
+    Assert-Rejected ClientTest 'AllowClientSchedulerOutbound'
+    $scheduler.destinationAddressPrefixes = @('10.77.0.10')
+    $scheduler.destinationPortRanges += '1433'
+    Assert-Rejected ClientTest 'AllowClientSchedulerOutbound'
+    $cluster = $group.effectiveSecurityRules | Where-Object name -Like '*/AllowClusterInbound'
+    $cluster.sourceAddressPrefixes += '10.77.0.20'
+    Assert-Rejected ClientTest 'AllowClusterInbound'
+    $seen.Clear()
+    if ((Invoke-LocalHpcController $manifest $temp ClientCleanup)[-1] -cne 'lab-1234abcd/ClientCleanup/False' -or
+        (Invoke-LocalHpcController $manifest $temp ClientExport)[-1] -cne 'ClientExport/False/False' -or $seen.Count) {
+        throw 'Cleanup and offline export must remain available when a preflight fails.'
+    }
 } finally { Remove-Item -Recurse -Force -LiteralPath $temp }
-Write-Host 'PASS local SQL readback, five effective NSGs and final All guard (simulated)'
+Write-Host 'PASS local SQL, five or six effective NSGs, client binding, isolation, actions and final All guard (simulated)'

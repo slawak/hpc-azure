@@ -40,6 +40,30 @@ variable "workgroup_ca" {
   nullable    = false
 }
 
+variable "client_enabled" {
+  description = "Run 09 only. Add a private HPC submitter in the separate client OU."
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = !var.client_enabled || var.workgroup_ca
+    error_message = "The Run 09 client requires the separate CA01 VM (workgroup_ca = true)."
+  }
+}
+
+variable "client_vm_size" {
+  description = "Independent size for CL01. Check both family quotas and v7 image compatibility."
+  type        = string
+  default     = "Standard_D2as_v7"
+  nullable    = false
+
+  validation {
+    condition     = contains(["Standard_D2as_v7", "Standard_D2s_v5", "Standard_D4s_v5"], var.client_vm_size)
+    error_message = "CL01 supports Standard_D2as_v7, Standard_D2s_v5 or Standard_D4s_v5."
+  }
+}
+
 variable "vm_size" {
   type        = string
   description = "Check Trusted Launch support, regional quota and availability before deployment."

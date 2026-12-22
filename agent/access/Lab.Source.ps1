@@ -22,6 +22,20 @@ function Read-LabSource {
         'infra/compute.tf'
         'infra/security.tf'
         'infra/sql.tf'
+        'infra/main.tf'
+        'infra/outputs.tf'
+        'src/Client.ps1'
+        'src/ClientExport.ps1'
+        'src/ClientPki.ps1'
+        'src/ClientRemote.ps1'
+        'src/guest/ClientDomain.ps1'
+        'src/guest/ClientJobs.ps1'
+        'src/guest/ClientNetwork.ps1'
+        'src/guest/ClientRuntime.ps1'
+        'src/guest/ClientSetup.ps1'
+        'src/guest/ClientTrust.ps1'
+        'src/guest/Main.ps1'
+        'src/guest/Member.ps1'
     )
     $result = @{}
     $zip = $null
@@ -43,18 +57,17 @@ function Read-LabSource {
             if ($name -cnotmatch '\A(Invoke-Lab\.ps1|\.gitignore|src/(?:guest/)?[A-Za-z0-9_-]+\.ps1|infra/(?:[A-Za-z0-9_-]+\.tf|\.terraform\.lock\.hcl))\z') {
                 throw "Unexpected source path in reviewed inventory: $name"
             }
-            if ($zip) {
+            if ($zip -and $name -cin $reviewedUpdates) {
+                # Added modules do not exist in the original ZIP. Verify every replacement below.
+                $patched = Get-OperatorPath (Join-Path $PSScriptRoot "../../$name")
+                $data = [IO.File]::ReadAllBytes($patched)
+            } elseif ($zip) {
                 $entry = $zip.GetEntry("hpc-azure-ad/$name")
                 if (!$entry) { throw "Missing $name in lab archive." }
                 $inputFile = $entry.Open()
                 $buffer = [IO.MemoryStream]::new()
                 try { $inputFile.CopyTo($buffer); $data = $buffer.ToArray() }
                 finally { $inputFile.Dispose(); $buffer.Dispose() }
-                if ($name -cin $reviewedUpdates) {
-                    # Preserve reviewed fixes and local state exclusions when starting from an archive.
-                    $patched = Get-OperatorPath (Join-Path $PSScriptRoot "../../$name")
-                    $data = [IO.File]::ReadAllBytes($patched)
-                }
             } else {
                 $path = Get-OperatorPath (Join-Path $sourceItem.FullName $name)
                 $data = [IO.File]::ReadAllBytes($path)

@@ -38,7 +38,7 @@ if ($LASTEXITCODE) { throw 'Terraform-Mocks prüfen' }
 
 ## Den Check für main verbindlich machen
 
-Der Job **HPC CI** bündelt Terraform und beide PowerShell-Plattformen. Er wird mit [`always()` und `needs`](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks) auch nach fehlgeschlagenen Vorgängern ausgewertet und akzeptiert ausschließlich Erfolg. Das Basismodul muss alle fünf Mock-Tests bestehen. Für die Agentenmodule gelten die eigenen Prüfungen der erwarteten Testanzahl. Eine bewusst erweiterte Suite erfordert einen entsprechenden Abgleich.
+Der Job **HPC CI** bündelt Terraform und beide PowerShell-Plattformen. Er wird mit [`always()` und `needs`](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks) auch nach fehlgeschlagenen Vorgängern ausgewertet und akzeptiert ausschließlich Erfolg. Das Basismodul muss alle neun Mock-Tests bestehen. Für die Agentenmodule gelten die eigenen Prüfungen der erwarteten Testanzahl. Eine bewusst erweiterte Suite erfordert einen entsprechenden Abgleich.
 
 Der eingecheckte [Regelsatz](../../.github/rulesets/hpc-ci-main.json) ist eine Vorlage. Nur ein **aktiver serverseitiger Regelsatz** macht die Prüfung beim Merge verbindlich. Vor einer Aktivierung mindestens einen erfolgreichen Lauf des neuen Checks und die bislang geltenden Regeln kontrollieren. Keine doppelte Regel importieren.
 

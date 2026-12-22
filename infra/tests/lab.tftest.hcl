@@ -86,6 +86,14 @@ override_resource {
   target = azurerm_network_interface.node["CN02"]
   values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/networkInterfaces/nic-cn02" }
 }
+override_resource {
+  target = azurerm_network_interface.node["CA01"]
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/networkInterfaces/nic-ca01" }
+}
+override_resource {
+  target = azurerm_network_interface.node["CL01"]
+  values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/networkInterfaces/nic-cl01" }
+}
 
 variables {
   subscription_id = "11111111-2222-3333-4444-555555555555"
@@ -293,10 +301,6 @@ run "workgroup_ca" {
   variables {
     workgroup_ca = true
   }
-  override_resource {
-    target = azurerm_network_interface.node["CA01"]
-    values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcad8364-1234abcd/providers/Microsoft.Network/networkInterfaces/nic-ca01" }
-  }
   assert {
     condition     = output.lab.location == "swedencentral"
     error_message = "The default lab region must be Sweden Central."
@@ -309,8 +313,126 @@ run "workgroup_ca" {
       azurerm_network_interface.node["CA01"].ip_configuration[0].public_ip_address_id == null &&
       length(azurerm_windows_virtual_machine.node["CA01"].identity) == 0 &&
       !contains(values(local.hpc_nodes), output.lab.private_ips.CA01) &&
-      length(random_password.lab) == 10
+      length(random_password.lab) == 10 &&
+      length(keys(output.credentials)) == 6 &&
+      length(azurerm_network_security_group.nodes.security_rule) == 14 &&
+      alltrue([for nic in azurerm_network_interface.node : !nic.accelerated_networking_enabled])
     )
     error_message = "CA01 needs a separate private address, Azure DNS and no HPC membership or managed identity."
   }
+}
+
+run "client_09" {
+  command = apply
+  variables {
+    workgroup_ca   = true
+    client_enabled = true
+  }
+
+  assert {
+    condition = (
+      toset(keys(output.lab.vm_names)) == toset(["DC01", "CA01", "HN01", "CN01", "CN02", "CL01"]) &&
+      toset(keys(output.lab.vm_ids)) == toset(keys(output.lab.vm_names)) &&
+      output.lab.private_ips.CL01 == "10.77.0.20" &&
+      length(toset(values(output.lab.private_ips))) == 6 &&
+      azurerm_network_interface.node["CL01"].dns_servers == tolist([output.lab.private_ips.DC01]) &&
+      azurerm_network_interface.node["CL01"].ip_configuration[0].private_ip_address == output.lab.private_ips.CL01 &&
+      azurerm_network_interface.node["CL01"].ip_configuration[0].public_ip_address_id == null &&
+      alltrue([for nic in azurerm_network_interface.node : nic.accelerated_networking_enabled]) &&
+      alltrue([for k, vm in azurerm_windows_virtual_machine.node :
+        vm.os_disk[0].name == "os-${output.lab.lab_id}-${lower(k)}" &&
+        vm.secure_boot_enabled && vm.vtpm_enabled &&
+        (k == "HN01" ? vm.identity[0].type == "SystemAssigned" : length(vm.identity) == 0)
+      ]) &&
+      azurerm_private_endpoint.sql.custom_network_interface_name == "nic-${output.lab.lab_id}-sql" &&
+      azurerm_windows_virtual_machine.node["CL01"].tags.role == "client" &&
+      azurerm_windows_virtual_machine.node["CL01"].size == "Standard_D2as_v7" &&
+      azurerm_windows_virtual_machine.node["CL01"].disk_controller_type == "NVMe"
+    )
+    error_message = "CL01 needs a distinct private IP, AD DNS, no managed identity and a v7-compatible disk."
+  }
+
+  assert {
+    condition = (
+      length(random_password.lab) == 14 && issensitive(output.credentials) &&
+      toset(keys(output.credentials.vm_passwords)) == toset(keys(output.lab.vm_names)) &&
+      alltrue([for key in ["submit", "deny", "client_join"] :
+        output.credentials["${key}_password"] == random_password.lab[key].result
+      ])
+    )
+    error_message = "CL01 needs separate local, submitter, denied-user and join credentials."
+  }
+
+  assert {
+    condition = (
+      toset(keys(local.hpc_nodes)) == toset(["HN01", "CN01", "CN02"]) &&
+      toset(keys(local.ad_members)) == toset(["HN01", "CN01", "CN02", "CL01"]) &&
+      length(azurerm_network_security_group.nodes.security_rule) == 16 &&
+      alltrue([for dir in ["Inbound", "Outbound"] :
+        anytrue([for r in azurerm_network_security_group.nodes.security_rule :
+          r.name == "AllowClientScheduler${dir}" && r.access == "Allow" && r.direction == dir &&
+          r.protocol == "Tcp" && r.priority == 114 &&
+          r.source_address_prefix == output.lab.private_ips.CL01 &&
+          r.destination_address_prefix == output.lab.private_ips.HN01 &&
+          r.destination_port_ranges == toset(["443", "5800", "5801", "5802", "5969", "5999"])
+        ]) &&
+        anytrue([for r in azurerm_network_security_group.nodes.security_rule :
+          r.name == "AllowCluster${dir}" && r.access == "Allow" && r.direction == dir &&
+          r.source_address_prefixes == toset(values(local.hpc_nodes)) &&
+          r.destination_address_prefixes == toset(values(local.hpc_nodes))
+        ]) &&
+        alltrue([for proto in ["Tcp", "Udp", "Icmp"] :
+          anytrue([for r in azurerm_network_security_group.nodes.security_rule :
+            r.name == "AllowAd${proto}${dir}" && r.access == "Allow" && r.direction == dir &&
+            r.protocol == proto && r.source_address_prefixes == toset(values(local.ad_members)) &&
+            r.destination_address_prefix == output.lab.private_ips.DC01
+          ])
+        ]) &&
+        anytrue([for r in azurerm_network_security_group.nodes.security_rule :
+          r.direction == dir && r.access == "Deny" && r.priority == 4096 &&
+          r.source_address_prefix == "*" && r.destination_address_prefix == "*"
+        ])
+      ]) &&
+      alltrue([for r in azurerm_network_security_group.sql.security_rule :
+        r.access == "Deny" || r.source_address_prefix == output.lab.private_ips.HN01
+      ])
+    )
+    error_message = "Allow only domain traffic and the scoped job-client ports inside the VNet. SQL is head-only."
+  }
+}
+
+run "client_v5" {
+  command = apply
+  variables {
+    workgroup_ca   = true
+    client_enabled = true
+    client_vm_size = "Standard_D2s_v5"
+  }
+  assert {
+    condition = (
+      azurerm_windows_virtual_machine.node["CL01"].disk_controller_type == "SCSI" &&
+      alltrue([for k, vm in azurerm_windows_virtual_machine.node :
+        vm.size == (k == "CL01" ? "Standard_D2s_v5" : "Standard_D4s_v5")
+      ])
+    )
+    error_message = "The v5 fallback changes only the client SKU and must use SCSI."
+  }
+}
+
+run "reject_client_without_ca" {
+  command = plan
+  variables {
+    client_enabled = true
+  }
+  expect_failures = [var.client_enabled]
+}
+
+run "reject_client_size" {
+  command = plan
+  variables {
+    workgroup_ca   = true
+    client_enabled = true
+    client_vm_size = "Standard_D64s_v5"
+  }
+  expect_failures = [var.client_vm_size]
 }

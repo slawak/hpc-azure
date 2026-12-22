@@ -94,6 +94,12 @@ try {
         !$text.Contains('Setup.exe -Unattend {-ComputeNode:<string>')) { throw 'Missing certificate or compute usage.' }
     Write-Output 'PASS setup.exe 6.3.8364.0, single-head SQL flags, certificate and compute usage.'
 
+    $client = 'Setup.exe -Unattend -Client [-InstallDir:<string>] ' +
+        '[-CertificateValidation:<SkipCNCheck|SkipCACNCheck|CheckCACN>] [-CACertificate:<string>]'
+    $options = 'REBOOT=ReallySuppress INSTALLLEVEL=100 MICROSOFTUPDATE={0} CERTSECOPTION="#{1}" INSTALLDIR="{2}"'
+    if (!$text.Contains($client) -or !$text.Contains($options)) { throw 'Missing client usage or MSI options.' }
+    Write-Output 'PASS 8364 -Client, CheckCACN, INSTALLLEVEL=100 and CERTSECOPTION in embedded setup strings.'
+
     [xml]$config = [Text.Encoding]::UTF8.GetString((Read-MediaBytes $archive 'setup/HpcSetupChainer.exe.config'))
     $provider = $config.SelectSingleNode("/configuration/SqlAuthenticationProviders/providers/add[@name='Active Directory Interactive']")
     if (!$provider -or $provider.type -cne 'Microsoft.Azure.Services.AppAuthentication.SqlAppAuthenticationProvider, Microsoft.Azure.Services.AppAuthentication' -or

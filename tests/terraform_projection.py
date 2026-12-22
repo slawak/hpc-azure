@@ -22,7 +22,10 @@ locals {
     virtual_machine_id = uuidv5("dns", "${lower(key)}.hpc.test")
     identity = key == "HN01" ? [{ principal_id = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb" }] : []
   }}
-  passwords = {for key in concat(keys(local.nodes), ["job", "pfx", "setup", "join", "dsrm"]) :
+  passwords = {for key in concat(
+    keys(local.nodes), ["job", "pfx", "setup", "join", "dsrm"],
+    var.client_enabled ? ["submit", "deny", "client_join"] : []
+  ) :
     key => {result = sensitive("fixture-${key}")}
   }
 }
@@ -62,7 +65,8 @@ def project() -> str:
 def cases() -> str:
     suite = read("tests/lab.tftest.hcl")
     failures = suite[suite.index('run "reject_placeholder"'):suite.index('run "workgroup_ca"')]
-    if 'command = apply' in failures or failures.count("expect_failures") != 3:
+    failures += suite[suite.index('run "reject_client_without_ca"'):]
+    if 'command = apply' in failures or failures.count("expect_failures") != 5:
         raise ValueError("Check negative test cases before running the projection")
     return """
 variables {
@@ -114,6 +118,29 @@ run "projected_workgroup_ca" {
       toset(keys(output.credentials.vm_passwords)) == toset(keys(output.lab.vm_names))
     )
     error_message = "Expected an isolated fifth CA VM with a dedicated credential."
+  }
+}
+run "projected_client_09" {
+  command = plan
+  variables {
+    workgroup_ca = true
+    client_enabled = true
+  }
+  assert {
+    condition = (
+      toset(keys(local.hpc_nodes)) == toset(["HN01", "CN01", "CN02"]) &&
+      toset(keys(local.ad_members)) == toset(["HN01", "CN01", "CN02", "CL01"]) &&
+      length(output.lab.vm_names) == 6 &&
+      output.lab.private_ips.CL01 == "10.77.0.20" &&
+      length(toset(concat(values(output.lab.private_ips), [output.lab.sql_private_ip]))) == 7 &&
+      toset(keys(output.credentials.vm_passwords)) == toset(keys(output.lab.vm_names)) &&
+      issensitive(output.credentials) && length(keys(output.credentials)) == 9 &&
+      output.credentials.vm_passwords.CL01 == "fixture-CL01" &&
+      alltrue([for k in ["submit", "deny", "client_join"] :
+        output.credentials["${k}_password"] == "fixture-${k}"
+      ])
+    )
+    error_message = "CL01 must be a separate domain member with four distinct credentials."
   }
 }
 """ + failures

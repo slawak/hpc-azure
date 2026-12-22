@@ -46,6 +46,7 @@ if ($sizes -isnot [array] -or $sizes.Count -notin 1..4 -or
     @($sizes | Where-Object { $_ -isnot [string] -or $_ -cnotmatch '\AStandard_[A-Za-z0-9_]{2,48}\z' }).Count) {
     throw 'Manifest must list one to four approved Standard VM sizes.'
 }
+$client = Test-Client09 $config
 $limited = $config['edition'] -ceq 'VisualStudio50'
 if ($limited) {
     if ($PSBoundParameters.ContainsKey('VmSize')) { throw 'VisualStudio50 requires per-node sizes. Omit -VmSize.' }
@@ -97,7 +98,7 @@ var.node_sizes == tomap({ $entries }) &&
     if (!$VmSize) {
         $VmSize = if ('Standard_D4s_v5' -cin $sizes) { 'Standard_D4s_v5' } else { $sizes[0] }
     }
-    if ($VmSize -cnotin $sizes) { throw 'Unapproved VM size.' }
+    if ($VmSize -cnotin $sizes -or ($client -and $VmSize -cne 'Standard_D4s_v5')) { throw 'Unapproved VM size.' }
     $sizeCheck = "var.vm_size == `"$VmSize`""
 }
 
@@ -157,6 +158,13 @@ locals {
 if ($config['authentication'] -ceq 'LocalCertificate' -and !$limited) {
     $variables.workgroup_ca = $true
     $sizeCheck = "var.workgroup_ca && $sizeCheck"
+}
+if ($client) {
+    $variables.client_enabled = $true
+    $variables.client_vm_size = $config.clientVmSize
+    $sizeCheck = "var.client_enabled && var.client_vm_size == `"$($config.clientVmSize)`" && $sizeCheck"
+} else {
+    $sizeCheck = "!var.client_enabled && $sizeCheck"
 }
 $variables.sql_admin_name = $config.identityName
 $hcl = ($runtime[$tfPaths] -join "`n")
@@ -219,13 +227,14 @@ if ($hcl -notmatch 'resource_provider_registrations\s*=\s*"none"' -or
     $hcl -notmatch 'name\s*=\s*"sql-\$\{local\.lab_id\}"') { throw 'Unexpected provider or SQL name binding.' }
 
 if ($limited) {
-    Set-AgentBlock '(?m)^  size[ \t]*=[ \t]*var\.vm_size[ \t]*\r?$' { '  size = var.node_sizes[each.key]' }
-    Set-AgentBlock '(?m)^  os_disk \{' {
-        '  os_disk {' + "`n" + '    name = "os-${local.lab_id}-${lower(each.key)}"'
+    Set-AgentBlock '(?m)^  size[ \t]*= each\.key == "CL01" \? var\.client_vm_size : var\.vm_size\r?$' {
+        '  size = var.node_sizes[each.key]'
     }
-    Set-AgentBlock '(?m)^resource "azurerm_private_endpoint" "sql" \{' {
-        param($header)
-        $header + "`n" + '  custom_network_interface_name = "nic-${local.lab_id}-sql"'
+    Set-AgentBlock '(?m)^    name[ \t]*= var\.client_enabled \? "os-\$\{local\.lab_id\}-\$\{lower\(each\.key\)\}" : null\r?$' {
+        '    name = "os-${local.lab_id}-${lower(each.key)}"'
+    }
+    Set-AgentBlock '(?m)^  custom_network_interface_name[ \t]*= var\.client_enabled \? "nic-\$\{local\.lab_id\}-sql" : null\r?$' {
+        '  custom_network_interface_name = "nic-${local.lab_id}-sql"'
     }
     Set-AgentBlock '(?m)^resource "azurerm_managed_disk" "directory" \{' {
         param($header)
@@ -275,6 +284,7 @@ try {
     $result = [ordered]@{destination=$target; labId=$config.labId; group=$config.resourceGroup}
     if ($limited) { $result.nodeSizes = $nodeSizes; $result.expiresUtc = $expiresUtc }
     else { $result.vmSize = $VmSize }
+    if ($client) { $result.clientVmSize = $config.clientVmSize }
     $result.files = $runtime.Count
     [pscustomobject]$result
 } finally {

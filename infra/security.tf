@@ -48,7 +48,7 @@ resource "azurerm_network_security_group" "nodes" {
       protocol                   = "Tcp"
       source_port_range          = "*"
       destination_port_ranges    = ["53", "88", "135", "389", "445", "464", "3268", "49152-65535"]
-      source_address_prefixes    = values(local.hpc_nodes)
+      source_address_prefixes    = values(local.ad_members)
       destination_address_prefix = local.nodes.DC01
     }
   }
@@ -63,7 +63,7 @@ resource "azurerm_network_security_group" "nodes" {
       protocol                   = "Udp"
       source_port_range          = "*"
       destination_port_ranges    = ["53", "88", "123", "389", "464"]
-      source_address_prefixes    = values(local.hpc_nodes)
+      source_address_prefixes    = values(local.ad_members)
       destination_address_prefix = local.nodes.DC01
     }
   }
@@ -79,8 +79,26 @@ resource "azurerm_network_security_group" "nodes" {
       protocol                   = "Icmp"
       source_port_range          = "*"
       destination_port_range     = "*"
-      source_address_prefixes    = values(local.hpc_nodes)
+      source_address_prefixes    = values(local.ad_members)
       destination_address_prefix = local.nodes.DC01
+    }
+  }
+
+  # Initial job-client ports from Microsoft's HPC rules and the 8364 client. Measure
+  # actual listeners and job traffic before adopting a site firewall profile.
+  # https://learn.microsoft.com/powershell/high-performance-computing/appendix-1-hpc-cluster-networking?view=hpc19-ps
+  dynamic "security_rule" {
+    for_each = var.client_enabled ? toset(["Inbound", "Outbound"]) : toset([])
+    content {
+      name                       = "AllowClientScheduler${security_rule.value}"
+      priority                   = 114
+      direction                  = security_rule.value
+      access                     = "Allow"
+      protocol                   = "Tcp"
+      source_port_range          = "*"
+      destination_port_ranges    = ["443", "5800", "5801", "5802", "5969", "5999"]
+      source_address_prefix      = local.nodes.CL01
+      destination_address_prefix = local.nodes.HN01
     }
   }
 
