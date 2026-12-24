@@ -90,6 +90,21 @@ try {
         Expect-Failure { Invoke-GuestCommand $ctx $wrong @{action=$action;node=$wrong} } '*Wrong VM*'
         $null = Invoke-GuestCommand $ctx $sim.node @{action=$action;node=$sim.node}
     }
+    # A pending client join may never block DC-only revocation. No other parallel commands.
+    $pending = Join-Path $dir pending.json
+    $sim.node = 'DC01'; $sim.action = 'ClientSeal'
+    $seal = @{action='ClientSeal';node='DC01'}
+    $props = @{asyncExecution=$true;source=@{script='test'}}
+    foreach ($node in 'CL01','DC01') {
+        @{node=$node;action='ClientJoin'} | ConvertTo-Json | Set-Content -LiteralPath $pending
+        Expect-Failure { Invoke-LabRunCommand $ctx DC01 @{action='ClientDisable'} $props } '*Unresolved*'
+        if ($node -eq 'CL01') {
+            $null = Invoke-LabRunCommand $ctx DC01 $seal $props
+            if ((Get-Content $pending -Raw | ConvertFrom-Json).node -ne 'CL01' -or
+                (Test-Path "$dir/pending-seal.json")) { throw 'Lost original client receipt.' }
+        } else { Expect-Failure { Invoke-LabRunCommand $ctx DC01 $seal $props } '*Unresolved*' }
+        Remove-Item -LiteralPath $pending
+    }
     Expect-Failure { Invoke-GuestCommand $ctx DC01 @{action='CaIssue';node='DC01'} @{pfx=$sentinel} } '*public data*'
     foreach ($mode in 'ok','missing','wrapped') {
         $sim.mode=$mode
@@ -117,7 +132,7 @@ try {
     Expect-Failure { Invoke-GuestCommand $ctx DC01 @{action='Seal'} } '*parallel CA preparation*'
     Expect-Failure { Invoke-GuestCommand $ctx CA01 @{action='CaRevoke'} } '*parallel CA preparation*'
     $ctx.Remove('PreparingCa')
-    if ($sim.deleted -ne 17) { throw 'Missing ARM cleanup.' }
+    if ($sim.deleted -ne 18) { throw 'Missing ARM cleanup.' }
     foreach ($mode in 'denied','lost','timeout') {
         $sim.mode=$mode
         $pattern = switch ($mode) {

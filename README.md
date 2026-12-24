@@ -8,6 +8,8 @@ Mit diesem Labor installierst du **HPC Pack 2019 Update 3 (6.3.8364.0)** auf Win
 
 Der Test zeigt, ob der Cluster nach einem Zertifikatswechsel weiter Jobs ausführt. Vor und nach dem Wechsel muss auf jedem Compute-Knoten ein Job unter `HPCLAB\hpcjob` mit Exitcode 0 enden. Mit einer eigenen Zertifizierungsstelle kannst du zusätzlich die Sperrung des alten Zertifikats prüfen.
 
+**[Lauf 09 mit eigenem HPC-Client](docs/Run09.md)** ergänzt eine sechste VM. Ein Domänenbenutzer sendet Jobs von CL01 an den Head. Der Test prüft Berechtigungen, Zertifikatsvertrauen und Ergebnisse vor und nach der Rotation. Die Anleitung beschreibt die separate Freigabe und den Abbau im lokalen Agentenprofil.
+
 ## Installation im eigenen Rechenzentrum
 
 Das [Betriebshandbuch](docs/on-premises/HPC8364-Betriebshandbuch-OnPremises.md) beschreibt den Aufbau mit einem Head, acht Rechenknoten, einem eigenen SQL Server und einer Unternehmens-CA. Die [Firewall-Freigaben](docs/on-premises/HPC8364-Betriebshandbuch-OnPremises.md#k53) sind nach Quelle, Ziel und Dienst gegliedert. Gleiche die Regeln vor dem Domänenbeitritt mit dem Netzwerkteam ab und prüfe sie nach der Installation und jedem Zertifikatswechsel.
@@ -66,7 +68,7 @@ Arbeite in einer PowerShell-Sitzung und stoppe beim ersten Fehler.
 
 - Nutze ein isoliertes Testabonnement in Azure Public Cloud. Halte es von produktiven Netzen und bestehenden Domänen getrennt. Lege ein Budget und einen Löschtermin fest. Beachte das [Supportende von HPC Pack 2019](https://learn.microsoft.com/en-us/powershell/high-performance-computing/hpc-pack-2019-retirement-migration-guide?view=hpc19-ps).
 - Installiere Git, [PowerShell ab 7.4](https://learn.microsoft.com/powershell/scripting/install/installing-powershell), [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) und [Terraform](https://developer.hashicorp.com/terraform/install) ab 1.11.4 und unter 2.0. Die [Provider-Versionen](infra/versions.tf) sind festgelegt.
-- Beginne in einem neuen, privaten Verzeichnis auf einem verschlüsselten Laufwerk. **Der Terraform-State enthält neun Kennwörter, im lokalen WSL-Profil zehn.** Schütze auch Pläne, Sicherungen und das Verzeichnis `.lab` mit den privaten Schlüsseln. Deaktiviere Debug-Protokolle und PowerShell-Transkripte.
+- Beginne in einem neuen, privaten Verzeichnis auf einem verschlüsselten Laufwerk. **Der Terraform-State enthält neun Kennwörter, mit CA01 zehn und mit CA01 und CL01 vierzehn.** Schütze auch Pläne, Sicherungen und das Verzeichnis `.lab` mit den privaten Schlüsseln. Deaktiviere Debug-Protokolle und PowerShell-Transkripte.
 
 Wenn du noch keine Arbeitskopie hast, klone das Repository im geschützten Verzeichnis.
 

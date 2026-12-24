@@ -52,7 +52,9 @@ function Wait-LabMemberDirectory {
 # https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/active-directory-domain-join-permissions
 # https://learn.microsoft.com/en-us/dotnet/api/system.directoryservices.authenticationtypes
 function Assert-LabFreshComputer {
-    param([ValidateSet('HN01','CN01','CN02')][string]$Node, [pscredential]$Credential)
+    # Run 09 also uses this read-only LDAP guard. Client access and join
+    # remain separate from the three HPC server administrator assignments.
+    param([ValidateSet('HN01','CN01','CN02','CL01')][string]$Node, [pscredential]$Credential)
     Add-Type -AssemblyName System.DirectoryServices
     $flags = [DirectoryServices.AuthenticationTypes]'Secure,Signing,Sealing,ServerBind'
     $root = [DirectoryServices.DirectoryEntry]::new(

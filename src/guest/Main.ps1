@@ -34,7 +34,7 @@ function Initialize-Guest {
     # AD DNS must work without hosts-file overrides.
     foreach ($line in Get-Content -LiteralPath "$env:windir\System32\drivers\etc\hosts") {
         $names = $line.Split('#')[0].Trim() -split '\s+'
-        if ($names -match '^(DC01|HN01|CN01|CN02)(\.hpc\.test)?\.?$') { throw 'Unexpected hosts override.' }
+        if ($names -match '^(DC01|HN01|CN01|CN02|CL01)(\.hpc\.test)?\.?$') { throw 'Unexpected hosts override.' }
     }
     [pscustomobject]@{ os=$os.Version; ready=$true }
 }
@@ -58,7 +58,7 @@ function ConvertFrom-GuestPayload {
     try {
         $fields = [Text.Encoding]::UTF8.GetString($Bytes) | ConvertFrom-Json
         foreach ($field in $fields.PSObject.Properties) {
-            if ($field.Name -notin 'dsrm_password','join_password','setup_password','job_password','admin_password') {
+            if ($field.Name -notin 'dsrm_password','join_password','setup_password','job_password','admin_password','client_join_password','submit_password','deny_password') {
                 continue
             }
             if ($field.Value -isnot [string] -or $field.Value.Length -lt 20) { throw 'Invalid account password.' }
@@ -72,16 +72,29 @@ function ConvertFrom-GuestPayload {
 }
 
 function Read-GuestEnvelope {
-    param([string]$Envelope, [string]$Thumb)
+    param([string]$Envelope, [string]$Thumb, [switch]$CurrentUser)
     if (!$Envelope) { return [pscustomobject]@{} }
     if ($Thumb -notmatch '^[a-f0-9]{40}$') { throw 'Invalid recipient.' }
     Add-Type -AssemblyName System.Security
-    $certificate = Get-Item "Cert:\LocalMachine\My\$Thumb"
+    $scope = if ($CurrentUser) { 'CurrentUser' } else { 'LocalMachine' }
+    $certificate = Get-Item -LiteralPath "Cert:\$scope\My\$Thumb" -ErrorAction Stop
     $store = [Security.Cryptography.X509Certificates.X509Certificate2Collection]::new()
     $null = $store.Add($certificate)
     $cms = [Security.Cryptography.Pkcs.EnvelopedCms]::new()
     $cms.Decode([Convert]::FromBase64String($Envelope))
-    $cms.Decrypt($store)
+    if ($CurrentUser) {
+        # Decrypt(extraStore) can consult other local certificates as well.
+        # Require the sole recipient to identify the pinned user key first.
+        # https://learn.microsoft.com/dotnet/api/system.security.cryptography.pkcs.envelopedcms.decrypt
+        if (!$certificate.HasPrivateKey -or $certificate.Thumbprint -ne $Thumb -or
+            $cms.ContentEncryptionAlgorithm.Oid.Value -ne '2.16.840.1.101.3.4.1.42' -or
+            $cms.RecipientInfos.Count -ne 1) { throw 'Unexpected client CMS recipient or encryption algorithm.' }
+        $recipient = $cms.RecipientInfos[0].RecipientIdentifier
+        if ([string]$recipient.Type -ne 'IssuerAndSerialNumber' -or
+            $recipient.Value.IssuerName -cne $certificate.Issuer -or
+            $recipient.Value.SerialNumber -ne $certificate.SerialNumber) { throw 'Unexpected client CMS recipient.' }
+        $cms.Decrypt($cms.RecipientInfos[0],$store)
+    } else { $cms.Decrypt($store) }
     ConvertFrom-GuestPayload -Bytes $cms.ContentInfo.Content
 }
 

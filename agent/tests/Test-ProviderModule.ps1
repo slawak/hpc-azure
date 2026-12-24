@@ -6,7 +6,8 @@
 [CmdletBinding()]
 param(
     [string]$SchemaPath,
-    [ValidateSet('Standard','VisualStudio50')][string[]]$Edition = @('Standard','VisualStudio50'),
+    [ValidateSet('Standard','VisualStudio50','Local07','Client09')]
+    [string[]]$Edition = @('Standard','VisualStudio50','Local07','Client09'),
     [switch]$LoopbackProviders,
     [string]$LoopbackArchive,
     [switch]$WithOpenTofu
@@ -42,7 +43,15 @@ function Test-AgentModule {
     param([string]$Edition)
     $workspace = Join-Path $root $Edition
     $manifest = $spec.Clone()
-    if ($Edition -eq 'VisualStudio50') {
+    if ($Edition -in 'Local07','Client09') {
+        $manifest.authentication = 'LocalCertificate'
+        $manifest.location = 'swedencentral'
+        $manifest.caNode = 'CA01'
+        if ($Edition -eq 'Client09') {
+            $manifest.clientVmSize = 'Standard_D2as_v7'
+            $manifest.vmSizes += $manifest.clientVmSize
+        }
+    } elseif ($Edition -eq 'VisualStudio50') {
         $manifest.edition = $Edition
         $manifest.lifetimeMinutes = 60
         $manifest.estimatedRunUsd = 3.13d
@@ -61,6 +70,13 @@ function Test-AgentModule {
     $original = $mockSuite
     $start = $original.IndexOf('run "lab_contract"')
     $end = $original.IndexOf('run "reject_placeholder"')
+    if ($Edition -eq 'Local07') {
+        $start = $original.IndexOf('run "workgroup_ca"')
+        $end = $original.IndexOf('run "client_09"')
+    } elseif ($Edition -eq 'Client09') {
+        $start = $original.IndexOf('run "client_09"')
+        $end = $original.IndexOf('run "client_v5"')
+    }
     if ($start -lt 0 -or $end -le $start) { throw 'Upstream Terraform suite layout changed.' }
     $contract = $original.Substring($start,$end-$start)
     if ($contract -match '(?m)^\s*(provider|providers|module)\b' -or
@@ -78,8 +94,40 @@ function Test-AgentModule {
     }
   }
 '@
+    $rg = $rg.Replace('westeurope',$manifest.location)
     $mocks = $mocks.Replace('mock_provider "azurerm" {',('mock_provider "azurerm" {' + "`n" + $rg))
-    if ($Edition -eq 'VisualStudio50') {
+    if ($Edition -in 'Local07','Client09') {
+        # The manifest must supply both switches. Do not mask missing tfvars
+        # by letting the upstream test file override the converter's output.
+        $contract = $contract -creplace '(?ms)^  variables \{.*?^  \}', ''
+    }
+    if ($Edition -eq 'Local07') {
+        $contract += @'
+run "reject_unapproved_client" {
+  command = plan
+  variables { client_enabled = true }
+  expect_failures = [data.azurerm_resource_group.lab]
+}
+'@
+    } elseif ($Edition -eq 'Client09') {
+        $contract += @'
+run "reject_missing_client" {
+  command = plan
+  variables { client_enabled = false }
+  expect_failures = [data.azurerm_resource_group.lab]
+}
+run "reject_client_upgrade" {
+  command = plan
+  variables { client_vm_size = "Standard_D4s_v5" }
+  expect_failures = [data.azurerm_resource_group.lab]
+}
+run "reject_server_resize" {
+  command = plan
+  variables { vm_size = "Standard_D2as_v7" }
+  expect_failures = [data.azurerm_resource_group.lab]
+}
+'@
+    } elseif ($Edition -eq 'VisualStudio50') {
         $contract = $contract.TrimEnd()
         if (!$contract.EndsWith('}')) { throw 'Unexpected lab_contract terminator.' }
         $contract = $contract.Substring(0,$contract.Length-1) + @'
@@ -128,7 +176,7 @@ run "reject_compute_upgrade" {
         Write-Host "PASS $Edition static schema and mock HCL syntax only. Provider validation and mock apply not requested."
         return
     }
-    $count = if ($Edition -eq 'VisualStudio50') { 2 } else { 1 }
+    $count = @{Standard=1; VisualStudio50=2; Local07=2; Client09=4}[$Edition]
     if ($LoopbackProviders) {
         Test-LoopbackModule $context $module 'agent.tftest.hcl' $count
         if ($Edition -eq 'VisualStudio50') { Test-LoopbackInventory $context $module $mocks }
@@ -148,18 +196,13 @@ run "reject_compute_upgrade" {
 }
 
 try {
-    $mockSuite = Get-Content -Raw -LiteralPath "$repo/infra/tests/lab.tftest.hcl"
+    . "$repo/agent/access/LocalHpc.Common.ps1"
+    $mockSuite = Read-LocalHpcMockSuite "$repo/infra/tests/lab.tftest.hcl"
     if ($LoopbackProviders) {
         . "$repo/agent/access/Operator.Common.ps1"
         . "$repo/agent/access/Lab.Source.ps1"
         & "$repo/tests/DependencyPins.Tests.ps1"
         $sources = Read-LabSource $repo
-        # A reviewed test fixture is essential because terraform test can call
-        # real providers. Never run arbitrary .tftest.hcl files in this mode.
-        $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($mockSuite))
-        if ([Convert]::ToHexString($digest) -ne '07196938e62311b232f114ff7bd2980df5bf5f6589e6913787f1b0a24c219534') {
-            throw 'Review the complete Terraform mock fixture before approving its new hash.'
-        }
         $context = New-LoopbackContext $root $LoopbackArchive -WithOpenTofu:$WithOpenTofu
         Test-LoopbackBase $context $root $sources $mockSuite
     }

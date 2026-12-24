@@ -30,12 +30,19 @@ output "lab" {
 output "credentials" {
   description = "Read only in memory. Treat state and all unredacted JSON output as secrets."
   sensitive   = true
-  value = {
-    vm_passwords   = { for node in keys(local.nodes) : node => random_password.lab[node].result }
-    pfx_password   = random_password.lab["pfx"].result
-    job_password   = random_password.lab["job"].result
-    dsrm_password  = random_password.lab["dsrm"].result
-    join_password  = random_password.lab["join"].result
-    setup_password = random_password.lab["setup"].result
-  }
+  value = merge(
+    {
+      vm_passwords   = { for node in keys(local.nodes) : node => random_password.lab[node].result }
+      pfx_password   = random_password.lab["pfx"].result
+      job_password   = random_password.lab["job"].result
+      dsrm_password  = random_password.lab["dsrm"].result
+      join_password  = random_password.lab["join"].result
+      setup_password = random_password.lab["setup"].result
+    },
+    var.client_enabled ? {
+      submit_password      = random_password.lab["submit"].result
+      deny_password        = random_password.lab["deny"].result
+      client_join_password = random_password.lab["client_join"].result
+    } : {}
+  )
 }

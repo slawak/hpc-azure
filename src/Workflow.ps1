@@ -5,7 +5,7 @@ function Save-LabJournal {
     param($Context)
     $tmp = Join-Path $Context.Directory 'state.new'
     $file = Join-Path $Context.Directory 'state.json'
-    [IO.File]::WriteAllText($tmp,($Context.Journal | ConvertTo-Json -Depth 8))
+    [IO.File]::WriteAllText($tmp,($Context.Journal | ConvertTo-Json -Depth 14))
     [IO.File]::Move($tmp,$file,$true)
 }
 
@@ -72,7 +72,7 @@ function Get-PhaseConfig {
 function Connect-LabGuest {
     param($Context,[string]$Node,[hashtable]$Config)
     # Provisioning secrets and HPC data are encrypted to separate machine keys.
-    $kind = if ($Config.action -in 'Promote','Directory','DomainJoin') { 'Transport' } else { 'HpcTransport' }
+    $kind = if ($Config.action -in 'Promote','Directory','DomainJoin','ClientDirectory','ClientJoin') { 'Transport' } else { 'HpcTransport' }
     $slot = "$Node/$kind"
     if (!$Context.Transport[$slot]) {
         $request = $Config.Clone()
@@ -122,6 +122,10 @@ function Invoke-LabStep {
             'Configure' { $values.admin_password = $Context.Credentials.setup_password }
             'Job' { $values.job_password = $Context.Credentials.job_password }
         }
+    }
+    if ($Action -eq 'Job' -and $Context.Journal['client']) {
+        $Context.Journal.client.controlPending = "$Generation-Pins"
+        Save-LabJournal $Context
     }
     $result = Invoke-GuestCommand $Context $Node $config $values
     if ($Action -in 'Promote','DomainJoin') {
@@ -173,8 +177,9 @@ function Invoke-LabStep {
         }
         if (!$Context.Journal['jobIds']) { $Context.Journal.jobIds = @() }
         $Context.Journal.jobIds += $ids
-        Save-LabJournal $Context
         Write-LabEvent $Context $Node $Action @{generation=$Generation; jobs=$result.jobs}
+        if ($Context.Journal['client']) { $Context.Journal.client.Remove('controlPending') }
+        Save-LabJournal $Context
         foreach ($job in $result.jobs) { Write-Host "  $Generation job $($job.job_id) on $($job.target) succeeded." }
     } else { Write-LabEvent $Context $Node $Action $result }
     if ($Once) {
@@ -296,10 +301,16 @@ function Invoke-LabWorkflow {
     if ($Action -eq 'Workloads') {
         if ($state.phase -notin 'v1','v2','v3') { throw 'Workloads requires a stable installation.' }
         foreach ($mode in 'Automatic','Multi','Sweep') {
+            $slot = "$($state.phase)-$mode"
+            if ($state['client'] -and $state.client.controls[$slot]) { continue }
             $config = Get-PhaseConfig $Context HN01 Job $state.phase
             $config.workload = $mode
             Write-Host "[$($state.phase)] HN01/Workloads/$mode"
             Connect-LabGuest $Context HN01 $config
+            if ($state['client']) {
+                $state.client.controlPending = $slot
+                Save-LabJournal $Context
+            }
             $result = Invoke-GuestCommand $Context HN01 $config @{job_password=$Context.Credentials.job_password}
             $count = @{Automatic=1; Multi=8; Sweep=32}[$mode]
             if ($result.mode -ne $mode -or $result.scheduler -ne 'HN01' -or
@@ -308,8 +319,12 @@ function Invoke-LabWorkflow {
                 throw 'Invalid workload evidence.'
             }
             $state.jobIds += [long]$result.job_id
-            Save-LabJournal $Context
+            if ($state['client']) {
+                $state.client.controls[$slot] = [long]$result.job_id
+                $state.client.Remove('controlPending')
+            }
             Write-LabEvent $Context HN01 Workloads $result
+            Save-LabJournal $Context
             Write-Host "$mode job $($result.job_id) passed with $count results."
         }
         return

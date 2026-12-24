@@ -45,3 +45,14 @@ function Enter-LocalHpcLock([string]$Directory) {
     if (Test-Path -LiteralPath $path) { $null = Get-OperatorPath $path }
     return [IO.File]::Open($path, 'OpenOrCreate', 'ReadWrite', 'None')
 }
+
+# terraform test can call real providers. Validate the entire reviewed fixture
+# and return those same bytes decoded as UTF-8, without reopening the file.
+function Read-LocalHpcMockSuite([string]$Path) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $digest = [Security.Cryptography.SHA256]::HashData($bytes)
+    if ([Convert]::ToHexString($digest) -ne '030c1288ad038837992508ef6bad0ccdc88941e5f69044b70756e8fee8e891d2') {
+        throw 'Review the complete Terraform mock fixture before approving its new hash.'
+    }
+    return [Text.Encoding]::UTF8.GetString($bytes)
+}

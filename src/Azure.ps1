@@ -51,7 +51,7 @@ function Invoke-LabArm {
 }
 
 function Get-LabVmUri {
-    param($Lab, [ValidateSet('HN01','CN01','CN02','DC01','CA01')][string]$Node)
+    param($Lab, [ValidateSet('HN01','CN01','CN02','DC01','CA01','CL01')][string]$Node)
     $vm = $Lab.vm_names.$Node
     if ($vm -notmatch '^[a-zA-Z0-9-]{1,64}$' -or $Lab.resource_group -notmatch '^[a-zA-Z0-9._-]{1,90}$') {
         throw 'Unexpected VM or resource group name.'
@@ -64,15 +64,22 @@ function Get-LabVmUri {
 function Assert-LabAzureInventory {
     param($Lab)
     $nodes = @('DC01','HN01','CN01','CN02')
-    if ($Lab.vm_names.PSObject.Properties['CA01']) { $nodes += 'CA01' }
-    foreach ($node in $nodes) {
-        $endpoint = (Get-LabVmUri -Lab $Lab -Node $node) + '?api-version=2025-04-01'
-        $resource = Invoke-LabArm -Method GET -Uri $endpoint -Subscription $Lab.subscription_id
-        if ($resource.properties.vmId -ne $Lab.vm_ids.$node -or
-            $resource.properties.osProfile.computerName -ne $node -or
-            $resource.properties.provisioningState -ne 'Succeeded') {
-            throw "VM $node is not the ready Terraform machine. Reconcile inventory."
+    foreach ($optional in 'CA01','CL01') {
+        if ($Lab.vm_names.PSObject.Properties[$optional] -or
+            ($Lab.vm_names -is [Collections.IDictionary] -and $Lab.vm_names.Contains($optional))) {
+            $nodes += $optional
         }
+    }
+    foreach ($node in $nodes) { Assert-LabVmIdentity $Lab $node }
+}
+
+function Assert-LabVmIdentity($Lab,[string]$Node) {
+    $endpoint = (Get-LabVmUri -Lab $Lab -Node $node) + '?api-version=2025-04-01'
+    $resource = Invoke-LabArm -Method GET -Uri $endpoint -Subscription $Lab.subscription_id
+    if ($resource.properties.vmId -ne $Lab.vm_ids.$node -or
+        $resource.properties.osProfile.computerName -ne $node -or
+        $resource.properties.provisioningState -ne 'Succeeded') {
+        throw "VM $node is not the ready Terraform machine. Reconcile inventory."
     }
 }
 
@@ -98,7 +105,9 @@ function Protect-LabPayload {
 function New-GuestSource {
     param([hashtable]$Config,[switch]$HasEnvelope)
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($Config | ConvertTo-Json -Depth 6 -Compress)))
+    $client = $Config.action -clike 'Client*'
     $modules = switch ($Config.action) {
+        { $client } { 'ClientRuntime'; (Get-ClientRoute $Config.action).modules }
         { $_ -in 'Promote','Directory','Seal','DirectoryCheck' } { 'Forest' }
         { $_ -in 'DomainJoin','Member' } { 'Member' }
         { $_ -in 'SqlSessions','SqlProbe','Prepare','Verify','Setup' } { 'Database' }
@@ -124,22 +133,23 @@ function New-GuestSource {
         foreach ($module in @($modules) + 'Main') {
             if ($module) { Get-Content -Raw -Encoding utf8 -LiteralPath "$PSScriptRoot/guest/$module.ps1" }
         }
-        if ($HasEnvelope) { 'Start-GuestRequest -Config $config -Envelope $Envelope' }
-        else { 'Start-GuestRequest -Config $config' }
+        $entry = if ($client) { 'Start-ClientRequest' } else { 'Start-GuestRequest' }
+        if ($HasEnvelope) { "$entry -Config " + '$config -Envelope $Envelope' }
+        else { "$entry -Config " + '$config' }
     )
     $parts -join [Environment]::NewLine
 }
 
 function Invoke-GuestCommand {
     param($Context, [string]$Node, [hashtable]$Config, [hashtable]$Values = @{})
+    if ($Config.action -like 'Client*' -or ($Node -eq 'CL01' -and $Config.action -notin 'Transport','Boot')) {
+        throw 'Use the dedicated client dispatcher.'
+    }
     if ($Context['PreparingCa'] -and !(($Node -eq 'DC01' -and $Config.action -eq 'PkiAudit') -or
         ($Node -eq 'CA01' -and $Config.action -in 'CaInstall','CaCheck','CaIssue'))) {
         throw 'Unexpected parallel CA preparation command.'
     }
     $lab = $Context.Lab
-    $vmUri = Get-LabVmUri $lab $Node
-    $command = 'hpc-' + $Config.action.ToLowerInvariant() + '-' + [guid]::NewGuid().ToString('N').Substring(0,12)
-    $endpoint = "$vmUri/runCommands/$command" + '?api-version=2025-04-01'
     $properties = @{
         source = @{script = New-GuestSource $Config -HasEnvelope:($Values.Count -gt 0)}
         asyncExecution = $true
@@ -168,10 +178,26 @@ function Invoke-GuestCommand {
         if (!$public) { throw "No transport certificate for $Node." }
         $properties.protectedParameters = @(@{name='Envelope'; value=(Protect-LabPayload $public $Values)})
     }
+    Invoke-LabRunCommand $Context $Node $Config $properties
+}
+
+function Invoke-LabRunCommand($Context,$Node,$Config,$Properties) {
+    $lab = $Context.Lab
+    $vmUri = Get-LabVmUri $lab $Node
+    $command = 'hpc-' + $Config.action.ToLowerInvariant() + '-' + [guid]::NewGuid().ToString('N').Substring(0,12)
+    $endpoint = "$vmUri/runCommands/$command" + '?api-version=2025-04-01'
     $payload = @{location=$lab.location; properties=$properties}
     $arm = @{ Subscription=$lab.subscription_id }
     # A lost PUT response does not imply the VM stopped. Never start overlapping work.
     $pending = Join-Path $Context.Directory 'pending.json'
+    # Allow exactly one emergency action on the DC while a CL01 join or
+    # transport request is unresolved. Preserve both ARM receipts for review.
+    $seal = Join-Path $Context.Directory 'pending-seal.json'
+    if (Test-Path -LiteralPath $seal) { throw 'Unresolved DC command. Reconcile pending-seal.json first.' }
+    if ($Node -ceq 'DC01' -and $Config.action -ceq 'ClientSeal' -and (Test-Path -LiteralPath $pending)) {
+        $other = Get-Content -Raw -LiteralPath $pending | ConvertFrom-Json
+        if ($other.node -ceq 'CL01' -and $other.action -cin 'Transport','ClientJoin') { $pending = $seal }
+    }
     if (Test-Path -LiteralPath $pending) {
         throw 'Unresolved previous Run Command. Reconcile pending.json as described in README.md.'
     }

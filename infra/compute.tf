@@ -12,6 +12,10 @@ resource "azurerm_network_interface" "node" {
   # local DNS client and forwarder. Do not mix public DNS into domain members.
   dns_servers = contains(["DC01", "CA01"], each.key) ? [] : [local.nodes.DC01]
 
+  # The Run 09 image must support Azure accelerated networking on every NIC.
+  # https://learn.microsoft.com/azure/virtual-machines/sizes/general-purpose/dsv5-series
+  accelerated_networking_enabled = var.client_enabled
+
   ip_configuration {
     name                          = "private"
     subnet_id                     = azurerm_subnet.nodes.id
@@ -29,7 +33,7 @@ resource "azurerm_windows_virtual_machine" "node" {
   computer_name         = each.key
   location              = azurerm_resource_group.lab.location
   resource_group_name   = azurerm_resource_group.lab.name
-  size                  = var.vm_size
+  size                  = each.key == "CL01" ? var.client_vm_size : var.vm_size
   network_interface_ids = [azurerm_network_interface.node[each.key].id]
   admin_username        = local.admin_user
   admin_password        = random_password.lab[each.key].result
@@ -40,6 +44,10 @@ resource "azurerm_windows_virtual_machine" "node" {
   secure_boot_enabled        = true
   vtpm_enabled               = true
   automatic_updates_enabled  = true
+
+  # Keep the existing servers' defaults. v7 requires a Gen2 image with NVMe support.
+  # https://learn.microsoft.com/azure/virtual-machines/sizes/general-purpose/dasv7-series
+  disk_controller_type = each.key == "CL01" ? (var.client_vm_size == "Standard_D2as_v7" ? "NVMe" : "SCSI") : null
 
   # Only the head authenticates to Azure SQL. No subscription RBAC grant.
   dynamic "identity" {
@@ -57,6 +65,7 @@ resource "azurerm_windows_virtual_machine" "node" {
   }
 
   os_disk {
+    name                 = var.client_enabled ? "os-${local.lab_id}-${lower(each.key)}" : null
     caching              = "ReadWrite"
     storage_account_type = "StandardSSD_LRS"
   }

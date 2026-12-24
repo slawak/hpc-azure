@@ -2,6 +2,25 @@
 # https://learn.microsoft.com/azure/role-based-access-control/best-practices
 function Test-IsVS50($Plan) { return ($Plan['edition'] -ceq 'VisualStudio50') }
 
+# The operator selects one client SKU. The union sent to Azure Policy is not
+# a menu of alternatives for the five servers. Older plans have no client.
+function Test-Client09($Plan) {
+    if (!$Plan.Contains('clientVmSize')) { return $false }
+    $size = $Plan.clientVmSize
+    if ($Plan['authentication'] -cne 'LocalCertificate' -or $Plan['profile'] -cne 'Infra' -or
+        $Plan['edition'] -or $Plan['caNode'] -cne 'CA01' -or $Plan['location'] -cne 'swedencentral' -or
+        $size -isnot [string] -or $size -cnotin 'Standard_D2as_v7','Standard_D2s_v5','Standard_D4s_v5') {
+        throw 'Run 09 requires the local Infra profile in swedencentral with CA01 and an approved CL01 SKU.'
+    }
+    $sizes = @('Standard_D4s_v5')
+    if ($size -cne $sizes[0]) { $sizes += $size }
+    if ($Plan['vmSizes'] -isnot [array] -or $Plan.vmSizes.Count -ne $sizes.Count -or
+        ($Plan.vmSizes -join ',') -cne ($sizes -join ',')) {
+        throw 'Run 09 requires five Standard_D4s_v5 servers and one explicit CL01 size.'
+    }
+    return $true
+}
+
 function Get-LabSlots($Plan) {
     if ($Plan.profile -ceq 'Infra') { return 'Group' }
     'DC01','HN01','CN01','CN02'
@@ -21,6 +40,7 @@ function Get-DefinitionHashes($Plan) {
     $files = @('Operate.actions.json')
     if ($Plan.profile -ceq 'Infra') { $files += 'Infra.actions.json','Guard.rules.json' }
     if ($Plan['authentication'] -ceq 'LocalCertificate') { $files += 'Access.Model.ps1' }
+    if (Test-Client09 $Plan) { $files += 'Client09.Guard.ps1' }
     if (Test-IsVS50 $Plan) {
         $files += 'VS50.Model.ps1','VS50.Guard.ps1','VS50.Preflight.ps1','VS50.Budget.ps1','VS50.Watchdog.ps1'
     }
@@ -147,12 +167,13 @@ function Get-FicBody($Plan) {
 
 function Get-PolicyBodies($Plan,$Paths) {
     if ($Plan.profile -ne 'Infra') { throw 'Only the Infra profile creates a guard policy.' }
+    $client = Test-Client09 $Plan
     $rules = Get-Content -Raw -LiteralPath "$PSScriptRoot/Guard.rules.json" | ConvertFrom-Json -AsHashtable -Depth 80
     if (Test-IsVS50 $Plan) {
         . "$PSScriptRoot/VS50.Guard.ps1"
         $rules = Get-VS50Guard $Plan $Paths $rules
     } elseif ($Plan['authentication'] -ceq 'LocalCertificate') {
-        # Extend only the VM name gate. DC01 alone retains its data disk exception.
+        # DC01 alone retains the data disk exception. Only HN01 gets an identity.
         $vm = @($rules['if'].anyOf | Where-Object { $_['allOf'] -and $_.allOf[0]['equals'] -ceq 'Microsoft.Compute/virtualMachines' })
         if ($vm.Count -ne 1) { throw 'Expected one VM policy.' }
         $names = $vm[0].allOf[1].anyOf[0]
@@ -160,6 +181,11 @@ function Get-PolicyBodies($Plan,$Paths) {
             throw 'Unexpected VM name policy.'
         }
         $names.allOf += @{field='name';notEquals="[concat(parameters('labId'), '-ca01')]"}
+        if ($client) {
+            $names.allOf += @{field='name';notEquals="[concat(parameters('labId'), '-cl01')]"}
+            . "$PSScriptRoot/Client09.Guard.ps1"
+            Add-Client09Rules $rules $Plan $Paths
+        }
     }
     $values = @{
         labId=$Plan.labId; location=$Plan.location; vmSizes=@($Plan.vmSizes); sqlSkus=@('S0','S1','S3')
