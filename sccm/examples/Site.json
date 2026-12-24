@@ -1,0 +1,24 @@
+{
+  "SiteCode": "H10",
+  "NetbiosDomain": "HPCLAB",
+  "Provider": "CM01.hpc.test",
+  "DistributionPoint": "CM01.hpc.test",
+  "Devices": {
+    "HN01": {
+      "ResourceId": 16777501,
+      "CollectionId": "H1010001"
+    },
+    "CN01": {
+      "ResourceId": 16777502,
+      "CollectionId": "H1010002"
+    },
+    "CN02": {
+      "ResourceId": 16777503,
+      "CollectionId": "H1010003"
+    },
+    "OPS01": {
+      "ResourceId": 16777504,
+      "CollectionId": "H1010004"
+    }
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "Name": "HPC8364",
+  "Domain": "hpc.test",
+  "NetBios": "HPCLAB",
+  "Head": "HN01",
+  "Computes": [
+    "CN01",
+    "CN02"
+  ],
+  "Management": "OPS01",
+  "SetupUser": "HPCLAB\\hpcsetup",
+  "JobUser": "HPCLAB\\hpcjob",
+  "SqlServer": "SQL01.hpc.test",
+  "SqlAddress": "10.77.0.7",
+  "SqlPort": 1433,
+  "Exchange": "\\\\CM01.hpc.test\\HPC$",
+  "Addresses": {
+    "HN01": "10.77.0.10",
+    "CN01": "10.77.0.11",
+    "CN02": "10.77.0.12"
+  },
+  "MinDays": 30,
+  "RootSha256": [
+    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  ],
+  "IssuerSha256": [
+    "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  ],
+  "OrderSignerSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "Recipients": {
+    "HN01": "1111111111111111111111111111111111111111111111111111111111111111",
+    "CN01": "2222222222222222222222222222222222222222222222222222222222222222",
+    "CN02": "3333333333333333333333333333333333333333333333333333333333333333"
+  }
+}
