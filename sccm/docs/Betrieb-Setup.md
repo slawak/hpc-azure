@@ -6,6 +6,8 @@ Dieses Handbuch begleitet die Neuinstallation mit einem Head und zwei bis acht C
 
 **Eine Installation ist abgenommen, wenn jeder Knoten nach dem Neustart seine Rolle und Zertifikatsbindung nachweist, der Head alle sieben SQL-Datenbanken erreicht und die Testjobs unter dem vorgesehenen Benutzer erfolgreich rechnen.** Für eine Produktionsfreigabe kommen die standortspezifischen Nachweise für Netz, Sicherheit, Sicherung und Wiederherstellung hinzu.
 
+Für einen reinen HPC-Client gilt das [gesonderte Betriebshandbuch](Betrieb-Client.md). Der Client gehört in eine eigene Sammlung und erhält keines der drei Clusterpakete.
+
 ## 1. Auftrag und Verantwortlichkeiten
 
 Das Paket **Setup** installiert die HPC-Rolle auf einem vorhandenen Domänenserver. Das Paket **Operations** stellt das Zertifikat bereit, konfiguriert den Cluster und prüft das Ergebnis. **Management** erzeugt die Aufträge und koordiniert ihre Verteilung. Für die spätere Zertifikatsrotation wird das Installationsmedium nicht mehr benötigt.
@@ -82,6 +84,7 @@ Die Tabellen nennen **Zielports**. Beschränken Sie Quellen auf die benötigten 
 | Quelle und Ziel | Protokoll und Zielport | Zweck |
 |---|---|---|
 | Domänenmitglieder zu DNS und Domänencontrollern | TCP und UDP 53, 88, 389, 464. UDP 123. TCP 135, 445, je nach Standort 3268 sowie dynamisches RPC typischerweise TCP 49152–65535 | DNS, Kerberos, LDAP, Kennwortwechsel, Zeit, RPC, Gruppenrichtlinien und globaler Katalog. Nur zu den zuständigen AD-Diensten. |
+| Separater HPC-Client zum Head | Im Labor TCP 5999 für drei Jobübermittlungen beobachtet | [Client, Abschnitt 2](Betrieb-Client.md) beschreibt weitere Prüfkandidaten, PKI und Sperren. Kein direkter Zugriff auf Computes oder SQL. |
 | Head zu SQL | TCP `SqlPort`, im Beispiel 1433 | Verschlüsselte Windows-Anmeldung. Für die feste Adresse ist keine dynamische Instanzauflösung vorgesehen. |
 | Computes zu SQL | TCP `SqlPort` gesperrt | Die negative Verbindungsprüfung ist Teil der Abnahme. Eine zusätzliche erlaubende Netzwerkregel kann diese Trennung aufheben. |
 | MCM-Clients zu Management- und Verteilungspunkt | TCP 443 bei HTTPS oder standortspezifisch TCP 80. Clientbenachrichtigung zum Management Point standardmäßig TCP 10123 | Richtlinien und Paketinhalt. Nur die wirksamen Site-Ports verwenden. |
@@ -405,7 +408,7 @@ $isHead = $env:COMPUTERNAME -eq $c.Head
 Invoke-HpcHealth -Cluster $c -VerifySql:$isHead
 ```
 
-- **Jeder Knoten** muss `Version=6.3.8364.0`, `Validation=2`, `Firewall=True` und den beauftragten Thumbprint melden. Maßgeblich ist die Dateiversion von `HpcScheduler.exe` bzw. `HpcNodeManager.exe`. Die MSI-Produktversion kann noch `6.3.8328.0` lauten.
+- **Jeder Knoten** muss `Version=6.3.8364.0`, `Validation=2`, `Firewall=True` und den beauftragten Thumbprint melden. Die MSI-Produktversion kann noch `6.3.8328.0` lauten. [Health.ps1](../Operations/Health.ps1) vergleicht Dateiversion, SHA-256 und Microsoft-Signatur auf dem Head für `HpcSchedulerCore.dll`, `HpcSessionCore.dll` und `HpcScheduler.exe`. Auf jedem Compute prüft es `HpcServerVersion.dll`, `HpcManagementCore.dll` und `HpcNodeManager.exe`. Die Freigabe gilt für die Neuinstallation vom Vollmedium. Für einen [nachträglichen Patch](https://github.com/slawak/hpc-azure/blob/fdf0097f2dd1716642852295bc6e8ed489f76986/research/versions-8363-8364.md) ist eine eigene Referenz erforderlich.
 - **Head** muss `Role=HN` melden. Scheduler und `HpcManagement` müssen laufen. Die Abfrage liest `HAStorageDbConnectionString` unter `HKLM\SOFTWARE\Microsoft\HPC\Security` sowie genau sechs weitere Einstellungen aus `HPCHAStorage.dbo.DataTable`. Erwartet werden `Databases=7` und `Persisted=True`.
 - **Compute** muss `Role=CN` melden. Der Node Manager muss laufen, der konfigurierte Head muss stimmen und die SQL-Verbindung muss gesperrt sein. `Databases=0` und `Persisted=False` sind hier korrekt.
 

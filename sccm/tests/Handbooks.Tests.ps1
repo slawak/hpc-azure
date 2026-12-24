@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $docs = Join-Path $root 'docs'
 $blocks = 0
-foreach ($book in 'Design','Betrieb-Setup','Betrieb-Management','Betrieb-Operations') {
+foreach ($book in 'Design','Betrieb-Setup','Betrieb-Management','Betrieb-Operations','Betrieb-Client') {
     $text = [IO.File]::ReadAllText((Join-Path $docs "$book.md"))
     foreach ($match in [regex]::Matches($text,'(?ims)^```powershell\s*\r?\n(.*?)^```[ \t]*\r?$')) {
         $issues=$null
@@ -21,7 +21,7 @@ foreach ($book in 'Design','Betrieb-Setup','Betrieb-Management','Betrieb-Operati
         if (![IO.File]::Exists([IO.Path]::Combine($docs,$relative))) { throw "$book missing link $relative" }
     }
 }
-"PASS checked four handbook sources and local links, $blocks PowerShell snippets parsed."
+"PASS checked five handbook sources and local links, $blocks PowerShell snippets parsed."
 
 $design = [IO.File]::ReadAllText((Join-Path $docs 'Design.md'))
 $operations = [IO.File]::ReadAllText((Join-Path $docs 'Betrieb-Operations.md'))

@@ -4,6 +4,8 @@
 
 Das Management-Paket steuert die Installation und den Zertifikatswechsel für einen Head und zwei bis acht Compute-Knoten. Die Verwaltungsstation bereitet das gemeinsame HPC-Zertifikat vor und erstellt für jeden Rechner geschützte Einzelaufträge. Microsoft Configuration Manager (MCM) liefert den freigegebenen Code und startet die Ausführung. Der Betreiber prüft anschließend sowohl den MCM-Gerätestatus als auch die fachlichen Ergebnisse des Clusters.
 
+Dieses Handbuch steuert die drei Clusterpakete. Für eine Arbeitsstation mit HPC Client Utilities gilt das [Clienthandbuch](Betrieb-Client.md). Von einer vertrauenswürdigen MCM-Konsole aus veröffentlicht der Betreiber diesen separaten Build mit [Publish-HpcClient](../ConfigMgr/Client.ps1). Die Station hat ein eigenes Zielprofil und ein eigenes Journal. Sie gehört weder in die Empfängerliste der PKI noch in `Site.json` des Clusters.
+
 ## 1. Vom Auftrag zur Betriebsfreigabe
 
 | Phase | Zuständigkeit und Werkzeug | Verbindliches Ergebnis |

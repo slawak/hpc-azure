@@ -4,7 +4,7 @@
 
 Für **Microsoft Configuration Manager (MCM)** stehen zwei Einstiege bereit.
 
-- [HPC für eine bestehende Site paketieren](sccm/README.md). Die drei Pakete enthalten Setup, Management und Betriebswerkzeuge. Die [Abnahme der signierten Pakete](sccm/docs/Run10.md) am Standort steht noch aus.
+- [HPC für eine bestehende Site paketieren](sccm/README.md). Für den Cluster gibt es Setup, Management und Betrieb. Das [separate Clientpaket](sccm/docs/Betrieb-Client.md) installiert ausschließlich die Client Utilities. Die [Abnahme der signierten Pakete](sccm/docs/Run10.md) am Standort steht noch aus.
 - [Ein eigenes Labor mit Site und SQL Server aufbauen](mcm/README.md). Im [abgeschlossenen MCM-Versuch](docs/experiment-logs/20261221-08/README.md) liefen vor und nach dem Wechsel des CA-Zertifikats insgesamt 14 Jobs mit 90 erfolgreichen Tasks. Während des Aufbaus waren Eingriffe nötig.
 
 Die folgende Anleitung beschreibt den direkten PowerShell-Weg mit Azure SQL.

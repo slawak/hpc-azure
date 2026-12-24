@@ -165,7 +165,7 @@ Nach der Installation der Computes prüft `Join` das vollständige Scheduler-Inv
 | Kontrolle | Erwarteter Befund |
 |---|---|
 | Jedes Mitglied | Richtige AD-Domäne und Serverrolle, eindeutige Namensauflösung, alle Firewallprofile aktiv und keine ausgenommenen Schnittstellen. |
-| HPC-Installation | Die Rollenbinärdatei meldet `6.3.8364.0`. Auf dem Head laufen `HpcScheduler` und `HpcManagement`, auf Computes `HpcNodeManager`. Keine lokale Instanz `MSSQL$COMPUTECLUSTER` und kein TCP-Listener auf 9093. |
+| HPC-Installation | Alle [drei Dateien der jeweiligen Rolle](Betrieb-Setup.md) stimmen in Version `6.3.8364.0`, SHA-256 und Microsoft-Signatur mit dem Vollmedium überein. Auf dem Head laufen `HpcScheduler` und `HpcManagement`, auf Computes `HpcNodeManager`. Keine lokale Instanz `MSSQL$COMPUTECLUSTER` und kein TCP-Listener auf 9093. |
 | Zertifikatsprüfung | `CertificateValidationType` als DWORD 2 in beiden Registry-Ansichten, keine überschreibende Umgebungsvariable im geprüften Kontext. Alle belegten Bindungen stimmen mit der aktiven Generation überein. |
 | Head und SQL | Sieben erwartete Kataloge, richtige Zielinstanz und Datenbankkonten. Integrierte Anmeldung, verschlüsselte Verbindung und Prüfung des SQL-Serverzertifikats. Die verwendeten Identitäten dürfen weder `sysadmin` noch `db_owner` sein. |
 | Compute und SQL | Der im Profil festgelegte SQL-Endpunkt ist für Computes über den konfigurierten TCP-Port nicht erreichbar. Eine ausbleibende TCP-Antwort allein belegt die beabsichtigte Firewallregel nicht. Die wirksamen Regeln zusätzlich prüfen. |
@@ -184,6 +184,10 @@ Die [Gesundheitsprüfung](../Operations/Health.ps1) prüft am Head die hinterleg
 | `Sweep` | Ein parametrisierter Job liefert genau die 32 Quadrate von 1 bis 32. Jeder Index ist genau einmal vorhanden. Mindestens zwei Computes tragen bei. |
 
 Die [Jobsteuerung](../Operations/Cluster.ps1) kontrolliert `Finished`, Exitcode 0, Scheduler-Konto, Prozesskonto und Ausführungsort. Die [unabhängige Belegprüfung](../ConfigMgr/Receipt.ps1) prüft die übermittelten Daten einschließlich der Rechenergebnisse erneut. Für zwei Computes sind je vollständiger Abnahme **fünf Jobs und 43 Aufgabenausführungen** zu erwarten. Bei acht Computes sind es **elf Jobs und 49 Ausführungen**. Die Jobs prüfen den Ausführungsweg und die Zuordnung. Für Leistung, Ausfallsicherheit, MPI und Fachanwendungen sind eigene Tests erforderlich.
+
+### Freigabe für angebundene HPC-Clients
+
+Für einen separaten [Client](Betrieb-Client.md) die aktuelle Verbindung, die berechtigten Jobs und die eindeutige Ablehnung des zweiten Kontos am Head protokollieren. Erst dann den nächsten Wechsel starten. Vorher künftige öffentliche Vertrauenskette und Sperrlisten auf dem Client prüfen. Private Schlüssel und Operations-Aufträge bleiben auf den Clusterknoten. Nach Wechsel und Rückwechsel TLS-Partner und Jobserie erneut prüfen. Eine ungeklärte Ablehnung sperrt den nächsten Wechsel. Der Betreiber kontrolliert diesen Halt außerhalb des Clusterplans.
 
 ## 5. Neue Zertifikatsgeneration bereitstellen
 

@@ -1,4 +1,4 @@
-"""Render the four German handbooks from GFM. Run from any working directory.
+"""Render the five German handbooks from GFM. Run from any working directory.
 
 Requirements: Python 3.10+, Pandoc 3, ReportLab 4, PyMuPDF and DejaVu Sans/Mono.
   python sccm/docs/render.py
@@ -30,6 +30,7 @@ TITLES = {
     'Betrieb-Setup': 'Installation',
     'Betrieb-Operations': 'Betrieb',
     'Betrieb-Management': 'Verwaltung',
+    'Betrieb-Client': 'Client Utilities',
     'Design': 'Architektur',
 }
 BASE = 'https://github.com/slawak/hpc-azure/blob/codex/hpc-sccm-packages/sccm/docs/'
@@ -84,7 +85,7 @@ class Code(Flowable):
 
     def split(self, width, height):
         n = min(len(self.rows)-4, int((height-2*self.padding) // self.leading))
-        if n < 4:
+        if n < 4 or len(self.rows) <= 12:
             return []
         return [Code(self.rows[:n]), Code(self.rows[n:])]
 

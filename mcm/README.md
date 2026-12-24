@@ -4,7 +4,7 @@ Mit `McmStandard24` prüfst du, ob sich **HPC Pack 2019 Update 3, Build 6.3.8364
 
 **Im Labor erfolgreich abgeschlossen.** Der [Abschlussbericht](../docs/experiment-logs/20261221-08/README.md) dokumentiert alle 39 Schritte mit 64 bestätigten Gerätezuweisungen. Installation, sechs Neustarts, der vollständige Wechsel von v1 auf v2 und 14 Jobs mit 90 erfolgreichen Tasks sind belegt. Der Betrieb musste unter anderem die Richtlinienzustellung, den SQL-Aufbau und die Verifikation des Heads korrigieren. Die [Auswertung](Review.md) zeigt, welche Nachweise zur unbeaufsichtigten Wiederholung noch fehlen.
 
-Für eine vorhandene Site stehen die [drei eigenständigen HPC-Pakete](../sccm/README.md) bereit. Dieses Labor verwendet ein gemeinsames Paket. Seine Ergebnisdateien gelten für den hier beschriebenen Aufbau mit dem 8364-Vollmedium. Bei einem eigenen In-place-Test von 8363 die [Unterschiede zwischen Vollinstallation und KB5134825](../research/versions-8363-8364.md#konsequenzen-für-die-abnahme) berücksichtigen.
+Für eine vorhandene Site stehen die [drei Clusterpakete](../sccm/README.md) und ein [eigenständiges Paket für die HPC Client Utilities](../sccm/docs/Betrieb-Client.md) bereit. Dieses Labor verwendet ein gemeinsames Paket. Seine Ergebnisdateien gelten für den hier beschriebenen Aufbau mit dem 8364-Vollmedium. Bei einem eigenen In-place-Test von 8363 die [Unterschiede zwischen Vollinstallation und KB5134825](../research/versions-8363-8364.md#konsequenzen-für-die-abnahme) berücksichtigen.
 
 ## Ausführungsweg wählen
 

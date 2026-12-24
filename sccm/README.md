@@ -6,15 +6,18 @@ Das aktuelle Produkt heißt [Microsoft Configuration Manager](https://learn.micr
 
 **Im MCM-Labor belegt** sind Installation und Wechsel zwischen zwei CA-Zertifikaten mit einem Head und zwei Computes. Die [Ergebnisse](https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f604dc09ad84215ee70a24/docs/experiment-logs/20261221-08/README.md) umfassen sechs Neustarts und 90 erfolgreiche Tasks in 14 Jobs. Das Labor nutzte ein gemeinsames Paket und erforderte manuelle Eingriffe.
 
-**Für die drei Pakete steht die Abnahme auf einer realen Site noch aus.** Der [Prüfplan für Lauf 10](docs/Run10.md) umfasst auch Rückwechsel, externe Zertifikate und im erweiterten Profil die Stilllegung. Die Offline-Tests erzeugen keine Azure-Ressourcen.
+**Für die vier Pakete steht die Abnahme auf einer realen Site noch aus.** Der [Prüfplan für Lauf 10](docs/Run10.md) umfasst auch Rückwechsel, externe Zertifikate und im erweiterten Profil die Stilllegung. Die Offline-Tests erzeugen keine Azure-Ressourcen.
 
-## Die drei Pakete
+**Auf CL01 belegt** sind die [Installation per PowerShell und drei Jobs](https://github.com/slawak/hpc-azure/blob/fdf0097f2dd1716642852295bc6e8ed489f76986/docs/experiment-logs/20261222-09/README.md) mit CA-Vertrauen. Für die Clientfreigabe fehlen unter anderem die eindeutige Ablehnung des zweiten Kontos und die Prüfung nach der Rotation.
+
+## Drei Clusterpakete und ein eigenständiges Clientpaket
 
 | Paket | Ziel | Aufgabe | Betriebshandbuch |
 |---|---|---|---|
 | Management | Dedizierte Verwaltungsstation | Zertifikate erzeugen und importieren, Aufträge signieren, MCM steuern und Belege prüfen | [Markdown](docs/Betrieb-Management.md) · [PDF](docs/Betrieb-Management.pdf) |
 | Operations | Head und alle Computes | Lokale Werkzeuge installieren, Zertifikate bereitstellen, wechseln und kontrollieren, SQL und Jobs prüfen | [Markdown](docs/Betrieb-Operations.md) · [PDF](docs/Betrieb-Operations.pdf) |
 | Setup | Head und alle Computes | Signiertes Microsoft-Vollmedium prüfen, still installieren, lokale Wiederholung sperren und nach Neustart verifizieren | [Markdown](docs/Betrieb-Setup.md) · [PDF](docs/Betrieb-Setup.pdf) |
+| Client | Separater Domänenrechner | Ausschließlich Client Utilities unter SYSTEM installieren und prüfen. Benutzer melden sich zur Jobabnahme separat an. | [Markdown](docs/Betrieb-Client.md) · [PDF](docs/Betrieb-Client.pdf) |
 
 Das **[Designhandbuch](docs/Design.md) · [PDF](docs/Design.pdf)** erläutert Topologie, Vertrauensgrenzen, Abhängigkeiten, Berechtigungen und Fehlerbehandlung.
 
@@ -29,7 +32,17 @@ Das **[Designhandbuch](docs/Design.md) · [PDF](docs/Design.pdf)** erläutert To
 
 Der [Entscheidungsbaum](docs/Recovery.png) fasst die Wahl zwischen Wiederaufnahme, Reparatur und Zertifikats-Rollback zusammen. `-Through` ist eine Ausführungsgrenze und kann Bereitstellungen anlegen. Ein aktiver Vorgang bleibt auch nach Zeitablauf gesperrt. Keine Auftragsdateien oder Marker löschen, um einen neuen Plan zu erzwingen.
 
-## Vom Quellstand zum ersten Job
+## Nur die Client Utilities installieren
+
+Für einen bereits eingerichteten Cluster mit CA-Zertifikat reicht ein eigener Build. CL01 benötigt einen MCM-Client, öffentliches CA-Vertrauen und Zugriff auf den Head. CL01 erhält keine Clusterrolle, keine SQL-Anmeldung und keinen privaten HPC-Schlüssel.
+
+```powershell
+.\Build.ps1 -ClientPath .\examples\Client.json -CheckOnly
+```
+
+[Clientprofil](examples/Client.json) und [Site-Ziel](examples/Site-Client.json) anpassen. Das [Clienthandbuch](docs/Betrieb-Client.md) beschreibt den signierten Build, die Veröffentlichung über [Publish-HpcClient](ConfigMgr/Client.ps1), die Tasksequenz mit bedingtem Neustart, den getrennten Benutzertest und die Wiederherstellung. Hierfür ist keine Veröffentlichung der drei Clusterpakete erforderlich.
+
+## Cluster installieren und ersten Job starten
 
 1. **Stand übernehmen.** `sccm/` kann einzeln kopiert werden. Alle folgenden Kommandos starten in diesem Verzeichnis. Den freigegebenen Git-Commit und alle betrieblichen Prüfsummen getrennt dokumentieren.
 2. **Umgebung vorbereiten.** Domäne und DNS, MCM-Site, Clients, SQL-Standardinstanz mit sieben vorbereiteten Datenbanken, Firewalls und Dienstkonten gemäß [Setup](docs/Betrieb-Setup.md) abnehmen. Die Umgebung wird durch die Pakete nicht angelegt.
@@ -48,7 +61,7 @@ pwsh -NoLogo -NoProfile -File ./tests/Run.ps1
 pwsh -NoProfile -File ./Build.ps1 -ClusterPath ./examples/Cluster.json -CheckOnly
 ```
 
-## Signierten Release-Stand erstellen
+## Signierten Release-Stand für den Cluster erstellen
 
 Windows PowerShell 5.1 x64 mit vertrauenswürdigem Herausgeberzertifikat für Codesignatur und Zugriff auf dessen privaten Schlüssel verwenden. Das Ausgabeverzeichnis muss neu sein. Die Beispielpfade vorab durch die tatsächlichen Pfade ersetzen.
 
