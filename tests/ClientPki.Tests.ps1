@@ -99,6 +99,17 @@ function Invoke-GuestCommand($Context,$Node,$Config) {
     }
 }
 
+function Assert-PublicRequest($Config) {
+    # Only match disallowed fields at JSON keys. A Base64 certificate may contain
+    # the letters 'pfx' or 'csr'. Check the actual secret in every field value.
+    $json = $Config | ConvertTo-Json -Compress -Depth 8
+    $forbidden = '"[^"]*(?:password|pfx|csr)[^"]*"\s*:'
+    Assert-Test (!$json.Contains($sentinel) -and $json -notmatch $forbidden) 'Secret in trust payload'
+}
+Assert-PublicRequest @{ca_der='pfxAcsrA'}
+Expect-Error { Assert-PublicRequest @{nested=@{pfx_password='fixture'}} } '*Secret in trust*'
+Expect-Error { Assert-PublicRequest @{leaf_der=$sentinel} } '*Secret in trust*'
+
 function Invoke-ClientCommand($Context,$Node,$Action,$Fields) {
     Assert-Test ($Node -ceq 'CL01' -and $Action -cin 'ClientRoot','ClientProbe','ClientRevoked') 'Wrong client action'
     $config = Get-PhaseConfig $Context $Node $Action $Context.Journal.phase
@@ -106,8 +117,8 @@ function Invoke-ClientCommand($Context,$Node,$Action,$Fields) {
         Assert-Test ($field -cin 'ca_der','crl_der','crl_number','generation','leaf_der','leaf_thumbprint') 'Unexpected field'
         $config[$field] = $Fields[$field]
     }
+    Assert-PublicRequest $config
     $json = $config | ConvertTo-Json -Compress
-    Assert-Test (!$json.Contains($sentinel) -and $json -notmatch 'password|pfx|csr') 'Secret in trust payload'
     $events.Add("$Node/$Action/$($Fields['generation'])")
     # These overrides exist only for this simulated guest call.
     function Assert-ClientTrustSystem {}
