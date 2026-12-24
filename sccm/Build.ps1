@@ -39,7 +39,7 @@ if ($clientOnly) {
     }
     $common = 'Common.ps1'
     $files = [ordered]@{
-        Operations=@($common,'Install-Tools.ps1','Invoke-Step.ps1','Operations/Certificate.ps1',
+        Operations=@($common,'Install-Tools.ps1','Operations/Invoke-Command.ps1','Operations/Certificate.ps1',
             'Operations/Cluster.ps1','Operations/Health.ps1','Operations/Envelope.ps1','Operations/Runtime.ps1','Operations/Worker.ps1')
         Setup=@($common,'Media.ps1','Invoke-Step.ps1','Setup/Install.ps1')
         Management=@($common,'Install-Tools.ps1','Operations/Certificate.ps1','Operations/Envelope.ps1',

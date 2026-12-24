@@ -1,10 +1,10 @@
 #requires -Version 7.4
-# Run only the published PowerShell script in the dedicated hpc-mcm profile.
+# Start only via the published PowerShell entry point in the dedicated WSL sandbox.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
     [ValidateSet('Probe','TestProviders','Check','Plan','Apply','Verify','Domain','Site','Preflight',
-        'Install','Rotate','Workloads','Export','Run','Full','RevokeSqlInit','Destroy')]
+        'Run10','Install','Rotate','Workloads','Export','Run','Full','RevokeSqlInit','Destroy')]
     [string]$Action,
     [string]$ConfirmLab
 )
@@ -34,6 +34,14 @@ try {
         return
     }
     $tf=@{Paths=$paths;Manifest=$manifest}
+    if ($Action -eq 'Run10') {
+        . "$PSScriptRoot/../../run10/Controller.ps1"
+        Invoke-Run10Lab @tf
+        return
+    }
+    if ($manifest['run10'] -and $Action -notin 'Plan','Verify','Destroy') {
+        throw 'Run 10 only supports Run10 and read-only checks or cleanup.'
+    }
     if ($Action -in 'Plan','Apply','Verify','Destroy') {
         if ($Action -eq 'Destroy' -and (Test-Path -LiteralPath "$($paths.Work)/workflow.json")) {
             $state=Read-OperatorJson "$($paths.Work)/workflow.json"

@@ -20,17 +20,17 @@ locals {
     CA01  = "10.77.0.5"
     CM01  = "10.77.0.6"
     SQL01 = "10.77.0.7"
-  })
-  roles = {
+  }, var.run10 ? { CL01 = "10.77.0.8", OPS01 = "10.77.0.9" } : {})
+  roles = merge({
     DC01  = "domain-controller"
-    CA01  = "workgroup-ca"
+    CA01  = var.run10 ? "enterprise-ca" : "workgroup-ca"
     CM01  = "primary-site"
     SQL01 = "hpc-sql"
     HN01  = "head"
     CN01  = "compute"
     CN02  = "compute"
-  }
-  sizes = {
+  }, var.run10 ? { CL01 = "job-client", OPS01 = "management" } : {})
+  sizes = merge({
     DC01  = "Standard_D2s_v5"
     CA01  = "Standard_D2s_v5"
     CM01  = "Standard_D4s_v5"
@@ -38,9 +38,9 @@ locals {
     HN01  = "Standard_D4as_v7"
     CN01  = "Standard_D4as_v7"
     CN02  = "Standard_D4as_v7"
-  }
-  clients = concat(values(local.hpc_nodes), [local.nodes.SQL01])
-  members = concat(local.clients, [local.nodes.CM01])
+  }, var.run10 ? { CL01 = "Standard_D2s_v5", OPS01 = "Standard_D2s_v5" } : {})
+  clients = concat(values(local.hpc_nodes), [local.nodes.SQL01], var.run10 ? [local.nodes.CL01, local.nodes.OPS01] : [])
+  members = concat(local.clients, [local.nodes.CM01], var.run10 ? [local.nodes.CA01] : [])
 }
 
 # The expiry workflow runs outside this state and outside the lab resource group.
@@ -52,6 +52,8 @@ data "azurerm_resource_group" "lab" {
   lifecycle {
     postcondition {
       condition = try(
+        try(self.tags["hpcRun"], "") == (var.run10 ? "10" : "") &&
+        (!var.run10 || (!var.enable_bastion && can(self.tags["hpcGrant"]) && !can(self.tags["hpcCleanup"]))) &&
         self.location == "swedencentral" &&
         self.tags["purpose"] == "McmStandard24" &&
         self.tags["hpcLab"] == local.lab_id &&
@@ -69,7 +71,7 @@ data "azurerm_resource_group" "lab" {
 # Sensitive output masking does not encrypt Terraform state.
 # https://developer.hashicorp.com/terraform/language/manage-sensitive-data
 resource "random_password" "lab" {
-  for_each = toset(concat(keys(local.nodes), ["pfx", "job", "dsrm", "join", "setup", "mcm_admin", "mcm_join"]))
+  for_each = toset(concat(keys(local.nodes), ["pfx", "job", "dsrm", "join", "setup", "mcm_admin", "mcm_join"], var.run10 ? ["hpcsubmit", "hpcdenied"] : []))
 
   length           = 32
   min_lower        = 4

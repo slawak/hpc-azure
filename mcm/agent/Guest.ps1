@@ -31,13 +31,28 @@ function Write-McmPinnedBytes([string]$Path,[byte[]]$Bytes) {
     try { $stream.Write($Bytes,0,$Bytes.Length) } finally { $stream.Dispose() }
 }
 
+function Test-McmSupportPath([string]$Node,[string]$Name,[switch]$Run10) {
+    if ($Name -cmatch '\Amcm/(site|agent/site|common|orchestration|pki|agent/rollout)/[a-zA-Z0-9.-]+\.ps1\z') {
+        return $true
+    }
+    if ($Run10 -and $Node -ceq 'CM01') {
+        return $Name -cin 'run10/PrepareShares.ps1','sccm/Common.ps1','sccm/ConfigMgr/Initialize-Exchange.ps1'
+    }
+    if ($Run10 -and $Node -cin 'CL01','HN01') { return $Name -ceq 'run10/PrepareClient.ps1' }
+    return $Node -ceq 'OPS01' -and (
+        $Name -cin 'run10/Station.ps1','run10/Schedule.ps1','run10/Archive.ps1','run10/PrepareStation.ps1',
+            'run10/Client.ps1','run10/ClientTransport.ps1' -or
+        $Name -cmatch '\Asccm/((Client|ConfigMgr|Management|Operations|Setup)/)?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?\.ps1\z')
+}
+
 function Install-McmSupport($Request) {
     $base='C:\Program Files\Hpc08Agent'
     Set-McmPrivateFolder $base
     Set-McmPrivateFolder 'C:\Hpc08Media'
     Write-McmPinnedBytes "$base\run.txt" ([Text.Encoding]::ASCII.GetBytes($Request.RunId))
+    $run10=$Request.Payload.PSObject.Properties['Run10'] -and $Request.Payload.Run10 -is [bool] -and $Request.Payload.Run10
     foreach ($entry in $Request.Payload.Files.PSObject.Properties) {
-        if ($entry.Name -cnotmatch '\Amcm/(site|agent/site|common|orchestration|pki|agent/rollout)/[a-zA-Z0-9.-]+\.ps1\z') {
+        if (!(Test-McmSupportPath $Request.Node $entry.Name -Run10:$run10)) {
             throw 'Unexpected staging path.'
         }
         $dest = Join-Path $base $entry.Name
@@ -47,7 +62,7 @@ function Install-McmSupport($Request) {
     Set-Service seclogon -StartupType Automatic
     Start-Service seclogon
     $answer=@{ready=$true}
-    if ($Request.Node -in 'CM01','SQL01') {
+    if ($Request.Node -in 'CM01','SQL01' -or ($run10 -and $Request.Node -in 'CL01','HN01')) {
         $answer.der=(Get-GuestTransport @{action='Transport';lab_id=$Request.LabId}).der
     }
     [pscustomobject]$answer
@@ -175,12 +190,57 @@ function Set-McmInbox($Request) {
     [pscustomobject]@{ready=$true}
 }
 
+# Only the fixed, public station arguments cross Run Command. Private
+# material remains in the McmAdmin profile and protected station directory.
+function Get-McmStationArguments($Request) {
+    $data=$Request.Payload
+    if ($Request.Node -cne 'OPS01' -or $Request.Identity -cne 'HPCLAB\McmAdmin' -or
+        $Request.RunId -isnot [string] -or $Request.RunId -cnotmatch '\A[0-9a-f]{32}\z' -or
+        $data.Action -isnot [string] -or $data.Action -cnotin 'Publish','Client','Issue','Dispatch' -or
+        $data.ApprovalSha256 -isnot [string] -or $data.ApprovalSha256 -cnotmatch '\A[0-9a-f]{64}\z') {
+        throw 'Invalid station request.'
+    }
+    $options=@{RunId=$Request.RunId;Action=$data.Action;ApprovalSha256=$data.ApprovalSha256}
+    if ($data.Action -in 'Issue','Dispatch') {
+        if (($data.Number -isnot [int] -and $data.Number -isnot [long]) -or $data.Number -lt 1 -or $data.Number -gt 13) {
+            throw 'Invalid station plan number.'
+        }
+        $options.Number=[int]$data.Number
+    }
+    if ($data.Action -eq 'Dispatch') {
+        if ($data.PlanSha256 -isnot [string] -or $data.PlanSha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+            ($data.Through -isnot [int] -and $data.Through -isnot [long]) -or $data.Through -lt 1 -or $data.Through -gt 30) {
+            throw 'Invalid station dispatch.'
+        }
+        $options.PlanSha256=$data.PlanSha256
+        $options.Through=[int]$data.Through
+    }
+    foreach ($field in $data.PSObject.Properties.Name) {
+        if ($field -ceq 'RunId' -or $field -cnotin $options.Keys) { throw 'Unexpected station argument.' }
+    }
+    $options
+}
+
+function Invoke-McmStation($Request) {
+    $options=Get-McmStationArguments $Request
+    $station='C:\Program Files\Hpc08Agent\run10\Station.ps1'
+    if ($options.Action -ne 'Issue') { return & $station @options }
+    # The issuer needs modern PKI APIs. Pass only validated hex and integer
+    # arguments to a fixed script, without passing any credential on the CLI.
+    $pwsh='C:\Program Files\PowerShell\7\pwsh.exe'
+    $program = '& ''C:\Program Files\Hpc08Agent\run10\Station.ps1'' -Action Issue -RunId {0} -ApprovalSha256 {1} -Number {2} | ConvertTo-Json -Compress' -f
+        $options.RunId,$options.ApprovalSha256,$options.Number
+    $response = & $pwsh -NoLogo -NoProfile -NonInteractive -Command $program
+    if ($LASTEXITCODE -ne 0 -or !$response -or $response -is [array]) { throw 'Station issuance failed.' }
+    $response | ConvertFrom-Json
+}
+
 function Invoke-McmGuest($Request) {
     $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
         ![Environment]::Is64BitProcess -or $Request.Node -cne $env:COMPUTERNAME -or
         $Request.RunId -cnotmatch '\A[0-9a-f]{32}\z' -or
-        $Request.Node -notin 'HN01','CN01','CN02','CM01','SQL01' -or
+        $Request.Node -notin 'HN01','CN01','CN02','CM01','SQL01','CL01','OPS01' -or
         ($Request.Identity -eq 'SYSTEM' -and !$principal.Identity.IsSystem) -or
         ($Request.Identity -ne 'SYSTEM' -and $principal.Identity.Name -ine $Request.Identity)) {
         throw 'Wrong MCM bootstrap target or token.'
@@ -190,6 +250,21 @@ function Invoke-McmGuest($Request) {
     if ([IO.File]::ReadAllText('C:\Program Files\Hpc08Agent\run.txt') -cne $Request.RunId) { throw 'Wrong run.' }
     $env:SMS_ADMIN_UI_PATH=[Environment]::GetEnvironmentVariable('SMS_ADMIN_UI_PATH','Machine')
     switch ($Request.Action) {
+        { $_ -cin 'Run10SqlInit','Run10SqlMedia' } { Invoke-Run10DatabaseGuest $Request }
+        Run10Shares {
+            if ($Request.Node -cne 'CM01' -or $Request.Identity -cne 'HPCLAB\McmAdmin') { throw 'Wrong share owner.' }
+            . 'C:\Program Files\Hpc08Agent\run10\PrepareShares.ps1'
+            Invoke-Run10Shares -RunId $Request.RunId -Action $Request.Payload.Action -ClusterSha256 $Request.Payload.ClusterSha256
+        }
+        Run10PrepareClient { Install-Run10Probes $Request }
+        Run10Client { Invoke-Run10GuestClient $Request }
+        Run10Archive {
+            if ($Request.Node -cne 'OPS01' -or $Request.Identity -cne 'HPCLAB\McmAdmin') { throw 'Wrong station.' }
+            . 'C:\Program Files\Hpc08Agent\sccm\ConfigMgr\Rollout.ps1'
+            . 'C:\Program Files\Hpc08Agent\run10\Archive.ps1'
+            Get-Run10ArchivePart "C:\Hpc10\$($Request.RunId)" $Request
+        }
+        Run10Station { Invoke-McmStation $Request }
         Boot { [pscustomobject]@{boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks.ToString()} }
         Media { Install-McmArchive $Request }
         Acquire { Install-McmOnlineMedia $Request }

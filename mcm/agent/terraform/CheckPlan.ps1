@@ -12,6 +12,13 @@ function Get-McmTfTopology($Manifest) {
     $net = "$scope/providers/Microsoft.Network"
     $compute = "$scope/providers/Microsoft.Compute"
     $ips = @{DC01=4; CA01=5; CM01=6; SQL01=7; HN01=10; CN01=11; CN02=12}
+    $run10 = [bool]$Manifest['run10']
+    $extraPasswords = @()
+    if ($run10) {
+        $ips.CL01=8
+        $ips.OPS01=9
+        $extraPasswords = @('hpcsubmit','hpcdenied')
+    }
     $ids = @{
         'azurerm_virtual_network.lab'="$net/virtualNetworks/vnet-$id"
         'azurerm_subnet.nodes'="$net/virtualNetworks/vnet-$id/subnets/hpc"
@@ -29,10 +36,10 @@ function Get-McmTfTopology($Manifest) {
         $ids[('azurerm_network_interface.node["{0}"]' -f $node)] = $nic
         $nodes[$node] = @{
             Vm=$vm; Nic=$nic; Disk="$compute/disks/os-$name"; Name=$name; Ip="10.77.0.$($ips[$node])"
-            Size=if ($node -in 'CA01','DC01') {'Standard_D2s_v5'} elseif ($node -in 'CM01','SQL01') {'Standard_D4s_v5'} else {'Standard_D4as_v7'}
+            Size=if ($node -in 'CA01','DC01','CL01','OPS01') {'Standard_D2s_v5'} elseif ($node -in 'CM01','SQL01') {'Standard_D4s_v5'} else {'Standard_D4as_v7'}
             Capacity=if ($node -eq 'CM01') {256} else {128}
             Controller=if ($node -in 'HN01','CN01','CN02') {'NVMe'} else {'SCSI'}
-            Dns=if ($node -notin 'CA01','DC01') {'10.77.0.4'} else {''}
+            Dns=if ($node -ne 'DC01' -and ($node -ne 'CA01' -or $run10)) {'10.77.0.4'} else {''}
         }
     }
     $subnet = $ids['azurerm_subnet.nodes']
@@ -44,10 +51,10 @@ function Get-McmTfTopology($Manifest) {
         'azurerm_nat_gateway_public_ip_association.egress'=@{nat_gateway_id=$nat;public_ip_address_id=$ids['azurerm_public_ip.egress']}
         'azurerm_virtual_machine_data_disk_attachment.directory'=@{managed_disk_id=$ids['azurerm_managed_disk.directory'];virtual_machine_id=$nodes.DC01.Vm}
     }
-    $passwords = foreach ($key in (@($ips.Keys) + 'dsrm','join','job','pfx','setup','mcm_join','mcm_admin')) {
+    $passwords = foreach ($key in (@($ips.Keys) + $extraPasswords + 'dsrm','join','job','pfx','setup','mcm_join','mcm_admin')) {
         'random_password.lab["{0}"]' -f $key
     }
-    @{Scope=$scope;Ids=$ids;Links=$links;Nodes=$nodes;Passwords=@($passwords)}
+    @{Scope=$scope;Run10=$run10;Ids=$ids;Links=$links;Nodes=$nodes;Passwords=@($passwords)}
 }
 
 # The same checks cover Terraform's snake_case and ARM's camelCase representations.
@@ -61,20 +68,31 @@ function Get-McmTfRuleValues($Rule,$Field) {
     ($parts | Sort-Object) -join ','
 }
 
-function Assert-McmTfRules($Rules,[switch]$Arm) {
+function Assert-McmTfRules($Rules,[switch]$Arm,[switch]$Run10) {
     $hpc = '10.77.0.10,10.77.0.11,10.77.0.12'
     $clients = "$hpc,10.77.0.7"
     $members = "$hpc,10.77.0.6,10.77.0.7"
+    $all = "$hpc,10.77.0.4,10.77.0.5,10.77.0.6,10.77.0.7"
+    if ($Run10) {
+        $clients += ',10.77.0.8,10.77.0.9'
+        $members = "$hpc,10.77.0.5,10.77.0.6,10.77.0.7,10.77.0.8,10.77.0.9"
+        $all += ',10.77.0.8,10.77.0.9'
+    }
     $expected = @{
         DenyRemoteDesktopAndWinRM="101 Inbound Deny * * * 3389,5985,5986"
-        AllowWebEgress="130 Outbound Allow Tcp $hpc,10.77.0.4,10.77.0.5,10.77.0.6,10.77.0.7 Internet 443,80"
-        AllowActivation="140 Outbound Allow Tcp $hpc,10.77.0.4,10.77.0.5,10.77.0.6,10.77.0.7 20.118.99.224,40.83.235.53 1688"
+        AllowWebEgress="130 Outbound Allow Tcp $all Internet 443,80"
+        AllowActivation="140 Outbound Allow Tcp $all 20.118.99.224,40.83.235.53 1688"
     }
     foreach ($direction in 'Inbound','Outbound') {
         $expected["AllowCluster$direction"]="110 $direction Allow * $hpc $hpc *"
         $expected["AllowAdTcp$direction"]="111 $direction Allow Tcp $members 10.77.0.4 135,3268,389,445,464,49152-65535,53,88"
         $expected["AllowAdUdp$direction"]="112 $direction Allow Udp $members 10.77.0.4 123,389,464,53,88"
         $expected["AllowAdIcmp$direction"]="113 $direction Allow Icmp $members 10.77.0.4 *"
+        if ($Run10) {
+            $expected["AllowClientScheduler$direction"]="114 $direction Allow Tcp 10.77.0.8 10.77.0.10 443,5800,5801,5802,5969,5999"
+            $expected["AllowOperationsRpc$direction"]="115 $direction Allow Tcp 10.77.0.9 10.77.0.5,10.77.0.6 135,445,49152-65535"
+            $expected["AllowCrl$direction"]="116 $direction Allow Tcp $hpc,10.77.0.4,10.77.0.6,10.77.0.7,10.77.0.8,10.77.0.9 10.77.0.5 80"
+        }
         $expected["AllowClientsToSite$direction"]="120 $direction Allow Tcp $clients 10.77.0.6 10123,443,445,80"
         $expected["AllowHeadToHpcSql$direction"]="121 $direction Allow Tcp 10.77.0.10 10.77.0.7 1433"
         $expected["DenyOther$direction"]="4096 $direction Deny * * * *"
@@ -137,7 +155,7 @@ function Assert-McmTfCreate($Address,$Values,$Topology) {
                 ($ip['subnet_id'] -and $ip.subnet_id -ine $Topology.Ids['azurerm_subnet.nodes']) -or
                 ($v['dns_servers'] -join ',') -ne $node.Dns -or !$v.accelerated_networking_enabled) { throw 'Unexpected NIC.' }
         }
-        '^azurerm_network_security_group\.' { Assert-McmTfRules $v.security_rule }
+        '^azurerm_network_security_group\.' { Assert-McmTfRules $v.security_rule -Run10:$Topology.Run10 }
         '^azurerm_virtual_network\.' {
             if (($v.address_space -join ',') -ne '10.77.0.0/16' -or $v['dns_servers']) { throw 'Unexpected VNet.' }
         }
@@ -162,6 +180,7 @@ function Assert-McmTfPlan($Plan,$Manifest,[switch]$Destroy) {
     if ($Plan.complete -ne $true -or $Plan.errored -ne $false -or $Plan.format_version -notmatch '^1\.' -or
         $Plan.variables.subscription_id.value -ine $Manifest.subscriptionId -or
         $Plan.variables.resource_group_name.value -cne $Manifest.resourceGroup -or
+        $Plan.variables.run10.value -isnot [bool] -or $Plan.variables.run10.value -ne $topology.Run10 -or
         $Plan.variables.enable_bastion.value -ne $false -or $Plan.variables.image_version.value -cne 'latest') {
         throw 'Invalid Terraform plan or scope.'
     }
@@ -193,6 +212,6 @@ function Assert-McmTfPlan($Plan,$Manifest,[switch]$Destroy) {
             } elseif ($change.before.id -ine $topology.Ids[$addr]) { throw "Foreign destroy ID $addr." }
         }
     }
-    if (!$Destroy -and $seen.Count -ne 38) { throw 'Expected 24 Azure objects and 14 generated passwords.' }
+    if (!$Destroy -and $seen.Count -ne $allowed.Count) { throw 'Incomplete Azure topology or generated passwords.' }
     $seen.Count
 }

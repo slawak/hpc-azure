@@ -99,6 +99,54 @@ resource "azurerm_network_security_group" "nodes" {
     }
   }
 
+  # Only the workstation reaches the scheduler through the Run 09 ports.
+  dynamic "security_rule" {
+    for_each = var.run10 ? toset(["Inbound", "Outbound"]) : toset([])
+    content {
+      name                       = "AllowClientScheduler${security_rule.value}"
+      priority                   = 114
+      direction                  = security_rule.value
+      access                     = "Allow"
+      protocol                   = "Tcp"
+      source_port_range          = "*"
+      destination_port_ranges    = ["443", "5800", "5801", "5802", "5969", "5999"]
+      source_address_prefix      = local.nodes.CL01
+      destination_address_prefix = local.nodes.HN01
+    }
+  }
+
+  # DCOM from the management station only. SMB to CM01 also carries the
+  # authenticated command exchange. No RDP, WinRM or new SQL access.
+  dynamic "security_rule" {
+    for_each = var.run10 ? toset(["Inbound", "Outbound"]) : toset([])
+    content {
+      name                         = "AllowOperationsRpc${security_rule.value}"
+      priority                     = 115
+      direction                    = security_rule.value
+      access                       = "Allow"
+      protocol                     = "Tcp"
+      source_port_range            = "*"
+      destination_port_ranges      = ["135", "445", "49152-65535"]
+      source_address_prefix        = local.nodes.OPS01
+      destination_address_prefixes = [local.nodes.CM01, local.nodes.CA01]
+    }
+  }
+
+  dynamic "security_rule" {
+    for_each = var.run10 ? toset(["Inbound", "Outbound"]) : toset([])
+    content {
+      name                       = "AllowCrl${security_rule.value}"
+      priority                   = 116
+      direction                  = security_rule.value
+      access                     = "Allow"
+      protocol                   = "Tcp"
+      source_port_range          = "*"
+      destination_port_range     = "80"
+      source_address_prefixes    = concat(local.clients, [local.nodes.CM01, local.nodes.DC01])
+      destination_address_prefix = local.nodes.CA01
+    }
+  }
+
   # Client polling and file transfer only. No PXE, remote push or WSUS.
   # https://learn.microsoft.com/intune/configmgr/core/plan-design/hierarchy/ports
   dynamic "security_rule" {

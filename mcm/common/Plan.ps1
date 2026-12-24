@@ -70,21 +70,22 @@ function New-McmSteps {
 }
 
 function Assert-McmInventory {
-    param($Lab)
+    param($Lab,[switch]$Run10)
     $expected = @{ DC01=4; CA01=5; CM01=6; SQL01=7; HN01=10; CN01=11; CN02=12 }
+    if ($Run10) { $expected.CL01=8; $expected.OPS01=9 }
     if ($Lab.lab_id -cnotmatch '^hpcmcm08-[0-9a-f]{8}$' -or $Lab.profile -cne 'McmStandard24' -or
         $Lab.domain_fqdn -cne 'hpc.test' -or $Lab.domain_netbios -cne 'HPCLAB' -or
         $Lab.sql_fqdn -ine 'SQL01.hpc.test' -or $Lab.sql_private_ip -ne '10.77.0.7' -or
         $Lab.location -cne 'swedencentral' -or $Lab.resource_group -cne "rg-$($Lab.lab_id)" -or
         [guid]$Lab.subscription_id -eq [guid]::Empty) { throw 'Unexpected Run 08 inventory.' }
     foreach ($map in 'vm_ids','vm_names','vm_sizes','private_ips') {
-        if ((@($Lab.$map.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'CA01,CM01,CN01,CN02,DC01,HN01,SQL01') {
+        if ((@($Lab.$map.PSObject.Properties.Name | Sort-Object) -join ',') -cne (($expected.Keys | Sort-Object) -join ',')) {
             throw "Unexpected inventory keys in $map."
         }
     }
     $seen = @{}
     foreach ($node in $expected.Keys) {
-        $size = if ($node -in 'DC01','CA01') { 'Standard_D2s_v5' }
+        $size = if ($node -in 'DC01','CA01','CL01','OPS01') { 'Standard_D2s_v5' }
             elseif ($node -in 'CM01','SQL01') { 'Standard_D4s_v5' } else { 'Standard_D4as_v7' }
         $id = ([guid]$Lab.vm_ids.$node).ToString()
         if ($seen[$id] -or $id -eq [guid]::Empty.ToString() -or
@@ -96,5 +97,6 @@ function Assert-McmInventory {
 
 function Get-McmDomainBinding($Lab,$RunId) {
     $ids = foreach ($node in 'DC01','CA01','HN01','CN01','CN02','CM01','SQL01') { $Lab.vm_ids.$node }
+    if ($Lab.vm_ids.PSObject.Properties['OPS01']) { $ids += @($Lab.vm_ids.CL01,$Lab.vm_ids.OPS01) }
     (@($RunId,$Lab.lab_id,$Lab.subscription_id) + $ids) -join ','
 }

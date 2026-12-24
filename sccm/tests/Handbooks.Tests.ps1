@@ -68,8 +68,10 @@ foreach ($size in 2,8) {
         $plan = New-HpcPlan $cluster $release $mode $target $previous
         $reboots=0
         foreach ($step in $plan.Steps) {
-            $native = @(Get-HpcSequenceSteps $step $packages)
-            $reboots += @($native | Where-Object Kind -eq 'Reboot').Count
+            if ($mode -eq 'Install' -and $step.Action -in 'Setup','Stage') {
+                $native = @(Get-HpcSequenceSteps $step $packages)
+                $reboots += @($native | Where-Object Kind -eq 'Reboot').Count
+            } elseif ($step.Reboot) { $reboots++ }
         }
         if (!$counters.ContainsKey($mode)) { $counters[$mode] = @{} }
         $counters[$mode][$size] = @($plan.Steps.Count,$reboots)
@@ -104,4 +106,4 @@ foreach ($mode in $counters.Keys) {
     $cells = $mode,$counts[2][0],$counts[8][0],$counts[2][1],$counts[8][1]
     Assert-TableRow $design ('^'+[regex]::Escape('| '+($cells -join ' | ')+' |')+'\r?$')
 }
-'PASS documented TS counts and restarts in six modes, setup sequence, rotation direction and rollback pauses for 1+2 and 1+8.'
+'PASS documented command counts and restarts in six modes, setup sequence, rotation direction and rollback pauses for 1+2 and 1+8.'

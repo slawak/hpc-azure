@@ -18,6 +18,7 @@ function New-ReceiptCase([string]$Action,[int]$Size=2,[int]$FirstId=100) {
         BeforeBoot=[datetime]::UtcNow.AddHours(-2).Ticks; Boot=0
         Jobs=@(); Databases=0; Machine=($Action -in 'Stage','Test','SqlMachine'); Version='6.3.8364.0'
     }
+    if ($Action -ne 'Setup') { $data.SequenceId='Direct'; $data.DeploymentId=$step.Id }
     $data.Boot=$data.BeforeBoot
     if ($step.Reboot) { $data.Boot += [timespan]::TicksPerMinute }
     if ($Action -eq 'SqlMachine') { $data.Databases=7 }
@@ -39,7 +40,7 @@ function New-ReceiptCase([string]$Action,[int]$Size=2,[int]$FirstId=100) {
     # Round-trip real JSON so Int64 tick precision and one-element arrays matter.
     @{
         Receipt=($data | ConvertTo-Json -Depth 10 | ConvertFrom-Json)
-        Step=$step; SequenceId='PR100001'; DeploymentId='PR120001'; JobIds=@{}
+        Step=$step; SequenceId=$data.SequenceId; DeploymentId=$data.DeploymentId; JobIds=@{}
     }
 }
 
@@ -79,6 +80,10 @@ Assert-HpcReceipt @case
 foreach ($key in 'Id','Node','Action','Revision','GenerationId','Thumbprint','LeafSha256','SequenceId','DeploymentId') {
     Reject-Receipt Stage { $r.$key='wrong' } "*binding for $key*"
 }
+Reject-Receipt Switch {
+    $case.SequenceId=$r.SequenceId='PR100001'
+    $case.DeploymentId=$r.DeploymentId='PR120001'
+} '*identifiers*'
 Reject-Receipt Setup { $r.PSObject.Properties.Remove('Version') } '*unexpected fields*'
 Reject-Receipt Setup { $r | Add-Member -NotePropertyName Secret -NotePropertyValue 'test' } '*unexpected fields*'
 Reject-Receipt Setup { $s.Id=$r.Id='B'*32 } '*identifiers*'

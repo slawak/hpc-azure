@@ -46,6 +46,10 @@ function Get-HpcSequenceSteps {
             Kind='Script'; Name='Install tools'; PackageId=$package.Id; ScriptName='Install-Tools.ps1'
             Arguments="-Revision $($package.Revision)"
         }
+        return
+    }
+    if ($Step.Action -cne 'Setup' -or $Step.Kind -cne 'Setup' -or !$Step.Reboot) {
+        throw 'Operations are direct commands, not task sequences.'
     }
     $arguments = "-Revision $($package.Revision) -OperationId $($Step.Id) -Phase"
     [pscustomobject]@{
@@ -66,6 +70,24 @@ function Assert-HpcPlanTime($Plan) {
     if ($Plan.Expires -le $now -or $Plan.Issued -gt $now+60) { throw 'Outside approved time window.' }
 }
 
+function Publish-HpcOrder($PlanPath,$Cluster,$Step) {
+    $filename = "$($Step.Id).cms"
+    $source = [IO.Path]::Combine([IO.Path]::GetDirectoryName($PlanPath),$filename)
+    $info = [IO.FileInfo]::new($source)
+    if (!$info.Exists -or $info.Length -gt 1MB -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Get-HpcDigest $source) -cne $Step.OrderSha256) { throw 'CMS order changed.' }
+    $path = [IO.Path]::Combine($Cluster.Exchange,'Orders',$Step.Node,$filename)
+    if (![IO.File]::Exists($path)) {
+        $file = [IO.File]::OpenRead($source)
+        try {
+            $output = [IO.File]::Open($path,'CreateNew','Write','None')
+            try { $file.CopyTo($output); $output.Flush($true) } finally { $output.Dispose() }
+        } finally { $file.Dispose() }
+    }
+    if (([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -or
+        (Get-HpcDigest $path) -cne $Step.OrderSha256) { throw 'CMS order changed.' }
+}
+
 function Invoke-HpcDispatch {
     param($Step,$Site,$Cluster,$Packages,$Plan,$Journal,$JobIds,$RequestPolicy,$TimeoutMinutes)
     $node = $Step.Node
@@ -73,6 +95,7 @@ function Invoke-HpcDispatch {
     $evidence = [IO.Path]::Combine($Cluster.Exchange,'Evidence',$node,"$($Step.Id).json")
     $order = [IO.Path]::Combine($Cluster.Exchange,'Orders',$node,"$($Step.Id).cms")
     Assert-HpcPlanTime $Plan
+    if ($Plan.Mode -cne 'Install' -or $Step.Action -cnotin 'Stage','Setup') { throw 'Installation only.' }
     Assert-HpcTarget $Site $node
     $null = Test-HpcDistribution $Site $Packages.($Step.Kind)
     if ((Get-HpcDigest $order) -cne $Step.OrderSha256) { throw 'CMS order changed.' }
@@ -108,6 +131,15 @@ function Invoke-HpcDispatch {
     Wait-HpcAssignment $Site $Packages.($Step.Kind) $node $seq $dep $until `
         -RequestPolicy:$RequestPolicy -PreviouslyAccepted:([IO.File]::Exists("$stem.done"))
     Assert-HpcPlanTime $Plan
+    if ($Step.Action -ceq 'Stage') {
+        # The assignment installed only the command receiver, with no order ID.
+        Invoke-HpcDirectStep $Step $Cluster $Plan $Journal $JobIds $TimeoutMinutes
+        return
+    }
+    Confirm-HpcStep $Step $evidence $stem $seq $dep $JobIds
+}
+
+function Confirm-HpcStep($Step,$evidence,$stem,$seq,$dep,$JobIds) {
     $digest=Get-HpcDigest $evidence
     $receipt=Read-HpcJson $evidence
     Assert-HpcReceipt $receipt $Step $seq $dep $JobIds
@@ -116,11 +148,70 @@ function Invoke-HpcDispatch {
     if ((Read-HpcJson "$stem.done").Hash -cne $digest) { throw 'Evidence differs from first acceptance.' }
 }
 
+# Update only the fixed per-device mailbox under the operator ACL. A file
+# lock prevents a client reading a partially written command. A resumed
+# controller may re-publish only the same immutable direct action.
+function Send-HpcCommand($Path,$Command) {
+    if ([IO.File]::Exists($Path) -and ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Indirect command file.'
+    }
+    $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Command -Compress))
+    $stream = [IO.File]::Open($Path,'Create','Write','None')
+    try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+}
+
+function Invoke-HpcDirectStep($Step,$Cluster,$Plan,$Journal,$JobIds,$TimeoutMinutes) {
+    if ($Step.Kind -cne 'Operations' -or $Step.Action -ceq 'Setup') { throw 'Direct operation required.' }
+    Assert-HpcPlanTime $Plan
+    $stem = [IO.Path]::Combine($Journal,$Step.Id)
+    $orders = [IO.Path]::Combine($Cluster.Exchange,'Orders',$Step.Node)
+    $order = [IO.Path]::Combine($orders,"$($Step.Id).cms")
+    $evidence = [IO.Path]::Combine($Cluster.Exchange,'Evidence',$Step.Node,"$($Step.Id).json")
+    if ((Get-HpcDigest $order) -cne $Step.OrderSha256) { throw 'CMS order changed.' }
+    $command = [ordered]@{
+        Id=$Step.Id; Node=$Step.Node; Revision=$Step.Revision; OrderSha256=$Step.OrderSha256
+    }
+    if (![IO.File]::Exists("$stem.command")) {
+        if ([IO.File]::Exists($evidence) -or [IO.File]::Exists("$stem.done")) { throw 'Unexpected previous execution.' }
+        Write-HpcOnce "$stem.command" $command
+    }
+    Assert-HpcCommand (Read-HpcJson "$stem.command") $Step
+    if (![IO.File]::Exists($evidence)) {
+        if ([IO.File]::Exists("$stem.done")) { throw 'Lost direct receipt.' }
+        $until = [datetime]::UtcNow.AddMinutes($TimeoutMinutes)
+        Send-HpcCommand ([IO.Path]::Combine($orders,'command.json')) $command
+        do {
+            Assert-HpcPlanTime $Plan
+            if ([datetime]::UtcNow -ge $until) { throw 'Direct command timeout. Resume the same approved plan.' }
+            if ([IO.File]::Exists($evidence)) {
+                # Write-HpcOnce uses FileShare.None. File.Exists alone does
+                # not mean the writer has finished flushing the receipt.
+                try { [IO.File]::OpenRead($evidence).Dispose(); break } catch [IO.IOException] { }
+            }
+            Start-Sleep -Seconds 5
+        } while ($true)
+    }
+    Assert-HpcPlanTime $Plan
+    Confirm-HpcStep $Step $evidence $stem Direct $Step.Id $JobIds
+}
+
+function Invoke-HpcOperations {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$Cluster,[Parameter(Mandatory)]$Release,
+        [Parameter(Mandatory)][string]$PlanPath,[Parameter(Mandatory)][string]$PlanSha256,
+        [Parameter(Mandatory)][string]$JournalRoot,
+        [ValidateRange(1,100)][int]$Through,[ValidateRange(1,240)][int]$TimeoutMinutes=90,
+        [switch]$ApproveRetire
+    )
+    Invoke-HpcRollout @PSBoundParameters
+}
+
 function Invoke-HpcRollout {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)]$Site,[Parameter(Mandatory)]$Cluster,[Parameter(Mandatory)]$Release,
-        [Parameter(Mandatory)]$Packages,[Parameter(Mandatory)][string]$PlanPath,
+        [Parameter()]$Site,[Parameter(Mandatory)]$Cluster,[Parameter(Mandatory)]$Release,
+        [Parameter()]$Packages,[Parameter(Mandatory)][string]$PlanPath,
         [Parameter(Mandatory)][string]$PlanSha256,[Parameter(Mandatory)][string]$JournalRoot,
         [ValidateRange(1,100)][int]$Through,[ValidateRange(1,240)][int]$TimeoutMinutes=90,
         [switch]$RequestPolicy,[switch]$ApproveRetire
@@ -129,13 +220,18 @@ function Invoke-HpcRollout {
     $ErrorActionPreference='Stop'
     $plan = Read-HpcApprovedPlan $Cluster $Release $PlanPath $PlanSha256
     if ($plan.Mode -eq 'Retire' -and !$ApproveRetire) { throw 'Retirement needs explicit approval.' }
-    if ($env:COMPUTERNAME -ine $Cluster.Management -or $Site.NetbiosDomain -ine $Cluster.NetBios) {
+    $install = $plan.Mode -ceq 'Install'
+    if ($install -and (!$Site -or !$Packages)) { throw 'Install requires site and packages.' }
+    if (!$install -and ($Site -or $Packages -or $RequestPolicy)) { throw 'Use Invoke-HpcOperations without site parameters.' }
+    if ($env:COMPUTERNAME -ine $Cluster.Management -or ($install -and $Site.NetbiosDomain -ine $Cluster.NetBios)) {
         throw 'Expected the approved management station and domain.'
     }
     if (!$Through) { $Through=$plan.Steps.Count }
     if ($Through -gt $plan.Steps.Count) { throw 'Step outside plan.' }
-    foreach ($kind in 'Setup','Management','Operations') {
-        if ($Release.$kind.Revision -cne $Packages.$kind.Revision) { throw 'Package release changed.' }
+    if ($install) {
+        foreach ($kind in 'Setup','Management','Operations') {
+            if ($Release.$kind.Revision -cne $Packages.$kind.Revision) { throw 'Package release changed.' }
+        }
     }
     Assert-HpcPlanTime $plan
     Assert-HpcPublishJournal ([IO.Path]::Combine($JournalRoot,'state.json'))
@@ -151,17 +247,25 @@ function Invoke-HpcRollout {
         if (![IO.File]::Exists($active)) { Write-HpcOnce $active @{Plan=$plan.Id;Binding=$binding} }
         $saved=Read-HpcJson $active
         if ($saved.Plan -cne $plan.Id -or $saved.Binding -cne $binding) { throw 'Unfinished or changed rollout. Reconcile first.' }
-        Connect-HpcSite $Site
         $ids=@{}
-        Push-Location -Path ($Site.SiteCode + ':\')
-        try {
-            foreach ($target in @($Cluster.Head)+$Cluster.Computes) { Assert-HpcTarget $Site $target }
-            for ($i=0; $i -lt $Through; $i++) {
-                $step = $plan.Steps[$i]
-                Write-Verbose "$($i+1)/$($plan.Steps.Count) $($step.Node) $($step.Action)"
-                Invoke-HpcDispatch $step $Site $Cluster $Packages $plan $journal $ids $RequestPolicy $TimeoutMinutes
+        for ($i=0; $i -lt $Through; $i++) {
+            $step = $plan.Steps[$i]
+            Write-Verbose "$($i+1)/$($plan.Steps.Count) $($step.Node) $($step.Action)"
+            Assert-HpcPlanTime $plan
+            Publish-HpcOrder $PlanPath $Cluster $step
+            if ($install -and $step.Action -cin 'Stage','Setup') {
+                if ($i -eq 0) { Connect-HpcSite $Site }
+                Push-Location -Path ($Site.SiteCode + ':\')
+                try {
+                    if ($i -eq 0) {
+                        foreach ($target in @($Cluster.Head)+$Cluster.Computes) { Assert-HpcTarget $Site $target }
+                    }
+                    Invoke-HpcDispatch $step $Site $Cluster $Packages $plan $journal $ids $RequestPolicy $TimeoutMinutes
+                } finally { Pop-Location }
+            } else {
+                Invoke-HpcDirectStep $step $Cluster $plan $journal $ids $TimeoutMinutes
             }
-        } finally { Pop-Location }
+        }
         $summary = [pscustomobject]@{
             Plan=$plan.Id; Hash=$PlanSha256; Mode=$plan.Mode; Confirmed=$Through; Complete=($Through -eq $plan.Steps.Count)
             Generation=$plan.Generation; JobIds=@($ids.Keys | Sort-Object); Checked=[datetime]::UtcNow.ToString('o')

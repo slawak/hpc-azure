@@ -1,7 +1,12 @@
-# WSL. Scope is five joined members. Forest and authority keep their own Run 07
+# WSL. Site members and the dedicated Run 10 station. Forest and authority have separate
 # adapters. No public script, run-as identity, filesystem path or URI parameters.
 # https://learn.microsoft.com/azure/virtual-machines/windows/run-command-managed
 function Get-McmRemoteIdentity([string]$Node,[string]$Action) {
+    if ($Node -ceq 'SQL01' -and $Action -cin 'Run10SqlMedia','Run10SqlInit') { return 'SYSTEM' }
+    if ($Node -cin 'CL01','HN01' -and $Action -cin 'Run10Client','Run10PrepareClient') { return 'SYSTEM' }
+    if ($Node -ceq 'CM01' -and $Action -ceq 'Run10Shares') { return 'HPCLAB\McmAdmin' }
+    if ($Node -ceq 'OPS01' -and $Action -cin 'Run10Station','Run10Archive') { return 'HPCLAB\McmAdmin' }
+    if ($Node -cin 'CL01','OPS01' -and $Action -cin 'Bootstrap','Client','Boot') { return 'SYSTEM' }
     if ($Node -cnotin 'CM01','SQL01','HN01','CN01','CN02') { throw 'Unexpected site target.' }
     if ($Action -cin 'Bootstrap','Boot','Publisher') { return 'SYSTEM' }
     if ($Action -cin 'Media','Acquire' -and $Node -in 'CM01','SQL01') { return 'SYSTEM' }
@@ -15,13 +20,14 @@ function Get-McmRemoteIdentity([string]$Node,[string]$Action) {
 
 function Get-McmMemberUri($Context,[string]$Node) {
     $lab=$Context.Lab
-    Assert-McmInventory $lab
+    $run10=[bool]$Context.Manifest['run10']
+    Assert-McmInventory $lab -Run10:$run10
     if ($lab.subscription_id -ne $Context.Manifest.subscriptionId -or $lab.lab_id -cne $Context.Manifest.labId -or
-        $Node -cnotin 'CM01','SQL01','HN01','CN01','CN02') { throw 'Deployment does not match the lease.' }
+        ($Node -cnotin 'CM01','SQL01','HN01','CN01','CN02' -and !($run10 -and $Node -cin 'CL01','OPS01'))) { throw 'Deployment does not match the lease.' }
     "https://management.azure.com/subscriptions/$($lab.subscription_id)/resourceGroups/$($lab.resource_group)/providers/Microsoft.Compute/virtualMachines/$($lab.vm_names.$Node)"
 }
 
-function Get-McmSupportFiles($Node) {
+function Get-McmSupportFiles($Node,[switch]$Run10) {
     $names=@(
         'site/Initialize-Site.ps1','site/Site.Common.ps1','site/Site.Sql.ps1','site/Site.ConfigurationManager.ps1'
         'agent/site/Site.ps1'
@@ -36,6 +42,27 @@ function Get-McmSupportFiles($Node) {
         $text=[IO.File]::ReadAllText("$PSScriptRoot/../$name")
         $bytes=[Text.Encoding]::Unicode.GetPreamble() + [Text.Encoding]::Unicode.GetBytes($text)
         $files["mcm/$name"]=[Convert]::ToBase64String($bytes)
+    }
+    if ($Node -ceq 'OPS01' -or ($Run10 -and $Node -cin 'CM01','HN01','CL01')) {
+        $pins = Get-McmPinSet "$PSScriptRoot/sandbox/Mcm.files.json"
+    } else { return $files }
+    if ($Node -ceq 'OPS01') {
+        $station = @('run10/Station.ps1','run10/Schedule.ps1','run10/Archive.ps1','run10/PrepareStation.ps1',
+            'run10/Client.ps1','run10/ClientTransport.ps1')
+        $packages = @($pins.Keys | Where-Object { $_ -clike 'sccm/*.ps1' -and $_ -cnotlike 'sccm/tests/*' })
+        foreach ($required in 'sccm/Build.ps1','sccm/ConfigMgr/Rollout.ps1','sccm/Management/Orders.ps1') {
+            if ($required -cnotin $packages) { throw 'Incomplete station runtime.' }
+        }
+        $additional=$station+$packages
+    } elseif ($Node -ceq 'CM01') {
+        $additional='run10/PrepareShares.ps1','sccm/Common.ps1','sccm/ConfigMgr/Initialize-Exchange.ps1'
+    } else {
+        $additional=@('run10/PrepareClient.ps1')
+    }
+    foreach ($name in $additional) {
+        $bytes=[IO.File]::ReadAllBytes("$PSScriptRoot/../../$name")
+        if ((Get-McmDigest $bytes) -ine $pins[$name]) { throw "Support pin mismatch for $name." }
+        $files[$name]=[Convert]::ToBase64String($bytes)
     }
     $files
 }
@@ -53,8 +80,15 @@ function New-McmGuestSource($Request) {
         'Set-StrictMode -Version Latest'
         '$ErrorActionPreference="Stop"'
         '$WarningPreference=$ProgressPreference=$InformationPreference="SilentlyContinue"'
-        if ($Request.Action -in 'Bootstrap','Media') { [IO.File]::ReadAllText("$PSScriptRoot/../../src/guest/Main.ps1") }
+        if ($Request.Action -in 'Bootstrap','Media','Run10PrepareClient') { [IO.File]::ReadAllText("$PSScriptRoot/../../src/guest/Main.ps1") }
         [IO.File]::ReadAllText("$PSScriptRoot/Guest.ps1")
+        if ($Request.Action -cin 'Run10SqlInit','Run10SqlMedia') {
+            foreach ($part in 'src/guest/Main','src/guest/Setup','src/guest/Database','mcm/guest/Sql','mcm/guest/Hpc','run10/Database') {
+                [IO.File]::ReadAllText("$PSScriptRoot/../../$part.ps1")
+            }
+        }
+        if ($Request.Action -ceq 'Run10PrepareClient') { [IO.File]::ReadAllText("$PSScriptRoot/../../run10/Provision.ps1") }
+        if ($Request.Action -ceq 'Run10Client') { [IO.File]::ReadAllText("$PSScriptRoot/../../run10/ClientTransport.ps1") }
         if ($Request.Action -in 'Acquire','SignPackage') { [IO.File]::ReadAllText("$PSScriptRoot/Online.ps1") }
         '$packed=[IO.MemoryStream]::new([Convert]::FromBase64String("'+$encoded+'"))'
         @'
@@ -111,6 +145,7 @@ function ConvertTo-McmStableValue($Value) {
 
 function Invoke-McmRemote {
     param($Context,[string]$Node,[string]$Action,[System.Collections.IDictionary]$Payload=@{},[switch]$PollOnly)
+    if ($Action -clike 'Run10*' -and !$Context.Manifest['run10']) { throw 'Run 10 lease required.' }
     $identity=Get-McmRemoteIdentity $Node $Action
     $vmUri=Get-McmMemberUri $Context $Node
     $arm=@{Subscription=$Context.Manifest.subscriptionId}
@@ -158,7 +193,7 @@ function Invoke-McmRemote {
         }
         if ($identity -ne 'SYSTEM') {
             $props.runAsUser=$identity
-            $props.runAsPassword=if ($Node -eq 'CM01') { $Context.Credentials.mcm_admin_password } else { $Context.Credentials.vm_passwords.SQL01 }
+            $props.runAsPassword=if ($identity -ceq 'HPCLAB\McmAdmin') { $Context.Credentials.mcm_admin_password } else { $Context.Credentials.vm_passwords.SQL01 }
             if ($props.runAsPassword.Length -lt 20) { throw 'Invalid RunAs credential.' }
         }
         $file=[IO.File]::Open($pending,'CreateNew','Write','None')

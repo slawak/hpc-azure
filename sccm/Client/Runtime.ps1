@@ -22,20 +22,6 @@ function Assert-HpcClientNetwork {
     Assert-HpcClientSqlTimeout $Profile.SqlAddress $Profile.SqlPort
 }
 
-function Assert-HpcClientSqlTimeout([string]$Address,[int]$Port) {
-    $tcp = [Net.Sockets.TcpClient]::new()
-    try {
-        $op = $tcp.BeginConnect([ipaddress]::Parse($Address),$Port,$null,$null)
-        if (!$op.AsyncWaitHandle.WaitOne(5000)) { return }
-        try { $tcp.EndConnect($op) }
-        catch [Net.Sockets.SocketException] {
-            if ($_.Exception.SocketErrorCode -eq 'TimedOut') { return }
-            throw 'ClientSqlInconclusive'
-        }
-        throw 'ClientSqlReachable'
-    } finally { $tcp.Dispose() }
-}
-
 # Execute and Verify share one immutable intent. Never let a new task sequence
 # adopt an unfinished deployment, or a stale TS variable suppress the native reboot.
 function Invoke-HpcClientPhase {

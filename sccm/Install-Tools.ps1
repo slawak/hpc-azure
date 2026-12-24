@@ -39,6 +39,18 @@ try {
     }
     Initialize-HpcPrivateDirectory $target
     $null = Confirm-HpcContent $target $Revision
+    if ($m.Kind -ceq 'Operations') {
+        $path = Join-Path $target 'Operations\Invoke-Command.ps1'
+        $arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy AllSigned -File "{0}" -Revision {1}' -f $path,$Revision
+        $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument $arguments
+        $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(15) -RepetitionInterval (New-TimeSpan -Minutes 1)
+        $startup = New-ScheduledTaskTrigger -AtStartup
+        $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 45) -MultipleInstances IgnoreNew -StartWhenAvailable
+        $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        # A revision update replaces the task. Old revisions never run concurrently.
+        $null = Register-ScheduledTask -TaskName 'HPC-Operations-Command' -Action $action -Trigger @($startup,$trigger) `
+            -Principal $principal -Settings $settings -Force
+    }
     Write-Output "Installed and verified $base $Revision"
     exit 0
 } catch {

@@ -1,5 +1,7 @@
 # Installationsmedien für Lauf 08 freigeben
 
+Für Lauf 10 deckt der SAS-Zugriff auf die vier Archive ausschließlich das anfängliche Installationsfenster ab. Die Links kurz vor der Lease mit beispielsweise elf Stunden Restlaufzeit erstellen. Sie müssen bis zehn Stunden nach Lease-Beginn gelten. Bei der erstmaligen Übergabe an den Agenten müssen noch mindestens acht Stunden des Fensters verbleiben. Die Obergrenze von zwölf Stunden pro SAS bleibt bestehen. Alle erforderlichen Archive in Phase 10A lokal bereitstellen. Spätere Operationen verwenden den freigegebenen lokalen Bestand.
+
 ## Variante A · Evaluierung direkt auf den Labor-VMs
 
 Nach den Sandbox-Tests und vor der Lease genau einen Medienweg wählen. Diese Variante benötigt weder eine Windows-Signierstation noch einen Storage Account. Die Registrierung erfolgt im WSL-Betreiberterminal. Die VMs laden die Dateien während der Phase `Site`. Die WSL-Netzfreigaben bleiben unverändert.

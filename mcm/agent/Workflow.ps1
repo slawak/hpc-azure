@@ -2,6 +2,7 @@
 # changes on the machines. No secrets or reusable Azure tokens in this file.
 . "$PSScriptRoot/../../src/Azure.ps1"
 . "$PSScriptRoot/../common/Plan.ps1"
+. "$PSScriptRoot/AccessMode.ps1"
 . "$PSScriptRoot/Media.ps1"
 . "$PSScriptRoot/Remote.ps1"
 . "$PSScriptRoot/rollout/Client.ps1"
@@ -11,7 +12,7 @@ function Save-McmProgress($Context) {
 }
 
 function New-McmRunContext($Paths,$Manifest) {
-    Assert-McmMedia $Paths $Manifest.expiresUtc
+    Assert-McmMedia $Paths (Get-McmMediaDeadline $Manifest)
     $tf=Get-Content -Raw -LiteralPath $Paths.Inventory | ConvertFrom-Json
     $lab=$tf.lab.value
     Assert-McmInventory $lab
@@ -60,13 +61,16 @@ function Initialize-McmDirectory($Context) {
     $paths=$Context.Paths
     if (!(Test-Path -LiteralPath $paths.Runtime)) { New-OperatorDirectory $paths.Runtime }
     & "$PSScriptRoot/../Initialize-McmDomain.ps1" -InventoryPath $paths.Inventory -RuntimePath $paths.Runtime `
-        -RunId $Context.Manifest.runId -ConfirmLab $Context.Manifest.labId
+        -RunId $Context.Manifest.runId -ConfirmLab $Context.Manifest.labId -Run10Deadline $Context.State['Run10Deadline']
 }
 
 function Invoke-McmBootstrap($Context,$Node) {
-    $answer=Invoke-McmRemote $Context $Node Bootstrap @{Files=Get-McmSupportFiles $Node}
+    $run10=[bool]$Context.State['Run10Deadline']
+    $payload=@{Files=Get-McmSupportFiles $Node -Run10:$run10}
+    if ($run10) { $payload.Run10=$true }
+    $answer=Invoke-McmRemote $Context $Node Bootstrap $payload
     Assert-McmOk $answer
-    if ($Node -in 'CM01','SQL01') {
+    if ($Node -in 'CM01','SQL01' -or ($run10 -and $Node -in 'CL01','HN01')) {
         $domain=Get-Content -Raw -LiteralPath "$($Context.Paths.Runtime)/state.json" | ConvertFrom-Json -AsHashtable
         $cert=[Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($answer.der))
         try {
@@ -107,12 +111,16 @@ function Invoke-McmSiteStep($Context,$Node,$Action,$Payload) {
 }
 
 function Get-McmSiteSchedule {
+    param([switch]$Run10)
+    if ($Run10) { 'CL01/Bootstrap','OPS01/Bootstrap' }
     foreach ($hostName in 'CM01','SQL01','HN01','CN01','CN02') { "$hostName/Bootstrap" }
     'CM01/Media/Sql','SQL01/Media/Sql','SQL01/Media/SqlModule','CM01/Media/Prerequisites'
     'SQL01/Sql','CM01/Sql','SQL01/SqlTls','HN01/PinSqlTls'
     # ConfigMgr 2509 setupdl.exe requires ODBC 18 even in /NOUI mode.
     'CM01/Prerequisites','CM01/Media/Site','CM01/Site','CM01/Boundary'
-    'SQL01/Client','HN01/Client','CN01/Client','CN02/Client','CM01/Validate'
+    'SQL01/Client','HN01/Client','CN01/Client','CN02/Client'
+    if ($Run10) { 'CL01/Client','OPS01/Client','CM01/Validate'; return }
+    'CM01/Validate'
     'CM01/Shares','CM01/Package'
 }
 
@@ -121,7 +129,8 @@ function Initialize-McmAgentSite($Context) {
     $site=$Context.State.Site
     $online=$media.Schema -eq 2
     if ($online -and !$site['Trees']) { $site.Trees=@{} }
-    foreach ($key in Get-McmSiteSchedule) {
+    $run10=[bool]$Context.State['Run10Deadline']
+    foreach ($key in Get-McmSiteSchedule -Run10:$run10) {
         if ($key -in $Context.State.Done) { continue }
         $node,$action,$name=$key.Split('/')
         Write-Host "H08 $key"
@@ -131,6 +140,7 @@ function Initialize-McmAgentSite($Context) {
                     Invoke-McmBootstrap $Context $node
                     Complete-McmCheckpoint $Context "Support/$node"
                 }
+                if ($run10) { break } # No Run 08 package or publisher.
                 if ($online -and !$Context.State['CmSignature']) {
                     if ($node -ne 'CM01') { throw 'Missing CM01 signing receipt.' }
                     $signed=Invoke-McmRemote $Context CM01 SignPackage @{Files=$Context.Package.Files}
@@ -196,6 +206,7 @@ function Initialize-McmAgentSite($Context) {
                     }
                 } elseif ($action -eq 'PinSqlTls') { $payload=$site.SqlPin }
                 elseif ($action -eq 'Client') { $payload=@{AcceptLicenseTerms=$true;MediaSha256=$site.ClientHash} }
+                if ($run10 -and $action -in 'Client','Boundary','Validate') { $payload.Run10=$true }
                 $answer=Invoke-McmSiteStep $Context $node $action $payload
                 switch ($action) {
                     SqlTls {
@@ -208,8 +219,10 @@ function Initialize-McmAgentSite($Context) {
                     }
                     Validate {
                         $site.Ids=@{}
-                        foreach ($target in 'SQL01','HN01','CN01','CN02') { $site.Ids[$target]=[int]$answer.resourceIds.$target }
-                        if (@($site.Ids.Values | Sort-Object -Unique).Count -ne 4 -or
+                        $targets=@('SQL01','HN01','CN01','CN02')
+                        if ($run10) { $targets+=@('CL01','OPS01') }
+                        foreach ($target in $targets) { $site.Ids[$target]=[int]$answer.resourceIds.$target }
+                        if (@($site.Ids.Values | Sort-Object -Unique).Count -ne $targets.Count -or
                             @($site.Ids.Values | Where-Object { $_ -le 0 }).Count) { throw 'Invalid client identities.' }
                     }
                 }

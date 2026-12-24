@@ -85,7 +85,22 @@ function Assert-Fails([scriptblock]$Action) {
     $fixture.profile = 'Domain'
     $fixture.ports += '3389'
     Assert-Fails { Assert-SiteFirewall H08-MCM }
-    Write-Host 'PASS active firewall filters for MCM and SQL, excess addresses, ports and profiles'
+    function Get-NetFirewallServiceFilter {
+        param($AssociatedNetFirewallRule)
+        [pscustomobject]@{Service=$fixture.service}
+    }
+    $fixture.ports=@('135')
+    $fixture.service='RpcSs'
+    $fixture.clients=@('10.77.0.9')
+    Assert-Fails { Assert-SiteFirewall H10-RPCSS }
+    Assert-SiteFirewall H10-RPCSS -Run10
+    $fixture.ports=@('49152-65535')
+    Assert-Fails { Assert-SiteFirewall H10-WMI -Run10 }
+    $fixture.service='Winmgmt'
+    Assert-SiteFirewall H10-WMI -Run10
+    $fixture.clients+='10.77.0.8'
+    Assert-Fails { Assert-SiteFirewall H10-WMI -Run10 }
+    Write-Host 'PASS effective MCM, SQL and OPS01 DCOM firewall ports, services and clients'
 }
 
 foreach ($phase in 'Prerequisites','Sql','SqlTls','PinSqlTls','Site','Boundary','Client','Validate','EnableSqlInit','RevokeSqlInit') {

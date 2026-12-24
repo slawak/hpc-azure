@@ -24,8 +24,8 @@ function Get-McmAgentActions([switch]$ManualCleanup) {
     'Microsoft.Resources/subscriptions/resourceGroups/resources/read'
 }
 
-function Get-McmGuardNodes {
-    [ordered]@{
+function Get-McmGuardNodes([switch]$Run10) {
+    $nodes = [ordered]@{
         dc01  = @{size='Standard_D2s_v5'; role='domain-controller'; ip='10.77.0.4'}
         ca01  = @{size='Standard_D2s_v5'; role='workgroup-ca'; ip='10.77.0.5'}
         cm01  = @{size='Standard_D4s_v5'; role='primary-site'; ip='10.77.0.6'}
@@ -34,6 +34,12 @@ function Get-McmGuardNodes {
         cn01  = @{size='Standard_D4as_v7';role='compute'; ip='10.77.0.11'}
         cn02  = @{size='Standard_D4as_v7';role='compute'; ip='10.77.0.12'}
     }
+    if ($Run10) {
+        $nodes.ca01.role = 'enterprise-ca'
+        $nodes.cl01 = @{size='Standard_D2s_v5';role='job-client';ip='10.77.0.8'}
+        $nodes.ops01 = @{size='Standard_D2s_v5';role='management';ip='10.77.0.9'}
+    }
+    $nodes
 }
 
 # The subnet is also writable inline in a virtualNetworks PUT. Allow missing
@@ -70,8 +76,11 @@ function Get-McmSubnetViolations($Prefix,$NameField,$Net,$Id) {
 function Get-McmNsgProfile($Nodes) {
     $cluster = @($Nodes.hn01.ip,$Nodes.cn01.ip,$Nodes.cn02.ip)
     $clients = $cluster + $Nodes.sql01.ip
+    $run10 = $Nodes.Contains('ops01')
+    if ($run10) { $clients += @($Nodes.cl01.ip,$Nodes.ops01.ip) }
     $members = $clients + $Nodes.cm01.ip
     $all = $members + $Nodes.dc01.ip + $Nodes.ca01.ip
+    if ($run10) { $members += $Nodes.ca01.ip }
     function Rule($Name,$Priority,$Direction,$Protocol,$Source,$Destination,$Port,$Access='Allow') {
         @{name=$Name;priority=$Priority;direction=$Direction;protocol=$Protocol
           source=$Source;destination=$Destination;port=$Port;access=$Access}
@@ -82,6 +91,11 @@ function Get-McmNsgProfile($Nodes) {
         Rule "AllowAdTcp$way" 111 $way Tcp $members $Nodes.dc01.ip @('53','88','135','389','445','464','3268','49152-65535')
         Rule "AllowAdUdp$way" 112 $way Udp $members $Nodes.dc01.ip @('53','88','123','389','464')
         Rule "AllowAdIcmp$way" 113 $way Icmp $members $Nodes.dc01.ip '*'
+        if ($run10) {
+            Rule "AllowClientScheduler$way" 114 $way Tcp $Nodes.cl01.ip $Nodes.hn01.ip @('443','5800','5801','5802','5969','5999')
+            Rule "AllowOperationsRpc$way" 115 $way Tcp $Nodes.ops01.ip @($Nodes.cm01.ip,$Nodes.ca01.ip) @('135','445','49152-65535')
+            Rule "AllowCrl$way" 116 $way Tcp ($clients + $Nodes.cm01.ip + $Nodes.dc01.ip) $Nodes.ca01.ip '80'
+        }
         Rule "AllowClientsToSite$way" 120 $way Tcp $clients $Nodes.cm01.ip @('80','443','445','10123')
         Rule "AllowHeadToHpcSql$way" 121 $way Tcp $Nodes.hn01.ip $Nodes.sql01.ip '1433'
         Rule "DenyOther$way" 4096 $way '*' '*' '*' '*' Deny
@@ -143,8 +157,10 @@ function Get-McmNsgViolations($Nodes) {
     @{count=@{field=$r;where=@{anyOf=$unexpected}};greater=0}
 }
 
-function Get-McmGuardRule($Id,$Lab,$Until) {
-    $nodes = Get-McmGuardNodes
+function Get-McmGuardRule($Id,$Lab,$Until,[switch]$Run10) {
+    $nodes = Get-McmGuardNodes -Run10:$Run10
+    $defaultDns = @("nic-$Id-dc01")
+    if (!$Run10) { $defaultDns += "nic-$Id-ca01" }
     $net = "$Lab/providers/Microsoft.Network"
     $vm = 'Microsoft.Compute/virtualMachines'
     $disk = 'Microsoft.Compute/disks'
@@ -202,9 +218,9 @@ function Get-McmGuardRule($Id,$Lab,$Until) {
                 'loadBalancerInboundNatRules','applicationSecurityGroups') {
             @{count=@{field="$ips.$group[*]"};greater=0}
         }
-        @{allOf=@(@{field='name';in=@("nic-$Id-dc01","nic-$Id-ca01")},@{count=@{field=$dns};greater=0})}
+        @{allOf=@(@{field='name';in=$defaultDns},@{count=@{field=$dns};greater=0})}
         @{allOf=@(
-            @{field='name';notIn=@("nic-$Id-dc01","nic-$Id-ca01")}
+            @{field='name';notIn=$defaultDns}
             @{anyOf=@(
                 @{count=@{field=$dns};notEquals=1}
                 @{count=@{field=$dns;where=@{field=$dns;equals=$nodes.dc01.ip}};notEquals=1}
@@ -365,9 +381,9 @@ function Get-McmGuard($Plan) {
     $paths = Get-McmGuardPaths $Plan
     $until = [datetimeoffset]::FromUnixTimeSeconds($Plan.accessEpoch)
     if ($Plan.accessEpoch -ne (Get-McmAccessDeadline $Plan) -or $until -le [datetimeoffset]::UtcNow -or
-        $until -gt [datetimeoffset]::UtcNow.AddHours(10)) { throw 'Unexpected guard expiry.' }
+        $until -gt [datetimeoffset]::UtcNow.AddSeconds((Get-McmLeaseLimit $Plan))) { throw 'Unexpected guard expiry.' }
     $label = "HPC MCM guard $($Plan.lease)"
-    $policy = Get-McmGuardRule $Plan.labId $paths.Lab $until.UtcDateTime.ToString('o',[cultureinfo]::InvariantCulture)
+    $policy = Get-McmGuardRule $Plan.labId $paths.Lab $until.UtcDateTime.ToString('o',[cultureinfo]::InvariantCulture) -Run10:([bool]$Plan['run10'])
     @{
         paths=$paths
         role=@{properties=@{

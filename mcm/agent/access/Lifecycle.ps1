@@ -1,5 +1,5 @@
 # Run 08 operator state. Do not copy this control record into the sandbox.
-function New-McmAccessRecord($TenantId,$SubscriptionId,$LeaseId,$Expiry,$TimerGrant,$MediaHash,[switch]$ManualCleanup) {
+function New-McmAccessRecord($TenantId,$SubscriptionId,$LeaseId,$Expiry,$TimerGrant,$MediaHash,[switch]$ManualCleanup,$Run10Tags) {
     $suffix = $LeaseId.Substring(0,8)
     $record = @{
         format=1; profile='McmStandard24'; location='swedencentral'; phase='New'
@@ -9,6 +9,13 @@ function New-McmAccessRecord($TenantId,$SubscriptionId,$LeaseId,$Expiry,$TimerGr
         role=[guid]::NewGuid().ToString(); grant=[guid]::NewGuid().ToString()
         marker=[guid]::NewGuid().ToString(); runId=[guid]::NewGuid().ToString('N')
         applicationId=''; clientId=''; principalId=''; mediaSha256=$MediaHash
+    }
+    if ($Run10Tags) {
+        if ($Run10Tags['hpcRun'] -cne '10') { throw 'Expected a Run 10 lease.' }
+        $record.run10 = $true
+        $record.mediaUntil = [long]$Expiry - 38*3600
+        $record.estimatedHourlyUsd = [decimal]$Run10Tags['hpcHourlyUsd']
+        $record.remainingUsd = [decimal]$Run10Tags['hpcRemainingUsd']
     }
     $record.accessEpoch = Get-McmAccessDeadline $record
     $record
@@ -126,6 +133,11 @@ function New-McmAgentManifest($Record,$Fingerprint) {
         $manifest[$name] = $Record[$name]
     }
     if ($Record['manualCleanup']) { $manifest.manualCleanup = $true }
+    if ($Record['run10']) {
+        foreach ($name in 'run10','mediaUntil','estimatedHourlyUsd','remainingUsd') {
+            $manifest[$name] = $Record[$name]
+        }
+    }
     Assert-McmAgentManifest $manifest
     $manifest
 }
@@ -155,12 +167,15 @@ function Start-McmAccess($Record,$Context,$Paths,[switch]$Audit) {
         Assert-OperatorPrivate $directory
     }
     Assert-McmSource -Source $Paths.Source
-    Assert-McmMedia -Paths $Paths -ExpiresUtc $Record.accessEpoch
+    if ($publish -and $Record['run10'] -and $Record.mediaUntil -lt [datetimeoffset]::UtcNow.AddHours(8).ToUnixTimeSeconds()) {
+        throw 'Run 10 requires eight hours of initial media coverage before publishing.'
+    }
+    Assert-McmMedia -Paths $Paths -ExpiresUtc (Get-McmMediaDeadline $Record)
     if ((Get-FileHash -LiteralPath $Paths.Media).Hash -cne $Record.mediaSha256) {
         throw 'Media handoff changed. Reconcile approval.'
     }
     if ($publish) {
-        $null = Get-McmCapacity $Record.subscriptionId
+        $null = Get-McmCapacity $Record.subscriptionId -Run10:([bool]$Record['run10'])
         if ($Record.phase -eq 'New') {
             # TestProviders leaves its empty process lock after the offline test.
             # Accept that regular file only. Never reuse Terraform state or a cache.

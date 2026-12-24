@@ -53,7 +53,7 @@ function New-HpcSequence($Site,$Name,$Steps) {
     if ($Name -cne "HPC-$($step.Id)" -or $Steps[0].PackageId -ne $script:packages.($step.Kind).Id) {
         throw 'Task sequence not bound to approved operation and package.'
     }
-    $phases = if ($step.Action -eq 'Stage') { 'Install tools,Execute' }
+    $phases = if ($step.Action -eq 'Stage') { 'Install tools' }
               elseif ($step.Reboot) { 'Execute,Restart Windows,Verify' }
               else { 'Execute' }
     if (($Steps.Name -join ',') -cne $phases) { throw 'Incorrect task sequence phases.' }
@@ -114,6 +114,7 @@ function Get-HpcAssignmentState($Site,$Node,$SequenceId,$DeploymentId) {
     if ($script:fault -eq 'Pending') { return 'Unknown' }
     if ($script:fault -eq 'MissingReceipt') { return 'Success' }
     if (!$script:executed.ContainsKey($SequenceId)) {
+        if ($step.Action -eq 'Stage') { $script:executed[$SequenceId]=$true; return 'Success' }
         $script:executed[$SequenceId]=$true
         $local = [IO.Path]::Combine($script:temp.FullName,'Client',$Node)
         Invoke-HpcOperation $script:cluster $step $local content ops $SequenceId $DeploymentId Execute
@@ -125,11 +126,46 @@ function Get-HpcAssignmentState($Site,$Node,$SequenceId,$DeploymentId) {
     return 'Success'
 }
 
+# Exercise the real mailbox, state machine, channel separation and post-boot
+# verification. Replace only CMS decryption, Windows host checks and reboot.
+$script:publishCommand = (Get-Command Send-HpcCommand).ScriptBlock
+$script:directCount = 0
+function Read-HpcOrder($Cluster,$OperationId) {
+    $item = $script:operations[$OperationId].PSObject.Copy()
+    $item | Add-Member NoteProperty Cluster $Cluster.Name
+    $item | Add-Member NoteProperty Issued ([datetimeoffset]::UtcNow.ToUnixTimeSeconds())
+    $item | Add-Member NoteProperty Expires ([datetimeoffset]::UtcNow.AddHours(1).ToUnixTimeSeconds())
+    $item | Add-Member NoteProperty SetupPassword $(if ($item.Action -in 'Stage','Test','SqlMachine') { '' } else { 'fixture' })
+    $item | Add-Member NoteProperty JobPassword $(if ($item.Action -in 'Job','Automatic','Multi','Sweep') { 'fixture' } else { '' })
+    foreach ($field in 'Pfx','PfxPassword') {
+        $item | Add-Member NoteProperty $field $(if ($item.Action -eq 'Stage' -and $item.Generation.Source -ne 'ExistingStore') { 'fixture' } else { '' })
+    }
+    $item
+}
+function Restart-Computer { [CmdletBinding()]param([switch]$Force) $script:clock += [timespan]::TicksPerMinute }
+function Assert-HpcServerContext($Cluster) { }
+function Send-HpcCommand($Path,$Command) {
+    & $script:publishCommand $Path $Command
+    if ($script:fault -eq 'MissingReceipt') { return }
+    $target = $Command.Node
+    $local = [IO.Path]::Combine($script:temp.FullName,'Client',$target)
+    $env:COMPUTERNAME=$target
+    try {
+        $step = $script:operations[$Command.Id]
+        $script:directCount++
+        Invoke-HpcMailbox $script:cluster $Command.Revision $local ops
+        if ($step.Reboot) { Invoke-HpcMailbox $script:cluster $Command.Revision $local ops }
+        # Repeated polling never replays a completed command.
+        Invoke-HpcMailbox $script:cluster $Command.Revision $local ops
+        if ($script:fault -eq 'LostReply') { throw 'Lost direct reply' }
+    } finally { $env:COMPUTERNAME=$script:cluster.Management }
+}
+
 function New-ApprovedFixture([string]$Mode,$Target,$Previous=$null) {
     $plan = New-HpcPlan $script:cluster $script:release $Mode $Target $Previous
     foreach ($step in $plan.Steps) {
         # The real CMS engine is tested separately in Orders.Tests.ps1.
-        $path = [IO.Path]::Combine($script:temp.FullName,'Orders',$step.Node,"$($step.Id).cms")
+        $path = [IO.Path]::Combine($script:temp.FullName,"$($step.Id).cms")
         [IO.File]::WriteAllText($path,"fixture-$($step.Id)")
         $step | Add-Member NoteProperty OrderSha256 (Get-HpcDigest $path)
         $script:operations[$step.Id]=$step
@@ -195,7 +231,7 @@ try {
     $journal = [IO.Path]::Combine($ledger,$plan.Id)
     $stem = [IO.Path]::Combine($journal,$first.Id)
     $evidence = [IO.Path]::Combine($temp.FullName,'Evidence',$first.Node,"$($first.Id).json")
-    $order = [IO.Path]::Combine($temp.FullName,'Orders',$first.Node,"$($first.Id).cms")
+    $order = [IO.Path]::Combine($temp.FullName,"$($first.Id).cms")
 
     Reject-Rollout { Read-HpcApprovedPlan $cluster $release $run.PlanPath ('0'*64) } 'independently approved'
     Reject-ModifiedPlan $run { param($p) $p.ReleaseId='0'*32 } 'header'
@@ -252,10 +288,17 @@ try {
     Reject-Rollout { Invoke-HpcRollout @run -Through 1 -RequestPolicy } 'Unexpected wait'
     Check-Rollout ($script:notified -eq 1) 'one policy request is never success'
     $script:fault='MissingReceipt'
-    Reject-Rollout { Invoke-HpcRollout @run -Through 1 } 'missing proof' -FileError
+    Reject-Rollout { Invoke-HpcRollout @run -Through 1 } 'Unexpected wait'
     Check-Rollout (![IO.File]::Exists("$stem.done")) 'status alone never accepted'
     $script:fault=''
+    $script:fault='LostReply'
+    Reject-Rollout { Invoke-HpcRollout @run -Through 1 } 'Lost direct reply'
+    $script:fault=''
     $prefix = Invoke-HpcRollout @run -Through 1
+    $future = $plan.Steps[1]
+    $unreleased = [IO.Path]::Combine($temp.FullName,'Orders',$future.Node,"$($future.Id).cms")
+    Check-Rollout (![IO.File]::Exists($unreleased)) 'no future CMS on share'
+    Check-Rollout ($script:directCount -eq 1) 'direct controller resume without duplicate operation'
     Check-Rollout (!$prefix.Complete -and $prefix.Confirmed -eq 1) 'observed original deployment'
     Check-Rollout ($script:created -eq 1 -and $script:sent -eq 1) 'no additional deployment or task sequence'
     $script:fault='Pending'
@@ -275,7 +318,7 @@ try {
 
     $result = Invoke-HpcRollout @run
     Check-Rollout ($result.Complete -and $result.JobIds.Count -eq 5) 'full install with checked job receipts'
-    Check-Rollout ($result.Confirmed -eq $plan.Steps.Count -and $script:sent -eq $result.Confirmed) 'one deployment per approved action'
+    Check-Rollout ($result.Confirmed -eq $plan.Steps.Count -and $script:sent -eq 6 -and $script:directCount -eq 13) 'three tool installs, three setups and thirteen commands'
     Reject-Rollout { Invoke-HpcRollout @run } 'already completed'
     # Match the planned lab sequence. Submit the real journal to the independent
     # acceptance reader at both checkpoints. No generated CMS or credentials.
@@ -294,15 +337,18 @@ try {
     foreach ($row in $route) {
         $mode,$target,$prior = $row
         $next = New-ApprovedFixture $mode $target $prior
-        if ($mode -eq 'Retire') { Reject-Rollout { Invoke-HpcRollout @next } 'explicit approval' }
-        $summary = Invoke-HpcRollout @next -ApproveRetire:($mode -eq 'Retire')
+        Reject-Rollout { Invoke-HpcRollout @next -ApproveRetire } 'without site parameters'
+        $next.Remove('Site')
+        $next.Remove('Packages')
+        if ($mode -eq 'Retire') { Reject-Rollout { Invoke-HpcOperations @next } 'explicit approval' }
+        $summary = Invoke-HpcOperations @next -ApproveRetire:($mode -eq 'Retire')
         Check-Rollout ($summary.Complete -and $summary.Mode -eq $mode) "complete plan $mode"
         $evidenceInputs.PlanPaths += $next.PlanPath
         $evidenceInputs.PlanSha256 += $next.PlanSha256
         if ($mode -in 'Validate','Retire') {
             $extended = $mode -eq 'Retire'
             $report = & "$PSScriptRoot/Confirm-Run10.ps1" @evidenceInputs -Extended:$extended
-            Check-Rollout ($report.Plans -eq $evidenceInputs.PlanPaths.Count -and $report.Receipts -eq $script:sent) 'accepted all real dispatch records'
+            Check-Rollout ($report.Plans -eq $evidenceInputs.PlanPaths.Count -and $report.Receipts -eq ($script:directCount+3) -and $script:sent -eq 6) 'accepted all real dispatch records'
             Check-Rollout ($report.Jobs -eq $script:jobCount -and $report.FinalGeneration.Id -eq $target.Id) 'accepted jobs and certificate generation'
             "Run 10 $($report.Profile) simulated: $($report.Receipts) receipts, $($report.Jobs) jobs, $($report.Tasks) tasks."
         }
@@ -310,12 +356,39 @@ try {
     Check-Rollout ($script:executed.Count -eq $script:sent -and $script:sent -eq $script:created) 'one execution per deployment'
     Check-Rollout ($script:depth -eq 0) 'balanced site drive after failures and success'
 
+    # The mailbox never interprets arbitrary command lines, setup orders,
+    # missing CMS, changed hashes or a different device as a direct operation.
+    $probe = New-ApprovedFixture Install $a
+    $sample = Read-HpcJson $probe.PlanPath
+    $setup = $sample.Steps | Where-Object Action -eq Setup | Select-Object -First 1
+    $env:COMPUTERNAME=$setup.Node
+    $local = [IO.Path]::Combine($temp.FullName,'Client',$setup.Node)
+    $pointer = [IO.Path]::Combine($temp.FullName,'Orders',$setup.Node,'command.json')
+    $cmd = @{Node=$setup.Node;Id='../other';Revision=$setup.Revision;OrderSha256=$setup.OrderSha256}
+    & $script:publishCommand $pointer $cmd
+    Reject-Rollout { Invoke-HpcMailbox $cluster $setup.Revision $local ops } 'Unexpected direct command'
+    $cmd.Id=$setup.Id
+    $cmd.Node='CN02'
+    & $script:publishCommand $pointer $cmd
+    Reject-Rollout { Invoke-HpcMailbox $cluster $setup.Revision $local ops } 'Unexpected direct command'
+    $cmd.Node=$setup.Node
+    Publish-HpcOrder $probe.PlanPath $cluster $setup
+    $cmd.OrderSha256='0'*64
+    & $script:publishCommand $pointer $cmd
+    Reject-Rollout { Invoke-HpcMailbox $cluster $setup.Revision $local ops } 'Unexpected CMS command'
+    $cmd.OrderSha256=$setup.OrderSha256
+    & $script:publishCommand $pointer $cmd
+    Reject-Rollout { Invoke-HpcMailbox $cluster $setup.Revision $local ops } 'not valid'
+    Check-Rollout (![IO.File]::Exists([IO.Path]::Combine($local,"$($setup.Id).Execute"))) 'no setup claim via mailbox'
+    $env:COMPUTERNAME=$cluster.Management
+
     # Crash in the pre-intent window. A dangling reservation is fail-closed.
-    $bad = New-ApprovedFixture Stage $b
+    $bad = New-ApprovedFixture Install $b
     $badPlan = Read-HpcJson $bad.PlanPath
     $out = [IO.Path]::Combine($ledger,$badPlan.Id)
     Initialize-HpcPrivateDirectory $out
     $step = $badPlan.Steps[0]
+    Publish-HpcOrder $bad.PlanPath $cluster $step
     $count = $script:sent
     $script:fault='BadSequence'
     $direct = @{
@@ -329,7 +402,7 @@ try {
         Reject-Rollout { Invoke-HpcDispatch @direct } 'existing reservation' -FileError
     } finally { Pop-Location }
     Check-Rollout ($script:sent -eq $count) 'no assignment after invalid TS or ambiguous creation'
-    "Rollout: $script:checks offline checks, $script:sent assignments, $script:jobCount synthetic jobs."
+    "Rollout: $script:checks offline checks, $script:sent assignments, $script:directCount direct commands, $script:jobCount synthetic jobs."
 } finally {
     $env:COMPUTERNAME=$originalNode
     $temp.Delete($true)

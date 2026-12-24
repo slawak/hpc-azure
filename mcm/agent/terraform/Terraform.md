@@ -4,7 +4,7 @@ Der Agent erstellt mit [McmStandard24](../../infra/README.md) sieben Windows-VMs
 
 ## 1. In Etappen arbeiten
 
-Die ersten beiden Prüfungen `Probe` und `TestProviders` laufen vor der Azure-Freigabe. `TestProviders` lädt die Provider aus dem lokalen Mirror und führt die fünf [Profiltests](../../infra/tests/profile.tftest.hcl) mit simulierten Azure-Antworten aus. Ein Test prüft die optionale Bastion-Variante des gemeinsamen Moduls. Im Agentenlauf bleibt Bastion ausgeschaltet.
+Die ersten beiden Prüfungen `Probe` und `TestProviders` laufen vor der Azure-Freigabe. `TestProviders` lädt die Provider aus dem lokalen Mirror und führt die sieben [Profiltests](../../infra/tests/profile.tftest.hcl) mit simulierten Azure-Antworten aus. Ein Test prüft die optionale Bastion-Variante des gemeinsamen Moduls. Im Agentenlauf bleibt Bastion ausgeschaltet.
 
 Nach der Freigabe mit den Variablen `$agentRepo` und `$run` aus der Sandbox-Anleitung fortfahren. In `$labId` die exakte ID des freigegebenen Labors einsetzen.
 

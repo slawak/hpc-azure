@@ -20,10 +20,13 @@ function Get-McmSandboxPaths {
 # The pin file is trusted only in the reviewed operator checkout or the published
 # read-only tree. It is never obtained from a writable agent workspace.
 function Test-McmRuntimeName([string]$Name) {
-    # The CL01 controller and guest scripts are not dependencies of the MCM launcher.
+    # The legacy CL01 controller and guest scripts are not dependencies of the MCM runner.
     if ($Name -cmatch '\Asrc/(guest/)?Client[A-Za-z0-9_-]*\.ps1\z') { return $false }
     if ($Name -cmatch '(\.Tests|/Test-Orchestration)\.ps1\z') { return $false }
     if ($Name -cmatch '\Amcm/agent/(New-McmArchives|New-McmSignedScripts|Register-McmMedia)\.ps1\z') { return $false }
+    $Name -cmatch '\Arun10/[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?\.ps1\z' -or
+    $Name -cmatch '\Asccm/((Client|ConfigMgr|Management|Operations|Setup)/)?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?\.ps1\z' -or
+    $Name -ceq 'sccm/tests/Confirm-Run10.ps1' -or
     $Name -cmatch '\Aagent/access/(Operator\.Common|LocalHpc\.Common|Access\.Model)\.ps1\z' -or
     $Name -cmatch '\Asrc/(guest/)?[A-Za-z0-9_-]+\.ps1\z' -or
     $Name -cmatch '\Amcm/(agent/|agent/(terraform|site|rollout)/|bootstrap/|common/|guest/|orchestration/|pki/|site/)?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?\.ps1\z' -or
@@ -60,7 +63,7 @@ function Assert-McmSource {
             $name = [IO.Path]::GetRelativePath($sourceDir,$entry.FullName).Replace('\','/')
             if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked runtime path $name." }
             if ($entry.PSIsContainer) {
-                if ($name -cnotmatch '\A[a-z]+(/[a-z]+)*\z' -or !($pins.Keys -clike "$name/*")) {
+                if ($name -cnotmatch '\A(run10|[a-z]+(/[A-Za-z]+)*)\z' -or !($pins.Keys -clike "$name/*")) {
                     throw "Unexpected runtime directory $name."
                 }
                 $directories.Push($entry.FullName)

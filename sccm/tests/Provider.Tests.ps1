@@ -27,6 +27,41 @@ $site = [pscustomobject]@{
 $driveStub = [pscustomobject]@{
     Name='LAB'; Provider=[pscustomobject]@{ Name='CMSite' }; Root='cm01.lab.test'
 }
+& {
+    $old=$env:COMPUTERNAME
+    $state=@{closed=0}
+    $remote=$site.PSObject.Copy()
+    $remote | Add-Member -NotePropertyName CimProtocol -NotePropertyValue Dcom
+    function New-CimSessionOption {
+        [CmdletBinding()]param([switch]$PacketPrivacy,[switch]$PacketIntegrity)
+        if (!$PacketPrivacy -or !$PacketIntegrity) { throw 'Unprotected DCOM.' }
+        'protected'
+    }
+    function New-CimSession($ComputerName,$SessionOption) {
+        if ($ComputerName -cne $remote.Provider -or $SessionOption -cne 'protected') { throw 'Wrong remote.' }
+        'session'
+    }
+    function Remove-CimSession($CimSession) {
+        if ($CimSession -cne 'session') { throw 'Wrong session.' }
+        $state.closed++
+    }
+    function Get-CimInstance($CimSession,$ComputerName,$Namespace,$ClassName) {
+        if ($ComputerName -or $Namespace -cne 'root\SMS\site_LAB') { throw 'Unexpected WinRM or namespace.' }
+        if ($ClassName -eq 'Broken') { throw 'Provider failure.' }
+        if ($CimSession) { return $CimSession }
+        'local'
+    }
+    try {
+        $env:COMPUTERNAME='OPS01'
+        Check ((Get-HpcSiteRow $remote SMS_R_System 'Name=1') -ceq 'session') 'protected DCOM query'
+        Reject { Get-HpcSiteRow $remote Broken 'Name=1' } 'Provider failure'
+        $remote.CimProtocol='other'
+        Reject { Get-HpcSiteRow $remote SMS_R_System 'Name=1' } 'protocol'
+        $env:COMPUTERNAME='CM01'
+        Check ((Get-HpcSiteRow $site SMS_R_System 'Name=1') -ceq 'local') 'local query'
+        Check ($state.closed -eq 2) 'session cleanup on success and failure'
+    } finally { $env:COMPUTERNAME=$old }
+}
 function Get-Location { [pscustomobject]@{ Drive=$driveStub } }
 $client = [pscustomobject]@{ Name='HN01'; ResourceID=101; IsClient=$true; IsApproved=1; IsBlocked=$false }
 $systemStub = [pscustomobject]@{ ResourceID=101; Client=1; Obsolete=0; Decommissioned=0; ResourceDomainORWorkgroup='LAB' }
@@ -186,15 +221,15 @@ $execute = [pscustomobject]@{ Kind='Script'; Name='Execute'; PackageId=$packages
 $verify = [pscustomobject]@{ Kind='Script'; Name='Verify'; PackageId=$packages.Setup.Id; ScriptName='Invoke-Step.ps1'; Arguments="$prefix Verify" }
 $reboot = [pscustomobject]@{ Kind='Reboot'; Name='Restart Windows' }
 Assert-HpcSequenceSteps $site @($tools)
-Assert-HpcSequenceSteps $site @($execute)
+Reject { Assert-HpcSequenceSteps $site @($execute) } 'order'
 Reject { New-HpcSequence $site Test @($verify) } 'order'
 Reject { New-HpcSequence $site Test @($tools,$execute,$reboot,$verify) } 'step count'
-Reject { New-HpcSequence $site Test @($tools,$execute) } 'same package'
+Reject { New-HpcSequence $site Test @($tools,$execute) } 'order'
 $stage = $execute.PSObject.Copy()
 $stage.PackageId = $tools.PackageId
-Assert-HpcSequenceSteps $site @($tools,$stage)
+Reject { Assert-HpcSequenceSteps $site @($tools,$stage) } 'order'
 $stage.Arguments = $stage.Arguments.Replace($hash,('3'*64))
-Reject { New-HpcSequence $site Test @($tools,$stage) } 'same package'
+Reject { New-HpcSequence $site Test @($tools,$stage) } 'order'
 Reject { New-HpcSequence $site ('N' * 51) @($execute) } 'name'
 Reject { New-HpcSequence $site Test @($execute,$reboot) } 'order'
 $verify.Arguments += ' -Password dummy'
@@ -309,7 +344,7 @@ Reject { Test-HpcAssignment $site HN01 $sequenceId $deploymentId } 'Ambiguous'
             Write-HpcOnce "$pkg/Cluster.json" $profile
             $files = @(@{ Path='Cluster.json'; Hash=(Get-HpcDigest "$pkg/Cluster.json") })
             $entries = switch ($kind) {
-                Operations { 'Install-Tools.ps1','Invoke-Step.ps1' }
+                Operations { 'Install-Tools.ps1','Operations/Invoke-Command.ps1' }
                 Setup { 'Invoke-Step.ps1','Media.ps1','v8364.zip' }
                 Management { 'Install-Tools.ps1','ConfigMgr/Provider.ps1','ConfigMgr/Rollout.ps1' }
             }

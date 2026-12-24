@@ -1,7 +1,7 @@
 #requires -Version 7.4
 # Synthetic terraform show records and ARM responses. No login, live CLI or deployment.
 [CmdletBinding()]
-param([string]$MockPlanPath)
+param([string]$MockPlanPath,[switch]$Run10Mock)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/Fixtures.ps1"
@@ -21,7 +21,7 @@ $ctx = @{Manifest=$m;Topology=$t}
 $plan = @{
     complete=$true; errored=$false; format_version='1.2'; timestamp=[DateTimeOffset]::UtcNow
     variables=@{subscription_id=@{value=$m.subscriptionId};resource_group_name=@{value=$m.resourceGroup}
-        image_version=@{value='latest'};enable_bastion=@{value=$false}}
+        image_version=@{value='latest'};run10=@{value=$false};enable_bastion=@{value=$false}}
 }
 # Optional additional check of the JSON 'test_plan' event from a provider mock.
 # terraform test does not include top-level show metadata or rendered variables.
@@ -37,7 +37,13 @@ if ($MockPlanPath) {
     $check.variables.subscription_id=@{value=$ref.subscriptionId}
     $check.variables.resource_group_name=@{value=$ref.resourceGroup}
     $check.resource_changes=$fixture.resource_changes
-    if ((Assert-McmTfPlan $check $ref) -ne 38) { throw 'Unexpected provider changes.' }
+    $expectedChanges = 38
+    if ($Run10Mock) {
+        $ref.run10 = $true
+        $check.variables.run10 = @{value=$true}
+        $expectedChanges = 46
+    }
+    if ((Assert-McmTfPlan $check $ref) -ne $expectedChanges) { throw 'Unexpected provider changes.' }
     Write-Host 'PASS actual terraform test mock resource_changes.'
 }
 
@@ -192,7 +198,7 @@ Write-Host 'PASS MCM group scope, expiry, ARM readback, public NIC, VM replaceme
 $destroy=$plan.Clone()
 $destroy.Remove('resource_changes')
 if ((Assert-McmTfPlan $destroy $m -Destroy) -ne 0) { throw 'Empty destroy should be idempotent.' }
-Assert-Blocked { Assert-McmTfPlan $destroy $m } 'Expected 24 Azure'
+Assert-Blocked { Assert-McmTfPlan $destroy $m } 'Incomplete Azure topology'
 $destroy.resource_changes=@(foreach ($entry in $plan.resource_changes) {
     $obj=$entry.Clone()
     $before=if ($t.Links.ContainsKey($obj.address)) { $t.Links[$obj.address].Clone() } else { @{id=$t.Ids[$obj.address]} }
@@ -227,7 +233,7 @@ if ($IsLinux) {
                 'validate' { }
                 'test' {
                     if ($Context.Manifest -or '-filter=tests/profile.tftest.hcl' -notin $Arguments) { throw 'Unexpected provider test.' }
-                    'Success! 5 passed, 0 failed.'
+                    'Success! 7 passed, 0 failed.'
                 }
                 'plan' {
                     if ("-var=resource_group_name=$($m.resourceGroup)" -notin $Arguments -or

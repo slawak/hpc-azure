@@ -29,7 +29,7 @@ function Assert-McmAgentManifest($Manifest) {
         $Manifest.labId -cne "hpcmcm08-$($Manifest.lease.Substring(0,8))" -or
         $Manifest.resourceGroup -cne "rg-$($Manifest.labId)" -or $Manifest.resourceGroupName -cne $Manifest.resourceGroup -or
         [string]$Manifest.expiresUtc -cnotmatch '\A\d{10}\z' -or [string]$Manifest.expiresUnix -cnotmatch '\A\d{10}\z' -or
-        [long]$Manifest.expiresUtc -le $now -or [long]$Manifest.expiresUnix -gt $now+36000 -or
+        [long]$Manifest.expiresUtc -le $now -or [long]$Manifest.expiresUnix -gt $now+(Get-McmLeaseLimit $Manifest) -or
         [long]$Manifest.expiresUtc -ne $deadline) {
         throw 'Invalid or expired hpc-mcm handoff.'
     }

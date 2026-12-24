@@ -10,7 +10,7 @@ resource "azurerm_network_interface" "node" {
 
   # Start DC01 with the VNet default (Azure DNS). PowerShell sets the DC's
   # local DNS client and forwarder. Do not mix public DNS into domain members.
-  dns_servers = contains(["DC01", "CA01"], each.key) ? [] : [local.nodes.DC01]
+  dns_servers = (each.key == "DC01" || (!var.run10 && each.key == "CA01")) ? [] : [local.nodes.DC01]
 
   accelerated_networking_enabled = true
 

@@ -50,6 +50,37 @@ $changed.expiresUtc = [datetimeoffset]::UtcNow.AddMinutes(-1).ToUnixTimeSeconds(
 $changed.expiresUnix = $changed.expiresUtc+900
 Reject-McmAccess { Assert-McmAgentManifest $changed } '*expired*'
 
+# Independent timer and the same agent role for the extended topology.
+$end = [datetimeoffset]::UtcNow.AddHours(48).ToUnixTimeSeconds()
+$longLease = Get-McmLease $uid $tid $lease $end $grant -Run10
+$markers = $longLease.Paths.Marker
+$markers.hpcHourlyUsd = '1.25'
+$markers.hpcRemainingUsd = '100'
+$extended = New-McmAccessRecord $tid $uid $lease $end $grant ('A'*64) -Run10Tags $markers
+foreach ($id in 'clientId','principalId','applicationId') { $extended[$id] = [guid]::NewGuid().ToString() }
+Assert-McmAccessRecord $extended $tid $uid $lease
+$longManifest = New-McmAgentManifest $extended ('B'*64)
+$copy = $longManifest | ConvertTo-Json | ConvertFrom-Json -AsHashtable
+Assert-McmAgentManifest $copy
+if (!(Test-McmGroupMode $copy $markers) -or (Test-McmGroupMode $sample $markers) -or
+    $copy.expiresUtc -ne $end-900 -or (Get-McmMediaDeadline $copy) -ne $end-38*3600 -or
+    $copy.accessResourceIds.Count -ne 2) { throw 'Unexpected Run 10 handoff.' }
+$guard = Get-McmGuard $extended
+if (($guard.role.properties.permissions[0].actions -join ',') -cne ((Get-McmAgentActions | Sort-Object) -join ',')) {
+    throw 'The extended lease must not grant further rights.'
+}
+foreach ($key in 'run10','manualCleanup','mediaUntil','remainingUsd','estimatedHourlyUsd') {
+    $changed=$copy.Clone()
+    $changed[$key] = if ($key -eq 'manualCleanup') { $true } else { 0 }
+    Reject-McmAccess { Assert-McmAgentManifest $changed } '*Run 10*'
+}
+$changed=$copy.Clone()
+foreach ($key in 'expiresUnix','expiresUtc','mediaUntil') { $changed[$key]+=600 }
+Reject-McmAccess { Assert-McmAgentManifest $changed } '*expired*'
+$markers.hpcHourlyUsd = '1.24'
+if (Test-McmGroupMode $copy $markers) { throw 'Acceptance of lower cost assumption after approval.' }
+Write-Host 'PASS Run 10 timed-only handoff, media, budget and unchanged agent actions.'
+
 $fake = @{
     app=$null; sp=$null; guard=$false; control=$true; lab=$true
     run=$true; excess=$false; deny='AuthorizationFailed'; denied=403; canary=$false

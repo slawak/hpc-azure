@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$InventoryPath,
     [Parameter(Mandatory)][string]$RuntimePath,
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}\z')][string]$RunId,
-    [Parameter(Mandatory)][string]$ConfirmLab
+    [Parameter(Mandatory)][string]$ConfirmLab,
+    [long]$Run10Deadline=0
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -21,7 +22,12 @@ $InventoryPath = Assert-McmPrivatePath $InventoryPath
 $dir = Assert-McmPrivatePath $RuntimePath -Directory
 $tf = Get-Content -LiteralPath $InventoryPath -Raw | ConvertFrom-Json
 $lab = $tf.lab.value
-Assert-McmInventory $lab
+$run10=$Run10Deadline -ne 0
+if ($run10) {
+    $now=[datetimeoffset]::UtcNow.ToUnixTimeSeconds()
+    if ($Run10Deadline -le $now -or $Run10Deadline -gt $now+172800) { throw 'Invalid Run 10 directory lifetime.' }
+}
+Assert-McmInventory $lab -Run10:$run10
 if ($ConfirmLab -cne $lab.lab_id -or $RunId -cnotmatch '^[a-f0-9]{32}\z' -or
     $tf.credentials.sensitive -ne $true) { throw 'Check lab confirmation, run ID and credentials.' }
 foreach ($key in 'dsrm','join','job','setup','mcm_join','mcm_admin') {
@@ -36,7 +42,7 @@ $lab | Add-Member -NotePropertyMembers @{sql_admin='';head_principal_id=''}
 $lock = [IO.File]::Open("$dir/controller.lock",'OpenOrCreate','ReadWrite','None')
 try {
     $ctx = @{
-        Directory=$dir; Lab=$lab; Transport=@{}; Credentials=$tf.credentials.value; HeadClientId=''
+        Run10Deadline=$Run10Deadline; Directory=$dir; Lab=$lab; Transport=@{}; Credentials=$tf.credentials.value; HeadClientId=''
         Journal=@{phase='joining'; done=@(); restart=@{}; certs=@{}; recipients=@{}}
     }
     $binding = Get-McmDomainBinding $lab $RunId
@@ -69,7 +75,8 @@ try {
     }
     Initialize-McmMembers $ctx
     Confirm-LabDomain $ctx
-    Export-McmAccess $ctx $RunId
+    if (!$run10) { Export-McmAccess $ctx $RunId }
     Set-LabPhase $ctx 'domain'
+    if ($run10) { Write-Host "Run 10 directory sealed."; return }
     Write-Host "Domain sealed. Transfer only the three access CMS files to the protected CM01 drop."
 } finally { $lock.Dispose() }

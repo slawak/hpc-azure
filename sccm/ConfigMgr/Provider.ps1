@@ -56,11 +56,20 @@ function Get-HpcSiteRow {
         Filter = $Filter
         ErrorAction = 'Stop'
     }
-    if ($Site.Provider.Split('.')[0] -ine $env:COMPUTERNAME) {
-        $query.ComputerName = $Site.Provider
-    }
     if ($Property) { $query.Property = $Property }
-    Get-CimInstance @query
+    if ($Site.Provider.Split('.')[0] -ieq $env:COMPUTERNAME) { return Get-CimInstance @query }
+    # Remote CIM defaults to WSMan. Run 10 permits only DCOM to the SMS
+    # Provider. Select that transport explicitly and never retry over WinRM.
+    if (!$Site.PSObject.Properties['CimProtocol']) {
+        return Get-CimInstance @query -ComputerName $Site.Provider
+    }
+    if ($Site.CimProtocol -cne 'Dcom') { throw 'Unexpected SMS Provider CIM protocol.' }
+    # These options select DcomParameterSet. -Protocol belongs to a different
+    # parameter set in Windows PowerShell 5.1.
+    $option=New-CimSessionOption -PacketPrivacy -PacketIntegrity -ErrorAction Stop
+    $session=New-CimSession -ComputerName $Site.Provider -SessionOption $option -ErrorAction Stop
+    try { Get-CimInstance @query -CimSession $session }
+    finally { Remove-CimSession -CimSession $session -ErrorAction Stop }
 }
 
 function Assert-HpcTarget {
@@ -230,14 +239,10 @@ function Assert-HpcSequenceSteps {
     $pattern = $phases -join ' '
     # Keep the optional Client sequence separate from all cluster sequences.
     # A new stand-alone Verify assignment could not own the original boot marker.
-    $allowed = 'Install','Execute','Install Execute','Execute Restart Verify','ClientExecute ClientRestart ClientVerify'
+    $allowed = 'Install','Execute Restart Verify','ClientExecute ClientRestart ClientVerify'
     if ($pattern -cnotin $allowed -or
         @($Steps.Name | Sort-Object -Unique).Count -ne $Steps.Count) {
         throw 'Invalid task sequence order or duplicate step name.'
-    }
-    if ($pattern -ceq 'Install Execute' -and ($Steps[0].PackageId -cne $Steps[1].PackageId -or
-        !$Steps[1].Arguments.StartsWith($Steps[0].Arguments + ' ',[StringComparison]::Ordinal))) {
-        throw 'Staging and tool installation must use the same package and revision.'
     }
     # Reboot must end in verification of exactly the same package and operation.
     if ($Steps.Count -eq 3 -and ($Steps[-3].PackageId -cne $Steps[-1].PackageId -or

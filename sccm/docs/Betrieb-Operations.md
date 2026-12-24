@@ -26,27 +26,27 @@ Das [Handbuch Setup](Betrieb-Setup.md) behandelt die Erstinstallation. Das [Hand
 ### 2.1 Was vor jedem Auftrag stimmen muss
 
 - **Inventar**. Das freigegebene Clusterprofil nennt Head, Computes, Domäne, Adressen, getrennte Konten und SQL-Endpunkt. Auf jedem Server müssen Kurzname und vollständiger DNS-Name aller HPC-Mitglieder jeweils genau die freigegebene Adresse liefern. Der sichere Kanal zur Domäne muss funktionieren.
-- **Verteilung**. Jedes MCM-Ziel entspricht genau einem freigegebenen Gerät. Die Operations-Revision ist am Verteilungspunkt verfügbar. Der erste `Stage`-Schritt installiert die Werkzeuge lokal. Spätere Schritte setzen genau die freigegebene lokale Revision voraus. Während des Fensters bleiben Zuordnung, Paketinhalt und Sammlungsmitgliedschaft unverändert. Alle benötigten Skriptsignaturen sind vertrauenswürdig.
+- **Installation**. Auf jedem Mitglied sind die genehmigte Operations-Revision und die lokale Aufgabe `HPC-Operations-Command` installiert. Die Skriptsignaturen sind vertrauenswürdig. Der verschlüsselte SMB-Austausch mit dem Dateiserver ist erreichbar.
 - **Vertrauen**. Serverzeit, Kettenvertrauen, Sperrinformationen, Zertifikatslaufzeiten und Rechte auf den privaten Schlüssel sind geprüft. Signierschlüssel für Aufträge, Transportschlüssel je Gerät und gemeinsamer HPC-Schlüssel haben getrennte Aufgaben. Die geschützte Austauschfreigabe ist erreichbar.
 - **Wiederherstellung**. Vor einem Wechsel liegen die freigegebenen Metadaten beider Generationen vor. Der Betreiber kennt das Ende der Rückfallfrist und die zuständigen Personen für PKI, SQL, MCM und HPC. Die alte Generation bleibt bis dahin gültig, vertrauenswürdig und auf allen Knoten vorhanden.
-- **Kapazität**. Das MCM-Wartungsfenster und die Gültigkeit der Aufträge reichen für die ganze Folge aus. Verteilung, Richtlinienabruf, Neustart und der Anlauf verzögert gestarteter Dienste benötigen jeweils Zeit. Die standardmäßige Plangültigkeit beträgt acht Stunden. Nach Ablauf ist eine erneute Freigabe erforderlich.
+- **Kapazität**. Das Wartungsfenster muss alle Befehle und Neustarts abdecken. Die Plangültigkeit beträgt standardmäßig acht Stunden. Nach Ablauf ist eine erneute Freigabe erforderlich.
 
 ### 2.2 Unter welcher Identität die Arbeit läuft
 
 | Identität | Aufgabe und Grenze |
 |---|---|
-| MCM-Client als `SYSTEM` | Prüft den Auftrag, entschlüsselt ihn mit dem Geräteschlüssel, sperrt parallele lokale Ausführung und schreibt Belege. Führt `Stage`, `Test` und `SqlMachine` selbst aus. |
+| Installierter Empfänger als `SYSTEM` | Prüft den Auftrag, entschlüsselt ihn mit dem Geräteschlüssel, sperrt parallele lokale Ausführung und schreibt Belege. Führt `Stage`, `Test` und `SqlMachine` selbst aus. |
 | `SetupUser` | Startet als erhöhte, zeitlich begrenzte Aufgabe auf dem jeweiligen Server. Benötigt lokale Administratorrechte und Stapelanmeldung, auf dem Head zusätzlich die vorgesehenen Scheduler- und SQL-Rechte. |
 | `JobUser` | Führt Testaufgaben als direkter HPC-Benutzer mit Rolle `User` aus. Lokale Administratorrechte und SQL-Rechte wären eine Fehlkonfiguration. Auch verschachtelte Gruppen prüfen. |
 | Computerkonto des Heads | Greift bei `SqlMachine` unter der Domänenidentität des Heads auf die sieben HPC-Datenbanken zu. Der SQL-Administrator prüft die Rechte getrennt vom Setup-Konto. |
 
 Die Auftragsdaten gehören ausschließlich in die dafür vorgesehene [geschützte Übergabe](Transport.md). Auf den Servern laufen die Skripte in Windows PowerShell 5.1 x64. [Install-Tools.ps1](../Install-Tools.ps1) richtet die Werkzeuge unter `%ProgramFiles%\HPC-Operations\<Revision>` ein. Die Revision entspricht dem SHA-256-Wert des freigegebenen Manifests. Die Aktivität eines konkreten Geräts ist unter `%ProgramData%\HPC-Operations` nachvollziehbar.
 
-[Invoke-Step.ps1](../Invoke-Step.ps1) arbeitet im vollständig gestarteten Betriebssystem. Es vergleicht Paket, lokale Werkzeuge, Clusterprofil und Zuordnung der Tasksequenz. Die [Laufzeitsteuerung](../Operations/Runtime.ps1) bindet den Auftrag an Server, Aktion, Zeitfenster und Revision. Der [lokale Prozess](../Operations/Worker.ps1) erhält bei Bedarf eine kurzlebige, mit Windows-Datenschutzfunktionen geschützte Anforderungsdatei. Da der Schutz an die Maschine gebunden ist, bleiben restriktive Dateirechte unverzichtbar. Kennwörter, entschlüsselte Aufträge und PFX-Dateien aus Protokollen und Tickets heraushalten.
+Der [Empfänger](../Operations/Invoke-Command.ps1) prüft das lokale Paket und den signierten Auftrag. Die [Laufzeitsteuerung](../Operations/Runtime.ps1) bindet ihn an Server, Aktion, Zeitfenster und Revision. Der [lokale Prozess](../Operations/Worker.ps1) erhält bei Bedarf eine kurzlebige, mit Windows-Datenschutzfunktionen geschützte Anforderungsdatei. Da der Schutz an die Maschine gebunden ist, bleiben restriktive Dateirechte unverzichtbar. Kennwörter, entschlüsselte Aufträge und PFX-Dateien aus Protokollen und Tickets heraushalten.
 
 ## 3. Einen Plan prüfen und ausführen
 
-Auf der Verwaltungsstation erzeugt der berechtigte Betreiber einen Plan und die verschlüsselten Einzelaufträge. Die ausführende Stelle erhält den Pfad und über den Freigabeprozess den erwarteten SHA-256-Wert. Auf derselben freigegebenen Verwaltungsstation liegen die geprüfte Site-Konfiguration `$site`, das Clusterprofil `$c`, die Release-Daten `$release` und die Paketzuordnung `$packages` bereit. In einer neuen Windows PowerShell 5.1 x64 mit der vorgesehenen MCM-Konsole die geprüfte Management-Installation gemäß Abschnitt 4 im [Handbuch Management](Betrieb-Management.md) einlesen. `$base` bezeichnet dort den lokalen Installationspfad der genehmigten Revision.
+Auf der Verwaltungsstation erzeugt der berechtigte Betreiber einen Plan und die verschlüsselten Einzelaufträge. Die ausführende Stelle erhält den Pfad und über den Freigabeprozess den erwarteten SHA-256-Wert. In Windows PowerShell 5.1 x64 die geprüfte Management-Installation gemäß Abschnitt 4 im [Handbuch Management](Betrieb-Management.md) einlesen. `$base` bezeichnet dort den lokalen Installationspfad, `$c` das Clusterprofil und `$release` die freigegebene Version.
 
 ### 3.1 Freigabe vor jeder Zuweisung lesen
 
@@ -75,57 +75,37 @@ Vor der Ausführung die Richtung des Wechsels, die Reihenfolge der Geräte und d
 
 ```powershell
 $rollout = @{
-    Site        = $site
     Cluster     = $c
     Release     = $release
-    Packages    = $packages
     PlanPath    = $path
     PlanSha256  = $hash
     JournalRoot = 'D:\HpcState'
 }
 ```
 
-**Vollständige Live-Ausführung.** Dieser Befehl erzeugt echte MCM-Zuweisungen und führt den Plan ohne geplante Zwischenkontrollen aus. Nur mit freigegebenem Plan im vorgesehenen Betriebsfenster ausführen. Bei einem Rückwechsel stattdessen die kontrollierten Schritte in Abschnitt 6.2 verwenden. Die gesonderte Freigabe zur Stilllegung steht in Abschnitt 6.3.
+**Vollständige Live-Ausführung.** Dieser Befehl führt den freigegebenen Betriebsplan ohne Zwischenhalt aus. Für die genehmigte Stilllegung zusätzlich `-ApproveRetire` verwenden. Optionale Haltepunkte für den beaufsichtigten Rückwechsel stehen in Abschnitt 6.2.
 
 ```powershell
-Invoke-HpcRollout @rollout
+Invoke-HpcOperations @rollout
 ```
 
-Für eine bewusst begrenzte Ausführung kann der Betreiber **anstelle des letzten Befehls** `Invoke-HpcRollout @rollout -Through 3` verwenden. Bei einem separaten `Stage`-Plan für einen Head und zwei Computes umfasst das alle drei Geräte. Bei einer Rotation derselben Größe sind die ersten drei Schritte nur die Prüfung des aktiven Bestands. Die Nummer immer aus dem konkreten Plan ableiten. Keine geplante Pause zwischen der ersten Umschaltung und dem Abschluss aller Knoten vorsehen. `-RequestPolicy` ist optional und fordert den Richtlinienabruf an. Der [MCM-Provider](Provider.md) prüft unabhängig davon den Gerätestatus.
+Für eine begrenzte Ausführung `Invoke-HpcOperations @rollout -Through 3` verwenden. Bei einem separaten `Stage`-Plan mit einem Head und zwei Computes umfasst das alle drei Geräte. Bei Rotation umfasst es die Prüfung des aktiven Bestands. Die Nummer immer aus dem konkreten Plan ableiten. Keine geplante Pause zwischen der ersten Umschaltung und dem Abschluss aller Knoten vorsehen.
 
+### 3.3 Vom Plan zum direkten Befehl
 
-### 3.3 Vom Plan zur konkreten MCM-Tasksequenz
+Der Befehl `Invoke-HpcOperations` benötigt keine Berechtigung auf der MCM-Site. Er verarbeitet die Modi `Stage`, `Rotate`, `Rollback`, `Validate` und `Retire`. Die Softwareinstallation erfolgt separat gemäß [Setup](Betrieb-Setup.md).
 
-Jede Zeile in `$plan.Steps` bezeichnet genau eine Aktion auf einem Gerät. Für jede Zeile erzeugt [Rollout.ps1](../ConfigMgr/Rollout.ps1) eine eigene Tasksequenz namens `HPC-<Schritt-ID>` und eine Pflichtbereitstellung an die genehmigte Ein-Gerät-Sammlung. Der Anzeigename enthält die 32-stellige Schritt-ID. Die Site vergibt die Tasksequenz-ID und die Bereitstellungs-ID separat. Erst nach positivem Gerätestatus und geprüftem fachlichem Beleg weist die Steuerung die nächste Zeile zu.
+1. Der Controller prüft Plan, Zeitfenster und den SHA-256-Wert der nächsten verschlüsselten Datei im privaten Planverzeichnis. Erst nach Abnahme des vorherigen Schritts kopiert er den Auftrag nach `Orders\<Knoten>\<ID>.cms`.
+2. Der Eintrag `<ID>.command` im Journal hält ID, Ziel, Paketrevision und Auftrags-Hash fest. Dieselben Daten erscheinen in der geschützten Datei `Orders\<Knoten>\command.json`. Sie enthält keinen ausführbaren Text.
+3. Die installierte SYSTEM-Aufgabe prüft beim Systemstart und danach jede Minute die eigene Datei. Sie prüft die installierten Dateien, Signatur und Empfänger des Auftrags, Domänenkanal, Serverrolle und Zeitfenster. Sie benötigt weder Fernadministration noch den Dienst CcmExec.
+4. Bei `Switch` speichert der Empfänger die alte Bootzeit und fordert einmal einen Neustart an. Erst nach dem Boot prüft `Verify` die aktive Zielbindung. Jede ausgeführte Phase wird lokal exklusiv beansprucht.
+5. Der Controller verlangt den Gerätebeleg mit `SequenceId=Direct` und der Operations-ID im Feld `DeploymentId`. Ein vorhandener Beleg wird erneut geprüft. Bei fehlender Antwort kann der Controller denselben Befehl erneut anzeigen. Eine bereits ausgeführte Phase wird nicht wiederholt.
 
-| Aktion im Plan | Schritte innerhalb der Tasksequenz | Letzte Erfolgskontrolle |
-|---|---|---|
-| `Stage` | `Install tools` ruft `Install-Tools.ps1` auf. `Execute` startet `Invoke-Step.ps1` mit der Phase `Execute`. | Lokale Revision und Zertifikatsquittung stimmen. Die Bindung bleibt bestehen. |
-| `Switch` | `Execute` über `Invoke-Step.ps1`, nativer MCM-Schritt `Restart Windows`, dann dasselbe Skript mit `-Phase Verify`. | Geänderte Bootzeit und aktive Zielbindung sind bestätigt. Erst jetzt entsteht der Gerätebeleg. |
-| `Check`, `Test`, `Drain`, `SqlMachine`, `Resume`, `Retire` und die vier Jobaktionen | Jeweils nur `Execute` über `Invoke-Step.ps1`. Die Aktion steht im signierten Geräteauftrag. | Der Beleg muss zur jeweiligen Aktion passen. Die Bootzeit darf sich während der Aktion nicht ändern. |
-
-Alle hier aufgeführten Aktionen beziehen das Paket Operations. [Provider.ps1](../ConfigMgr/Provider.ps1) setzt für Skriptschritte `AllSigned`, 45 Minuten Zeitlimit und ausschließlich Rückgabecode 0. Der Client lädt vor Beginn die erforderlichen Inhalte lokal. Die Bereitstellung verbietet die automatische Wiederholung. `Verify` gehört zur ursprünglich zugewiesenen Sequenz. Eine manuell erzeugte zweite Sequenz kann den ersten Neustart nicht bestätigen.
-
-Die folgende Ansicht erzeugt vor der Zuweisung aus den Daten von Abschnitt 3.1 die erwarteten Schrittfolgen. Die Spalte `Nr` ist der Wert für `-Through`. Die angezeigten Namen dienen dem Abgleich mit der Konsole.
-
-```powershell
-$nr = 0
-foreach ($step in $plan.Steps) {
-    $nr++
-    $parts = @(Get-HpcSequenceSteps $step $packages)
-    [pscustomobject]@{
-        Nr       = $nr
-        Ziel     = $step.Node
-        Aktion   = $step.Action
-        Sequenz  = "HPC-$($step.Id)"
-        Schritte = $parts.Name -join ' > '
-    }
-}
-```
+Der Schutz des privaten Planverzeichnisses auf der Verwaltungsstation und die getrennten [SMB-Berechtigungen](Transport.md) sind Teil des Verfahrens. Ausschließlich der freigegebene Controller darf Befehle veröffentlichen. Ein Jobrechner benötigt keinen Zugriff darauf.
 
 ### 3.4 Schrittfolgen und sichere Haltepunkte
 
-Die Nummerierung beginnt in **jedem Plan** bei eins. Die Spalten zählen Geräteaktionen, auch wenn eine Tasksequenz intern drei Schritte enthält. Die Reihenfolge der Computes folgt `Computes` im freigegebenen Profil. Für `Rotate` und `Rollback` gilt dieselbe Tabelle. Ausgangs- und Zielgeneration hängen von der Wechselrichtung ab.
+Die Nummerierung beginnt in **jedem Plan** bei eins. Die Spalten zählen Geräteaktionen einschließlich des gegebenenfalls erforderlichen Neustarts. Die Reihenfolge der Computes folgt `Computes` im freigegebenen Profil. Für `Rotate` und `Rollback` gilt dieselbe Tabelle. Ausgangs- und Zielgeneration hängen von der Wechselrichtung ab.
 
 | Aktion und Ziel | 1 Head + 2 Computes | 1 Head + 8 Computes |
 |---|---|---|
@@ -223,7 +203,7 @@ Die [Zertifikatsfunktionen](../Operations/Certificate.ps1) fordern ein RSA-Endze
 |---|---|
 | Vorprüfung | `Check` verifiziert A auf allen Mitgliedern. `Test` prüft B gegen Quittung, Schlüssel, Vertrauen und Mindestrestlaufzeit. Bei einem Fehler bleiben die Bindungen auf A. |
 | Arbeitslast anhalten | Benutzerzugang für neue Arbeit sperren, Warteschlange prüfen und `Drain` auf dem Head abwarten. Die Computes müssen vollständig `Offline` sein. Laufende Aufgaben dürfen enden. Der Befehl erzwingt keinen Abbruch. |
-| Computes umstellen | Je Compute prüft `Switch` den Ausgangszustand, ändert die lokalen Bindungen und speichert den Neustartmarker. MCM startet den Server neu. `Verify` prüft die neue Bootzeit, Rolle, Dienste und B. Erst danach folgt der nächste Compute. |
+| Computes umstellen | Je Compute prüft `Switch` den Ausgangszustand, ändert die lokalen Bindungen und speichert den Neustartmarker. Der lokale Empfänger startet den Server neu. `Verify` prüft die neue Bootzeit, Rolle, Dienste und B. Erst danach folgt der nächste Compute. |
 | Head umstellen | Der Head ändert zuerst die Clustereigenschaft `SSLThumbprint`, solange der alte lokale Client den Scheduler noch erreicht. Danach folgen die lokale 64-Bit-Bindung und eine bereits belegte 32-Bit-Bindung. Neustart und Verifikation sind zwingend. |
 | Gesamtprüfung | `Check` prüft B erneut auf allen Mitgliedern. `SqlMachine` prüft den Head. Erst jetzt darf `Resume` die Computes wieder auf `Online` und `HealthState=OK` bringen. |
 | Abnahme | Alle vier Jobaktionen aus Abschnitt 4.3 müssen erfolgreich enden. Erst danach Benutzerarbeit wieder zulassen. Alte Generation und Nachweise bis Ende der vereinbarten Rückfallfrist erhalten. |
@@ -238,16 +218,16 @@ Ein Rückwechsel setzt voraus, dass die Prüfung der aktiven Generation B noch f
 
 **Geltungsbereich.** Der folgende Ablauf führt einen bereits erfolgreich von A auf B umgestellten Cluster auf A zurück. Er verwendet denselben Release-Stand und die ursprüngliche Generation A. Er deinstalliert keine HPC-Rolle, stellt keine Datenbank wieder her und wechselt keine Skriptrevision. Auch das erneute Importieren derselben PFX-Datei erzeugt eine andere Generations-ID und ersetzt die frühere Quittung nicht. Für ein abgebrochenes Umschalten zuerst Abschnitt 8.4 verwenden.
 
-**Schritt 1 – Rückkehr freigeben.** Das HPC-Team sperrt neue Benutzerarbeit und kontrolliert laufende und wartende Jobs. Der MCM-Verantwortliche bestätigt den letzten erfolgreich abgeschlossenen Wechsel auf B und schließt offene Ausführungen aus. Das PKI-Team vergleicht die beiden öffentlichen Zertifikatsidentitäten mit dem Änderungsauftrag. A muss über das Wartungsfenster hinaus die geforderte Mindestrestlaufzeit erfüllen. Weder ein entfernter Schlüssel noch ein Sperrvermerk lassen sich durch das Zurücksetzen des Thumbprints beheben. Das Wartungsfenster muss den erneuten Neustart **jedes** Servers abdecken.
+**Schritt 1 – Rückkehr freigeben.** Das HPC-Team sperrt neue Benutzerarbeit und kontrolliert laufende und wartende Jobs. Der HPC-Verantwortliche bestätigt den letzten erfolgreich abgeschlossenen Wechsel auf B und schließt offene Ausführungen aus. Das PKI-Team vergleicht die beiden öffentlichen Zertifikatsidentitäten mit dem Änderungsauftrag. A muss über das Wartungsfenster hinaus die geforderte Mindestrestlaufzeit erfüllen. Weder ein entfernter Schlüssel noch ein Sperrvermerk lassen sich durch das Zurücksetzen des Thumbprints beheben. Das Wartungsfenster muss den erneuten Neustart **jedes** Servers abdecken.
 
-**Schritt 2 – Die Richtung aus dem ursprünglichen Wechsel ableiten.** In PowerShell 7.4 oder neuer die geprüfte Management-Revision gemäß Abschnitt 4 im [Handbuch Management](Betrieb-Management.md) laden. Den folgenden Leseblock später auch in der Windows-PowerShell-Sitzung des MCM-Betreibers ausführen. Pfad und ursprünglichen Freigabehash aus dem geschützten Archiv beziehen. Der frühere Plan dient nur als Nachweis und darf inzwischen zeitlich abgelaufen sein.
+**Schritt 2 – Die Richtung aus dem ursprünglichen Wechsel ableiten.** In PowerShell 7.4 oder neuer die geprüfte Management-Revision gemäß Abschnitt 4 im [Handbuch Management](Betrieb-Management.md) laden. Den folgenden Leseblock später auch in der Windows-PowerShell-Sitzung des HPC-Betreibers ausführen. Pfad und ursprünglichen Freigabehash aus dem geschützten Archiv beziehen. Der frühere Plan dient nur als Nachweis und darf inzwischen zeitlich abgelaufen sein.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
 . "$base\ConfigMgr\Rollout.ps1"
 $stateRoot = 'D:\HpcState'
 if (Test-Path -LiteralPath "$stateRoot\active.json") {
-    throw 'Offenen Vorgang zuerst mit dem MCM-Team klaeren'
+    throw 'Offenen Vorgang zuerst mit dem HPC-Team klaeren'
 }
 $oldPath = Read-Host 'Archivierter Rotate-Plan A nach B'
 $oldHash = (Read-Host 'Damals freigegebener Plan-Hash').Trim().ToLowerInvariant()
@@ -288,7 +268,7 @@ $preview.Steps | Select-Object Node,Action,Reboot,
 
 Jetzt mit genau diesen Variablen gemäß Abschnitt 6.2 des [Management-Handbuchs](Betrieb-Management.md) die signierten Aufträge über `New-HpcOrders` ausgeben. Der Aufrufer benötigt den Auftragssignierer, die öffentlichen Empfängerzertifikate sowie die Setup- und Jobanmeldedaten. Es wird kein PFX übertragen. Die prüfende Stelle bestätigt gemäß Abschnitt 6.3 die **neue** Plandatei mit neuem Hash und eigenem Zeitfenster. Sie muss im Kopf des Rollback-Plans `Generation=A` und `Previous=B` sehen. Die erste Gruppe `Check` prüft B, die folgenden `Test`-Aktionen prüfen A.
 
-**Schritt 4 – Zuerst nur die Vorprüfung zuweisen.** In Windows PowerShell 5.1 x64 als MCM-Betreiber die geprüfte Management-Revision und den Leseblock aus Schritt 2 laden. Dann in Abschnitt 3.1 den **neuen** Rückwechselplan mit seinem freigegebenen Hash prüfen. Aus Abschnitt 3.2 nur die Definition von `$rollout` übernehmen. Den dortigen vollständigen Aufruf auslassen. Die folgende Prüfung vergleicht beide Richtungen mit dem archivierten Plan.
+**Schritt 4 – Zuerst nur die Vorprüfung zuweisen.** In Windows PowerShell 5.1 x64 als HPC-Betreiber die geprüfte Management-Revision und den Leseblock aus Schritt 2 laden. Dann in Abschnitt 3.1 den **neuen** Rückwechselplan mit seinem freigegebenen Hash prüfen. Aus Abschnitt 3.2 nur die Definition von `$rollout` übernehmen. Den dortigen vollständigen Aufruf auslassen. Die folgende Prüfung vergleicht beide Richtungen mit dem archivierten Plan.
 
 ```powershell
 if ($plan.Mode -cne 'Rollback' -or $rollout.JournalRoot -ine $stateRoot) {
@@ -304,7 +284,7 @@ $beforeDrain = 2 * (1 + $c.Computes.Count)
 if ($plan.Steps[$beforeDrain].Action -cne 'Drain') {
     throw 'Unerwartete Schrittfolge'
 }
-$preflight = Invoke-HpcRollout @rollout -Through $beforeDrain
+$preflight = Invoke-HpcOperations @rollout -Through $beforeDrain
 if ($preflight.Complete -or $preflight.Confirmed -ne $beforeDrain) {
     throw 'Vorpruefung nicht eindeutig abgeschlossen'
 }
@@ -320,7 +300,7 @@ $beforeResume = 4 * (1 + $c.Computes.Count) + 2
 if ($plan.Steps[$beforeResume].Action -cne 'Resume') {
     throw 'Unerwartete Schrittfolge'
 }
-$switched = Invoke-HpcRollout @rollout -Through $beforeResume
+$switched = Invoke-HpcOperations @rollout -Through $beforeResume
 if ($switched.Complete -or $switched.Confirmed -ne $beforeResume) {
     throw 'Umschaltung nicht eindeutig abgeschlossen'
 }
@@ -332,7 +312,7 @@ Bei 1+2 muss die Bestätigung bis Schritt 14 vorliegen, bei 1+8 bis Schritt 38. 
 **Schritt 6 – Computes und Testjobs freigeben.** Die Benutzerannahme weiterhin geschlossen halten und sicherstellen, dass keine fremden Jobs auf freie Ressourcen warten. Den identischen Auftrag ohne Begrenzung abschließen.
 
 ```powershell
-$final = Invoke-HpcRollout @rollout
+$final = Invoke-HpcOperations @rollout
 if (!$final.Complete -or $final.Confirmed -ne $plan.Steps.Count -or
     $final.Generation.Id -cne $toA.Id -or
     $final.JobIds.Count -ne ($c.Computes.Count + 3)) {
@@ -348,7 +328,7 @@ Erst nach Prüfung von `accepted.json` und der drei Sichten in Abschnitt 7 die B
 
 `Retire` beendet die Möglichkeit einer einfachen Rückkehr. Den Auftrag erst nach Ende der Rückfallfrist, abgeschlossener Abnahme und ausdrücklicher Löschfreigabe erteilen. Nach einem erfolgreichen Wechsel auf B ist `Generation=B` und `Previous=A`. Nach erfolgreicher Rückkehr auf A ist die Zuordnung umgekehrt.
 
-Die [Steuerung](../ConfigMgr/Rollout.ps1) verlangt für den separat freigegebenen Löschplan den Zusatz `-ApproveRetire`. Mit den zum Löschplan gehörenden Werten aus Abschnitt 3 lautet der vollständige Aufruf `Invoke-HpcRollout @rollout -ApproveRetire`. Der Plan prüft die aktive Generation und entfernt den Vorgänger zunächst auf den Computes und zuletzt auf dem Head. Zulässig sind ausschließlich zuvor erfasste Quellen `SelfSigned` und `EnterpriseCA`. Bei einem eigenen selbstsignierten Blatt wird auch die öffentliche Kopie in `LocalMachine\Root` entfernt. Eine Unternehmenswurzel wird nicht gelöscht. Die lokale Quittung bleibt als Eigentumsnachweis erhalten. Nach der Entfernung folgen erneute Gesundheitsprüfung, SQL-Kontrolle und Testjobs. `Retire` enthält keinen automatischen Drain und keinen Neustart.
+Die [Steuerung](../ConfigMgr/Rollout.ps1) verlangt für den separat freigegebenen Löschplan den Zusatz `-ApproveRetire`. Mit den zum Löschplan gehörenden Werten aus Abschnitt 3 lautet der vollständige Aufruf `Invoke-HpcOperations @rollout -ApproveRetire`. Der Plan prüft die aktive Generation und entfernt den Vorgänger zunächst auf den Computes und zuletzt auf dem Head. Zulässig sind ausschließlich zuvor erfasste Quellen `SelfSigned` und `EnterpriseCA`. Bei einem eigenen selbstsignierten Blatt wird auch die öffentliche Kopie in `LocalMachine\Root` entfernt. Eine Unternehmenswurzel wird nicht gelöscht. Die lokale Quittung bleibt als Eigentumsnachweis erhalten. Nach der Entfernung folgen erneute Gesundheitsprüfung, SQL-Kontrolle und Testjobs. `Retire` enthält keinen automatischen Drain und keinen Neustart.
 
 Bei externer Herkunft dokumentiert der Eigentümer die manuelle Entfernung auf jedem Server. Die PKI entscheidet getrennt über Widerruf, Aufbewahrung und Vernichtung von Sicherungskopien. Anschließend den aktiven Bestand mit `Validate` prüfen.
 
@@ -357,11 +337,11 @@ Bei externer Herkunft dokumentiert der Eigentümer die manuelle Entfernung auf j
 
 ### 7.1 Drei Sichten abgleichen
 
-1. **MCM**. In der Konsole unter **Überwachung → Bereitstellungen** den Status des konkreten Geräts prüfen. Tasksequenz-ID, Bereitstellungs-ID, Gerät und ResourceID müssen zum Auftrag passen. Die Steuerung verlangt den erfolgreichen Einzelstatus.
+1. **Befehlsjournal.** Für jeden Schritt muss die Datei `<ID>.command` dem freigegebenen Ziel, der Revision und der Prüfsumme des Umschlags entsprechen.
 2. **Server**. Pro Aktion entsteht ein Beleg in `<Exchange>\Evidence\<Rechner>\<Schritt-ID>.json`. Bei `Setup` und `Switch` muss die gemeldete Bootzeit in UTC-Ticks gestiegen sein. Alle übrigen Aktionen verlangen unveränderte Werte. Nur `Setup` darf zusätzlich zu 0 den Installer-Code 3010 melden. Ein angeforderter Neustart allein ist kein Bootnachweis.
 3. **Steuerung**. Im Journal unter `<JournalRoot>\<Plan-ID>` dokumentiert `<Schritt-ID>.done` die bei der ersten Annahme festgestellte Prüfsumme und den Beleg. Erst `accepted.json` bestätigt die vollständige Ausführung. Ein Teilergebnis mit `Complete=False` reicht für die Betriebsfreigabe nicht aus.
 
-Die [Belegprüfung](../ConfigMgr/Receipt.ps1) gleicht Revision, Schritt, Ziel, Generation, beide Zertifikatskennungen und die MCM-Zuordnung ab. Für `SqlMachine` sind genau sieben Datenbanken erforderlich. Bei Jobaktionen werden bereits verwendete IDs innerhalb des Plans abgewiesen. Die Integrität der Verzeichnisse ist dabei entscheidend. Eine beliebig kopierte JSON-Datei ist kein belastbarer Gerätenachweis.
+Die [Belegprüfung](../ConfigMgr/Receipt.ps1) gleicht Revision, Schritt, Ziel, Generation, beide Zertifikatskennungen und die Befehls-ID ab. Für `SqlMachine` sind genau sieben Datenbanken erforderlich. Bei Jobaktionen werden bereits verwendete IDs innerhalb des Plans abgewiesen. Die Integrität der Verzeichnisse ist dabei entscheidend. Eine beliebig kopierte JSON-Datei ist kein belastbarer Gerätenachweis.
 
 ### 7.2 Abnahmebericht aus dem geschützten Journal lesen
 
@@ -390,25 +370,23 @@ foreach ($step in $plan.Steps) {
 }
 ```
 
-Plan, Freigabehash, Journal, fachliche Belege und relevante MCM-Statusinformationen geschützt archivieren. Zuständige Stelle, UTC-Zeitpunkt, Ausnahmen und Entscheidung zur Freigabe festhalten. Der fachliche Nachweis enthält interne Computer- und Kontonamen. Die Aufbewahrung richtet sich nach den betrieblichen Vorgaben. Verschlüsselte Geräteaufträge können weiterhin Zugangsdaten enthalten und gehören nicht in einen allgemeinen Prüfbericht.
+Plan, Freigabehash, Journal, fachliche Belege und die lokalen Phasenmarker geschützt archivieren. Zuständige Stelle, UTC-Zeitpunkt, Ausnahmen und Entscheidung zur Freigabe festhalten. Der fachliche Nachweis enthält interne Computer- und Kontonamen. Die Aufbewahrung richtet sich nach den betrieblichen Vorgaben. Verschlüsselte Geräteaufträge können weiterhin Zugangsdaten enthalten und gehören nicht in einen allgemeinen Prüfbericht.
 
 ## 8. Fehlerbehandlung und Wiederherstellung
 
 ### 8.1 Teilerfolge zuerst einordnen
 
-Ein Abbruch der Steuerung stoppt keinen bereits zugewiesenen Geräteauftrag. Solange der Zustand unklar ist, keine zweite Zuweisung anlegen. Den Zugang zur produktiven Warteschlange gesperrt halten. Für jeden betroffenen Rechner die letzte bestätigte Aktion, aktuelle Bindung, Bootzeit und laufende Tasksequenz erfassen.
+Ein Abbruch der Steuerung stoppt keinen bereits zugewiesenen Geräteauftrag. Solange der Zustand unklar ist, keine zweite Zuweisung anlegen. Den Zugang zur produktiven Warteschlange gesperrt halten. Für jeden betroffenen Rechner die letzte bestätigte Aktion, aktuelle Bindung, Bootzeit und laufende Aufgabe erfassen.
 
 | Journalzustand | Bedeutung und nächster Schritt |
 |---|---|
-| Nur `.reserved` | Die Erstellung der Tasksequenz wurde begonnen. In der Konsole nach `HPC-<Schritt-ID>` suchen. Eine unklare Anlage durch den MCM-Verantwortlichen auflösen lassen. |
-| `.intent` ohne `.assignment` | Die Sequenz ist bekannt. Ob die Pflichtbereitstellung schon existiert, über die Site prüfen. Nur eine eindeutig zuordenbare aktive Bereitstellung weiter beobachten. |
-| `.assignment` ohne `.done` | Bestehende Gerätezuweisung, Clientprotokolle und Beleg vergleichen. Nach einem reinen Beobachter-Timeout bei noch gültigem Plan dieselbe Steuerung mit identischen Eingaben und demselben Journal fortsetzen. |
+| `.command` ohne `.done` | Auftrags-ID, Hash und Ziel mit dem aktuellen Befehl und den lokalen Phasenmarkern abgleichen. Bei reinem Beobachterausfall denselben noch gültigen Plan fortsetzen. |
 | `.done` ohne `accepted.json` | Einzelne Schritte sind angenommen. Bei einer geplanten Pause mit `-Through` innerhalb der Gültigkeit denselben Plan ohne Begrenzung fortsetzen. Frühere Belege und Zuordnungen werden erneut geprüft. |
 | `accepted.json` | Der Plan ist abgeschlossen. Eine weitere Funktionsprüfung verlangt einen eigenen `Validate`-Plan. |
 
-Die Steuerung bindet einen offenen Vorgang über `active.json` an den freigegebenen Plan, die Site, die Paketzuordnungen und das Clusterprofil. Die lokale Sperre wirkt innerhalb dieses Journalverzeichnisses. Nur einen zuständigen Controller mit einem festen Journal verwenden. Niemals auf einen leeren Pfad ausweichen oder Belege löschen, um einen blockierten Schritt erneut zu starten.
+Die Steuerung bindet einen offenen Vorgang über `active.json` an den freigegebenen Plan und das Clusterprofil. Die lokale Sperre wirkt innerhalb dieses Journalverzeichnisses. Nur einen zuständigen Controller mit einem festen Journal verwenden. Niemals auf einen leeren Pfad ausweichen oder Belege löschen, um einen blockierten Schritt erneut zu starten.
 
-Ein abgelaufener Plan, eine nicht auflösbare Zuweisung oder ein fehlgeschlagener bereits ausgeführter Schritt lassen sich nicht durch bloßes Wiederholen reparieren. Vor einer neuen Freigabe die frühere Bereitstellung kontrolliert beenden, alle Geräte abgleichen und den offenen Vorgang mit dem MCM-Verantwortlichen und der Änderungsfreigabe behandeln. Für unklare Abbrüche enthält das Paket keine automatische Freigabe eines Ersatzplans.
+Ein abgelaufener Plan, eine nicht auflösbare Zuweisung oder ein fehlgeschlagener bereits ausgeführter Schritt lassen sich nicht durch bloßes Wiederholen reparieren. Vor einer neuen Freigabe die frühere Bereitstellung kontrolliert beenden, alle Geräte abgleichen und den offenen Vorgang mit dem HPC-Verantwortlichen und der Änderungsfreigabe behandeln. Für unklare Abbrüche enthält das Paket keine automatische Freigabe eines Ersatzplans.
 
 ### 8.2 Lokale Diagnose ohne Änderung der Bindung
 
@@ -443,8 +421,8 @@ Alle angezeigten Thumbprints und den DER-Hash mit der Freigabe vergleichen. Bei 
 
 | Symptom | Vorgehen |
 |---|---|
-| Bereitstellung wartet | Clientrichtlinien, Paketversion und verfügbare Inhalte prüfen. `PolicyAgent.log`, `CAS.log` und `ContentTransferManager.log` auswerten. `WaitingRetry` kann entstehen, wenn die Tasksequenz vor der Paketrichtlinie eintrifft. |
-| Rechner neu gestartet, Verifikation fehlt | `smsts.log`, `CcmExec`, Netlogon, Domänenkanal und lokalen `<Schritt-ID>.restart`-Marker vergleichen. `Verify` verlangt die ursprünglichen Marker `<ID>.Execute` und `<ID>.restart`. Fehlercodes siehe [Setup, Abschnitt 8.4](Betrieb-Setup.md). Keine neue Tasksequenz unter anderer ID als Ersatz anlegen. |
+| Befehl wartet | Die bereitgestellte Revision, den letzten Lauf von `HPC-Operations-Command`, den SMB-Zugriff des Maschinenkontos und die Gültigkeitsdauer prüfen. |
+| Neustart ohne Verifikation | Netlogon, Domänenkanal, geplante Aufgabe, Bootzeit und die ursprünglichen Dateien `<ID>.Execute` und `<ID>.restart` abgleichen. |
 | Worker beendet sich mit Fehler | Unter `%ProgramData%\HPC-Operations` die Datei `Hpc-<Schritt-ID>-<Phase>.failure` prüfen, sofern vorhanden. Sie nennt Datei, Zeile und Fehlertyp. Anmelderechte, effektive Gruppenrichtlinien und Aufgabenplanung prüfen. Keine Anforderungsdateien entschlüsseln oder weitergeben. |
 | Blatt vorhanden, Staging unvollständig | Quittung, Thumbprint, DER-Hash, Label und Schlüsselcontainer prüfen. Bei unklarer Eigentümerschaft keine automatische Übernahme oder Löschung. Die PKI muss den Bestand abgleichen. |
 | CA-Prüfung schlägt fehl | Systemzeit, Wurzel, Zwischenstellen, Ausstellerfreigabe und Sperrinformationen im ausführenden Kontext prüfen. Das Endzertifikat einer CA nicht in den Stammspeicher importieren. |
@@ -458,9 +436,9 @@ Nach einer manuellen Wiederherstellung müssen alle Mitglieder wieder eine einde
 
 ### 8.4 Recovery nach einem unterbrochenen Wechsel
 
-**Zuerst den Zustand sichern.** Die Freigabe für Benutzerarbeit bleibt gesperrt. Der MCM-Betreiber ermittelt die zuletzt zugewiesene Schritt-ID und prüft auf der Site, ob der Client noch ausführt, wartet oder einen endgültigen Fehler gemeldet hat. Der HPC-Betrieb dokumentiert je Knoten den tatsächlichen Scheduler-Zustand, die aktiven Thumbprints, die lokale Bootzeit und die verfügbaren Schlüssel. Das PKI-Team bestätigt Gültigkeit und Vertrauensstatus beider Generationen. Der Datenbankbetrieb bewertet die SQL-Prüfungen des Heads. Bei einem Sicherheitsverdacht entscheidet zusätzlich die zuständige Sicherheitsstelle über die weitere Verwendung beider Schlüssel.
+**Zuerst den Zustand sichern.** Die Freigabe für Benutzerarbeit bleibt gesperrt. Der HPC-Betreiber ermittelt die zuletzt zugewiesene Schritt-ID und prüft lokal, ob der Empfänger noch ausführt, wartet oder einen endgültigen Fehler gemeldet hat. Der HPC-Betrieb dokumentiert je Knoten den tatsächlichen Scheduler-Zustand, die aktiven Thumbprints, die lokale Bootzeit und die verfügbaren Schlüssel. Das PKI-Team bestätigt Gültigkeit und Vertrauensstatus beider Generationen. Der Datenbankbetrieb bewertet die SQL-Prüfungen des Heads. Bei einem Sicherheitsverdacht entscheidet zusätzlich die zuständige Sicherheitsstelle über die weitere Verwendung beider Schlüssel.
 
-**Fall A – Nur die Beobachtung ist ausgefallen.** Die ursprüngliche Zuweisung ist eindeutig, die Site bestätigt keinen endgültigen Fehler und der Plan ist noch gültig. Sind Client, Richtlinie und die unveränderten Auftragsdaten verfügbar, die originale Tasksequenz abschließen lassen. Anschließend den identischen Rollout mit demselben Journal fortsetzen. Für die isolierte Kontrolle nur bis zur zuletzt bereits zugewiesenen Zeile gehen. Die folgende Abfrage verlangt den zugehörigen Eintrag `.assignment` und gleicht ihn mit `.intent` ab. Bei fehlender Zuordnung zuerst den Provider und Abschnitt 8.1 prüfen.
+**Fall A – Nur die Beobachtung ist ausgefallen.** Die ursprünglichen Auftragsdaten sind unverändert und der Plan ist noch gültig. Den identischen Plan mit demselben Journal fortsetzen. Für die isolierte Kontrolle nur bis zur zuletzt beauftragten Zeile gehen.
 
 ```powershell
 $entry = Read-Host 'Nummer der bereits zugewiesenen Aktion'
@@ -470,27 +448,23 @@ if ($number -lt 1 -or $number -gt $plan.Steps.Count) {
 }
 $item = $plan.Steps[$number - 1]
 $dir = Join-Path $rollout.JournalRoot $plan.Id
-$intent = Read-HpcJson (Join-Path $dir "$($item.Id).intent")
-$assigned = Read-HpcJson (Join-Path $dir "$($item.Id).assignment")
-if ($intent.Id -cne $item.Id -or $intent.Node -cne $item.Node -or
-    $assigned.Sequence -cne $intent.Sequence) {
-    throw 'Ungeklaerte Zuordnung'
-}
+$command = Read-HpcJson (Join-Path $dir "$($item.Id).command")
+Assert-HpcCommand $command $item
 $item | Format-List Node,Id,Action,Reboot
-$assigned | Format-List Sequence,Deployment
+$command | Format-List Id,Node,Revision,OrderSha256
 ```
 
-Mit der Anzeige aus **Überwachung → Bereitstellungen** vergleichen. Für jede frühere Zeile müssen die vollständigen Journaleinträge und ursprünglichen Zuweisungen intakt sein. Nur dann mit `Invoke-HpcRollout @rollout -Through $number` den Status bis zu dieser Stelle erneut prüfen. Der Befehl kann bei fehlender Startabsicht neue Zuweisungen auslösen. Er ist deshalb kein reiner Lesebefehl. Für `Retire` bleibt zusätzlich `-ApproveRetire` erforderlich. Bei einem regulären, geplanten Halt gemäß Abschnitt 3.4 direkt mit dem nächsten genehmigten Haltepunkt fortfahren.
+Für jede frühere Zeile müssen die vollständigen Journaleinträge intakt sein. Nur dann mit `Invoke-HpcOperations @rollout -Through $number` die ursprüngliche Ausführung wieder aufnehmen. Der Befehl kann fehlende Aufträge zustellen. Für `Retire` bleibt zusätzlich `-ApproveRetire` erforderlich.
 
-**Fall B – Die Aktion ist fehlgeschlagen oder ihre Wirkung ist unklar.** Auf dem Ziel die Dateinamen unter `%ProgramData%\HPC-Operations` mit `smsts.log` abgleichen. Nur der vollständige Beleg samt passendem Providerstatus erlaubt die Annahme.
+**Fall B – Die Aktion ist fehlgeschlagen oder ihre Wirkung ist unklar.** Auf dem Ziel die Dateinamen unter `%ProgramData%\HPC-Operations` mit der lokalen Aufgabenausführung abgleichen. Nur der vollständige Beleg samt passendem Befehlsjournal erlaubt die Annahme.
 
 | Fund auf dem Server | Aussage und Entscheidung |
 |---|---|
 | Keine Datei `<ID>.Execute` | Die lokale Phase ist nicht nachgewiesen. Zuweisung, Richtlinie, Cache und Signatur prüfen. Bei `Stage` kann der vorgelagerte Schritt `Install tools` bereits ausgeführt sein. |
 | `<ID>.Execute` vorhanden, keine Abschlussdatei | Die Phase wurde beansprucht. Sie kann vor, während oder nach einer Änderung unterbrochen worden sein. Livezustand und Worker-Protokoll abgleichen. Kein zweiter Start. |
-| `<ID>.restart` | `Switch` hat den Vorzustand der Bootzeit gespeichert. Die Bindung kann bereits geändert sein. Die native Fortsetzung derselben Tasksequenz beobachten. |
+| `<ID>.restart` | `Switch` hat den Vorzustand der Bootzeit gespeichert. Die Bindung kann bereits geändert sein. Den Neustartmarker und den nächsten Lauf der lokalen Aufgabe beobachten. |
 | `<ID>.Verify` ohne `<ID>.json` | Die Verifikation wurde begonnen. Sie ist nicht erneut unter derselben ID ausführbar. Dienste, Bootzeit und Bindungen vor einer gesonderten Reparatur prüfen. |
-| `<ID>.json` nur lokal | Ein lokales Ergebnis liegt vor. Übertragung, ACLs und MCM-Endstatus abgleichen. Keinen Ersatzbeleg auf der Freigabe erzeugen und keine Quittung nachtragen. |
+| `<ID>.json` nur lokal | Ein lokales Ergebnis liegt vor. Übertragung, ACLs und Aufgabenergebnis abgleichen. Keinen Ersatzbeleg auf der Freigabe erzeugen und keine Quittung nachtragen. |
 
 Bei einem gescheiterten Wechsel von A nach B entscheidet der erreichte Zustand über die Wiederherstellung. Bei einem unterbrochenen Rückwechsel sind A und B in dieser Tabelle zu vertauschen.
 
@@ -527,7 +501,7 @@ Get-Service -Name 'Hpc*' | Select-Object Name,Status
 (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()
 ```
 
-**Fall C – Keine reguläre Fortsetzung möglich.** Das betrifft insbesondere abgelaufene Aufträge, endgültige Fehler, beschädigte Journale und widersprüchliche Bindungen. Die MCM-Verantwortlichen müssen weitere Ausführung der alten Bereitstellung ausschließen und bereits empfangene Richtlinien auf dem Client berücksichtigen. Der Änderungsverantwortliche dokumentiert die nachgewiesenen Auswirkungen und lässt eine konkrete Reparatur oder eine konsistente Wiederherstellung genehmigen. Bei unklarer Bindung oder fehlendem Schlüssel den HPC- und PKI-Support hinzuziehen. Die Standortverfahren für gesicherte Schlüssel, Systemzustände und SQL-Daten müssen zueinander passen. Eine isolierte Rücksicherung eines einzigen Rechners kann den Widerspruch vergrößern.
+**Fall C – Keine reguläre Fortsetzung möglich.** Das betrifft insbesondere abgelaufene Aufträge, endgültige Fehler, beschädigte Journale und widersprüchliche Bindungen. Die HPC-Verantwortlichen müssen weitere Ausführung der alten Bereitstellung ausschließen und bereits empfangene Aufträge auf dem Server berücksichtigen. Der Änderungsverantwortliche dokumentiert die nachgewiesenen Auswirkungen und lässt eine konkrete Reparatur oder eine konsistente Wiederherstellung genehmigen. Bei unklarer Bindung oder fehlendem Schlüssel den HPC- und PKI-Support hinzuziehen. Die Standortverfahren für gesicherte Schlüssel, Systemzustände und SQL-Daten müssen zueinander passen. Eine isolierte Rücksicherung eines einzigen Rechners kann den Widerspruch vergrößern.
 
 **Grenze des Pakets.** Es gibt keinen Befehl zum Abbrechen und Freigeben eines gescheiterten Plans. Ein zurückgebliebenes `active.json` sperrt auch einen neuen `Validate`- oder `Rollback`-Plan. Selbst wenn `accepted.json` bereits geschrieben wurde, kann ein Abbruch vor dem Entfernen von `active.json` eine Klärung erfordern. Die Paketverantwortlichen müssen den betroffenen Journalzustand gesondert untersuchen und das weitere Verfahren freigeben. Bis zur Klärung weder Journaldateien löschen oder bearbeiten noch auf einen anderen Journalpfad wechseln.
 

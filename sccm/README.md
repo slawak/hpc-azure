@@ -50,7 +50,8 @@ Für einen bereits eingerichteten Cluster mit CA-Zertifikat reicht ein eigener B
 4. **Prüfen und bauen.** Auf einer vertrauenswürdigen Windows-Signierstation das [Vollmedium von Microsoft](https://www.microsoft.com/en-us/download/details.aspx?id=108895) bereitstellen. [Build.ps1](Build.ps1) erzeugt aus geprüften Dateien je einen Ordner Setup, Operations und Management sowie die gemeinsame `Release.json`.
 5. **Veröffentlichen.** Nach unabhängiger Bestätigung des Release-Hashs das gesamte Ergebnis in eine neue geschützte UNC-Quelle übernehmen. [Publish-HpcRelease](ConfigMgr/Publish.ps1) verteilt die drei Pakete und weist zuerst nur die Management-Werkzeuge der vorgesehenen Station zu. Siehe [Management, Abschnitte 3 und 4](docs/Betrieb-Management.md).
 6. **Installieren.** Auf der Verwaltungsstation die erste gemeinsame Generation erstellen und `New-HpcOrders -Mode Install` mit allen erforderlichen Parametern verwenden. Den öffentlichen Plan prüfen. Den Hash unabhängig bestätigen und mit `Invoke-HpcRollout` verteilen. Bei 1+2 kann der Betreiber mit `-Through 3` vor dem ersten Setup pausieren.
-7. **Abnehmen.** Alle geplanten Knoten, SQL-Proben und Jobresultate mit dem MCM-Status abgleichen. Erst nach vollständigem Abschluss die betriebliche Freigabe erteilen. Wiederanlauf und Fehlerfälle stehen in [Operations](docs/Betrieb-Operations.md).
+7. **Abnehmen.** Installationsstatus, Gerätebelege, SQL-Proben und Jobresultate prüfen. Erst nach vollständigem Abschluss die betriebliche Freigabe erteilen.
+8. **Betreiben.** Für `Stage`, `Rotate`, `Rollback`, `Validate` und `Retire` die passenden Aufträge ausstellen und mit [Invoke-HpcOperations](docs/Betrieb-Operations.md) starten. Diese Befehle verwenden die installierten Werkzeuge und den geschützten SMB-Austausch. MCM verteilt die Software. Die Zertifikatswechsel, Neustarts bei Rotation und Jobprüfungen laufen unabhängig vom MCM-Client.
 
 ## Prüfungen ohne Site
 

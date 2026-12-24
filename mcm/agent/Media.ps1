@@ -29,7 +29,7 @@ function Assert-McmBlob($Entry,[long]$ExpiresUtc) {
     if ($params.spr -cne 'https' -or $params.sp -cne 'r' -or $params.sr -cne 'b' -or
         !$params.sig -or !$params.sv -or !([datetimeoffset]::TryParse($params.se,[ref]$end)) -or
         $end.ToUnixTimeSeconds() -lt $ExpiresUtc -or $end -gt $now.AddHours(12)) {
-        throw 'Require HTTPS, blob-only read permission and expiry covering the lease within twelve hours.'
+        throw 'Require HTTPS, blob-only read permission and expiry covering the media window within twelve hours.'
     }
     if ($params['st'] -and [datetimeoffset]$params['st'] -gt $now) { throw 'Media access starts in the future.' }
     if ($params['ske'] -and [datetimeoffset]$params['ske'] -lt $end) { throw 'Delegation expires before access.' }
@@ -110,7 +110,7 @@ function New-McmAgentPackage($Context,$Receipt=$null) {
     $online=$media.Schema -eq 2
     $files=Read-McmScripts $media['Bundle'] (!$online -and !$media.AllowUnsignedLabScripts)
     $plan=New-McmPackagePlan $Context.Lab $Context.Manifest.runId (!$media.AllowUnsignedLabScripts) `
-        -ExerciseRollback:$media.ExerciseRollback -Retire:$media.Retire
+        -ExerciseRollback:$media.ExerciseRollback -Retire:$media.Retire -Run10:([bool]$Context.Manifest['run10'])
     $hashes=[ordered]@{}
     if ($online) {
         # Until CM01 signs the fixed script set, there is no deployable revision.

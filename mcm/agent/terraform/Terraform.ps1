@@ -115,7 +115,7 @@ function New-McmTfPlan($Context,[switch]$Destroy) {
     $m = $Context.Manifest
     $argsTf = @('plan','-input=false','-no-color',"-out=$($Context.Plan)",
         "-var=subscription_id=$($m.subscriptionId)","-var=resource_group_name=$($m.resourceGroup)",
-        '-var=enable_bastion=false','-var=image_version=latest')
+        '-var=enable_bastion=false','-var=image_version=latest',"-var=run10=$(([bool]$m['run10']).ToString().ToLowerInvariant())")
     if ($Destroy) { $argsTf += '-destroy' }
     Invoke-McmTfCli $Context $argsTf
     $review = Assert-McmTfReview $Context -Destroy:$Destroy
@@ -154,12 +154,18 @@ function Export-McmTfInventory($Context) {
     if (!$tf.PSObject.Properties['lab'] -or !$tf.PSObject.Properties['credentials']) {
         throw 'Incomplete Terraform outputs after partial deployment. Preserve state and inspect the private Terraform diagnostic before recovery.'
     }
-    if ($tf.credentials.sensitive -ne $true -or $tf.credentials.value.vm_passwords.PSObject.Properties.Name.Count -ne 7) {
-        throw 'Missing private Run 08 credentials.'
+    if ($tf.credentials.sensitive -ne $true -or (($tf.credentials.value.vm_passwords.PSObject.Properties.Name | Sort-Object) -join ',') -cne
+        (($Context.Topology.Nodes.Keys | Sort-Object) -join ',')) {
+        throw 'Missing private VM credentials.'
+    }
+    if ($Context.Manifest['run10']) {
+        $creds = $tf.credentials.value
+        if ($creds.hpcsubmit_password.Length -ne 32 -or $creds.hpcdenied_password.Length -ne 32 -or
+            $creds.hpcsubmit_password -ceq $creds.hpcdenied_password) { throw 'Invalid client test credentials.' }
     }
     Assert-McmTfDeployment $Context $tf.lab.value
     if (![IO.File]::Exists($out)) { Write-LocalHpcFile $out $json }
-    Write-Host 'Verified the seven McmStandard24 VMs, VM identities, NICs, disk layout, subnet, NAT and all 17 NSG rules.'
+    Write-Host 'Verified all expected VM identities, NICs, disk layout, subnet, NAT and NSG rules.'
 }
 
 function Invoke-McmTerraform {
@@ -201,8 +207,8 @@ function Invoke-McmTerraform {
         switch ($Action) {
             TestProviders {
                 $report = Invoke-McmTfCli $ctx @('test','-filter=tests/profile.tftest.hcl','-no-color') -Text
-                if ($report -notmatch 'Success! 5 passed, 0 failed\.') { throw 'Incomplete McmStandard24 provider tests.' }
-                Write-Host 'PASS 5 Terraform tests with mock providers.'
+                if ($report -notmatch 'Success! 7 passed, 0 failed\.') { throw 'Incomplete McmStandard24 provider tests.' }
+                Write-Host 'PASS 7 Terraform tests with mock providers.'
             }
             Plan { New-McmTfPlan $ctx }
             Apply { Invoke-McmTfApply $ctx; Export-McmTfInventory $ctx }

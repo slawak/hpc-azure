@@ -1,6 +1,6 @@
 # HPC Pack 2019 auf Azure testen
 
-**[Quellarchive herunterladen](docs/Releases.md)** und vor dem Entpacken die Commit-ID und Prüfsummen kontrollieren.
+[Quellarchive und Release Candidates](docs/Releases.md) · [Lauf 10A–10E, Ablauf und offene Standortanbindung](run10/README.md)
 
 Für **Microsoft Configuration Manager (MCM)** stehen zwei Einstiege bereit.
 
@@ -77,10 +77,10 @@ Arbeite in einer PowerShell-Sitzung und stoppe beim ersten Fehler.
 - Installiere Git, [PowerShell ab 7.4](https://learn.microsoft.com/powershell/scripting/install/installing-powershell), [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) und [Terraform](https://developer.hashicorp.com/terraform/install) ab 1.11.4 und unter 2.0. Die [Provider-Versionen](infra/versions.tf) sind festgelegt.
 - Beginne in einem neuen, privaten Verzeichnis auf einem verschlüsselten Laufwerk. **Der Terraform-State enthält neun Kennwörter, mit CA01 zehn und mit CA01 und CL01 vierzehn.** Schütze auch Pläne, Sicherungen und das Verzeichnis `.lab` mit den privaten Schlüsseln. Deaktiviere Debug-Protokolle und PowerShell-Transkripte.
 
-Wenn du noch keine Arbeitskopie hast, klone das Repository im geschützten Verzeichnis.
+Wenn du noch keine Arbeitskopie hast, entpacke ein [geprüftes Quellarchiv](docs/Releases.md) im geschützten Verzeichnis. Alternativ genügt der aktuelle Stand des Standardbranches.
 
 ```powershell
-git clone https://github.com/slawak/hpc-azure.git
+git clone --depth 1 --single-branch https://github.com/slawak/hpc-azure.git
 Set-Location ./hpc-azure
 ```
 

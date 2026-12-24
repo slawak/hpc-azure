@@ -278,7 +278,7 @@ Die Verwaltung erstellt den Plan per [Orders.ps1](../Management/Orders.ps1) unte
 
 ### 5.3 Welche Tasksequenzen der Installationsplan erzeugt
 
-**Jeder Planschritt erhält eine eigene MCM-Tasksequenz für genau einen Rechner.** Der Koordinator legt sie einzeln an. Erst wenn der Provider den Erfolg der Bereitstellung für dieses Gerät meldet und der zugehörige Ergebnisbeleg die Prüfung bestanden hat, gibt der Koordinator den nächsten Schritt frei. Die 16 Schritte des folgenden Beispiels sind deshalb auch 16 Tasksequenzen. In der Konsole erscheinen sie nach und nach unter **Softwarebibliothek → Betriebssysteme → Tasksequenzen**.
+**Bei drei Servern umfasst der Installationsplan 16 Schritte und sechs MCM-Tasksequenzen.** Pro Server verteilt eine Tasksequenz die lokalen Werkzeuge. Eine zweite installiert die HPC-Rolle. Für die anderen Aufgaben verwendet die Steuerung direkte Befehle über den [geschützten Austausch](Transport.md). Jeder Schritt braucht einen eigenen Gerätebeleg.
 
 Die separate Tasksequenz `HPC-MGMT-<Release-ID>` hat vorher die Verwaltungswerkzeuge auf OPS01 mit `Install tools` installiert. Sie gehört zur Veröffentlichung und zählt im Installationsplan nicht mit. Die folgenden Tasksequenzen heißen `HPC-<Operations-ID>`. Die Nummer links beschreibt die Position im Plan. Die Operations-ID steht im Feld `Id` des jeweiligen Schritts. Die Paket-ID der Tasksequenz und die ID ihrer Bereitstellung vergibt MCM zusätzlich.
 
@@ -296,15 +296,15 @@ Die separate Tasksequenz `HPC-MGMT-<Release-ID>` hat vorher die Verwaltungswerkz
 | 15 | `Multi` auf HN01 | Acht Aufgaben liefern die erwarteten Ergebnisse und nutzen beide Computes. |
 | 16 | `Sweep` auf HN01 | Alle 32 Parameterwerte wurden auf den beiden Computes verarbeitet. Die Quadrate stimmen und der Plan kann abgeschlossen werden. |
 
-Die [Planerstellung](../ConfigMgr/Plan.ps1) verwendet die Reihenfolge aus dem Clusterprofil. Die [Jobsteuerung](../Operations/Cluster.ps1) läuft auf dem Head. Deshalb ist bei den Schritten 13 bis 16 HN01 das Ziel der Tasksequenz, während die Rechenaufgaben auf den Computes laufen. Für andere Clustergrößen die Nummern aus der Vorschau in Abschnitt 5.4 übernehmen.
+Die [Planerstellung](../ConfigMgr/Plan.ps1) verwendet die Reihenfolge aus dem Clusterprofil. Die [Jobsteuerung](../Operations/Cluster.ps1) läuft auf dem Head. Deshalb ist bei den Schritten 13 bis 16 HN01 das Ziel des Betriebsbefehls, während die Rechenaufgaben auf den Computes laufen. Für andere Clustergrößen die Nummern aus der Vorschau in Abschnitt 5.4 übernehmen.
 
 **Aufbau in der MCM-Konsole.** [Get-HpcSequenceSteps](../ConfigMgr/Rollout.ps1) erzeugt die folgenden Schrittnamen. Der [Provider](../ConfigMgr/Provider.ps1) setzt sie in native Schritte der Typen *Run PowerShell Script* und *Restart Computer* um.
 
 | Aktion im Installationsplan | Paket | Native Schritte in Ausführungsreihenfolge |
 |---|---|---|
-| `Stage` | Operations | `Install tools` startet [Install-Tools.ps1](../Install-Tools.ps1) mit der Operations-Revision. `Execute` startet [Invoke-Step.ps1](../Invoke-Step.ps1) für die Zertifikatsbereitstellung. |
+| `Stage` | Operations | Nur `Install tools` über [Install-Tools.ps1](../Install-Tools.ps1). Der anschließende direkte Befehl stellt das Zertifikat bereit. |
 | `Setup` | Setup | `Execute` startet [Invoke-Step.ps1](../Invoke-Step.ps1) für das lokale Setup. `Restart Windows` startet das installierte Windows von der Festplatte. `Verify` ruft dasselbe Skript mit identischer Revision und Operations-ID in der Prüfphase auf. |
-| Alle übrigen Aktionen | Operations | Nur `Execute` mit [Invoke-Step.ps1](../Invoke-Step.ps1). Die jeweilige Aktion steht im signierten, gerätebezogenen Auftrag. Es gibt keinen gesonderten Neustart. |
+| Alle übrigen Aktionen | Operations | Keine Tasksequenz. Die lokale Aufgabe verarbeitet den signierten Auftrag. |
 
 Der Client lädt den Inhalt vorab lokal. MCM startet die Pflichtbereitstellung sobald zulässig und wiederholt sie nicht automatisch. Die Skriptschritte verwenden `AllSigned`, akzeptieren ausschließlich den Rückgabecode 0 und haben je 45 Minuten Zeit. Die lokale Domänenaufgabe hat eine eigene kürzere Grenze gemäß Abschnitt 6.1. Die standardmäßig 90 Minuten Beobachtungszeit des Koordinators pro Zuweisung und die Gültigkeitsdauer des Gesamtplans sind davon unabhängig.
 
@@ -323,6 +323,10 @@ $plan = Read-HpcApprovedPlan $c $release $path $hash
 if ($plan.Mode -cne 'Install') { throw 'Expected an install plan' }
 for ($i = 0; $i -lt $plan.Steps.Count; $i++) {
     $step = $plan.Steps[$i]
+    if ($step.Action -notin 'Stage','Setup') {
+        [pscustomobject]@{Nr=$i+1; Ziel=$step.Node; Aktion=$step.Action; Name='Direct'}
+        continue
+    }
     $native = @(Get-HpcSequenceSteps -Step $step -Packages $packages)
     [pscustomobject]@{
         Nr = $i + 1
@@ -428,7 +432,7 @@ Read-HpcJson (Join-Path $journal 'accepted.json')
 
 | Nachweis | Abnahmekriterium |
 |---|---|
-| MCM | Pro Ziel und Schritt genau eine passende Zuweisung und ein Erfolgsstatus. Die veröffentlichte Paketrevision bleibt unverändert. |
+| MCM | Pro Server je eine erfolgreiche Zuweisung für Werkzeuge und Setup. Die veröffentlichte Paketrevision bleibt unverändert. |
 | Setup | `Code` ist 0 oder 3010, `Boot` ist größer als `BeforeBoot`, Version stimmt, keine unerklärten Rollen oder lokalen SQL-Instanzen. |
 | SQL | Der separate Beleg `SqlMachine` enthält `Machine=True` und `Databases=7`. Im Setup-Beleg steht auch beim Head `Databases=0`, weil dieses Feld ausschließlich die gesonderte Maschinenprüfung zählt. |
 | Cluster | Der Head ist für Benutzerjobs offline und hat keine Nebenrolle. Genau die genehmigten Computes sind online und die Zertifikatsbindungen stimmen. |
@@ -453,7 +457,7 @@ if (!(Test-Path -LiteralPath $journal -PathType Container)) {
 for ($i = 0; $i -lt $plan.Steps.Count; $i++) {
     $step = $plan.Steps[$i]
     $stem = Join-Path $journal $step.Id
-    $phases = @('reserved','intent','assignment','done' |
+    $phases = @('reserved','intent','assignment','command','done' |
         Where-Object { Test-Path -LiteralPath "$stem.$_" })
     [pscustomobject]@{
         Nr = $i + 1
@@ -465,7 +469,7 @@ for ($i = 0; $i -lt $plan.Steps.Count; $i++) {
 }
 ```
 
-Wählen Sie die erste offene Nummer aus. Stimmen Sie die Werte aus `<ID>.intent` für `Sequence` sowie `<ID>.assignment` für `Deployment` mit **Überwachung → Bereitstellungen** in MCM ab. Auf dem Zielgerät dieselben IDs, Uhrzeit und Schrittnamen in `smsts.log` prüfen. Bei einem abweichenden Gerät, einem fehlenden Zwischeneintrag vor späteren Erfolgen oder mehreren Zuweisungen anhalten und die MCM-Administration hinzuziehen.
+Bei direkten Aufträgen den Eintrag `<ID>.command` gemäß [Operations](Betrieb-Operations.md) untersuchen. Für Installationen die Werte aus `<ID>.intent` und `<ID>.assignment` mit **Überwachung → Bereitstellungen** sowie `smsts.log` am Zielgerät abgleichen. Abweichungen oder doppelte Zuweisungen mit der MCM-Administration klären.
 
 | Letzter Stand | Zulässige Fortsetzung |
 |---|---|

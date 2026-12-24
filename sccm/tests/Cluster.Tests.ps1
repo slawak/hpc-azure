@@ -214,11 +214,11 @@ function Confirm-ProbeEvidence($Result,[hashtable]$Ledger) {
     $receipt=[pscustomobject]@{
         Id=$step.Id; Node=$Result.Head; Action=$Result.Action; Revision=$step.Revision
         GenerationId=$certificate.Id; Thumbprint=$certificate.Thumbprint; LeafSha256=$certificate.LeafSha256
-        SequenceId='PR100001'; DeploymentId='PR120001'; Code=0
+        SequenceId='Direct'; DeploymentId=$step.Id; Code=0
         BeforeBoot=$stamp; Boot=$stamp; Jobs=$Result.Jobs; Databases=0; Machine=$false; Version='6.3.8364.0'
     }
     $record=$receipt | ConvertTo-Json -Depth 10 | ConvertFrom-Json
-    Assert-HpcReceipt $record $step 'PR100001' 'PR120001' $Ledger
+    Assert-HpcReceipt $record $step Direct $step.Id $Ledger
 }
 $original=$env:COMPUTERNAME
 try {

@@ -14,7 +14,7 @@ Connect-BootstrapAccount @{subscriptionId=$SubscriptionId;tenantId=$TenantId}
 $id = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName"
 $group = Invoke-AdminArm GET $id '2022-09-01'
 $tags = $group.tags
-$ctx = Get-McmLease $SubscriptionId $TenantId $tags.hpcLease $tags.hpcExpiry $tags.hpcGrant
+$ctx = Get-McmLease $SubscriptionId $TenantId $tags.hpcLease $tags.hpcExpiry $tags.hpcGrant -Run10:($tags['hpcRun'] -ceq '10')
 if ($id -cne $ctx.Paths.Lab) { throw 'Resource group and lease do not match.' }
 Assert-McmGroup $group $ctx $ctx.Paths.Lab
 Assert-McmGroup (Invoke-AdminArm GET $ctx.Paths.Control '2022-09-01') $ctx $ctx.Paths.Control
@@ -28,4 +28,4 @@ $list = Invoke-AdminArm GET "$($ctx.Paths.Subscription)/providers/Microsoft.Auth
 if ($list['nextLink'] -or @($list.value).Count -ne 1) { throw 'Review expiry role count and RBAC propagation.' }
 Assert-VS50Assignment $list.value[0] $ctx.Plan $ctx.Binding
 Assert-VS50Health $logic
-Get-McmCapacity $SubscriptionId
+Get-McmCapacity $SubscriptionId -Run10:($tags['hpcRun'] -ceq '10')

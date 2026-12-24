@@ -75,6 +75,14 @@ $usage = @(
     @{name=@{value='standardDasv7Family'};currentValue=0;limit=12}
     @{name=@{value='virtualMachines'};currentValue=0;limit=7}
 )
+$later = [datetimeoffset]::UtcNow.AddHours(48).ToUnixTimeSeconds()
+$extended = Get-McmLease @ids -Expiry $later -Run10
+if ($extended.Paths.Marker.hpcRun -cne '10' -or
+    $extended.Body.properties.definition.actions.ExpireLab.expression -notlike "*$later*" -or
+    $extended.Binding.scope -cne $lab) { throw 'Incorrect Run 10 expiry.' }
+Expect-McmFailure { Get-McmLease @ids -Expiry ($later+120) -Run10 } '*expiry*'
+Expect-McmFailure { Get-McmLease @ids -Expiry $later } '*expiry*'
+Expect-McmFailure { Test-McmQuota $skus $usage -Run10 } '*cores needs 28*'
 $rows = @(Test-McmQuota $skus $usage)
 if ($rows.Count -ne 4 -or ($rows | Where-Object Metric -eq 'cores').Needed -ne 24) { throw 'Incorrect inventory.' }
 foreach ($row in $usage) {
@@ -90,6 +98,10 @@ $cliUsage = @'
   {"name":{"value":"virtualMachines"},"currentValue":"0","limit":"25000"}
 ]
 '@ | ConvertFrom-Json
+$extendedQuota = @(Test-McmQuota $skus $cliUsage -Run10)
+if (($extendedQuota | Where-Object Metric -eq 'cores').Needed -ne 28 -or
+    ($extendedQuota | Where-Object Metric -eq 'virtualMachines').Needed -ne 9 -or
+    ($extendedQuota | Where-Object Metric -eq 'standardDSv5Family').Needed -ne 16) { throw 'Wrong Run 10 quota.' }
 $regional = Test-McmQuota $skus $cliUsage | Where-Object Metric -eq 'cores'
 if ($regional.Limit -isnot [long] -or $regional.Limit -ne 40 -or $regional.Free -ne 40) {
     throw 'Expected numeric CLI quota counts.'
@@ -168,6 +180,10 @@ function Invoke-AdminArm {
     $account = @{SubscriptionId=$ids.SubscriptionId; TenantId=$ids.TenantId}
     Expect-McmFailure { & "$module/New-McmLease.ps1" @account -RemainingUsd 40 -WhatIf } '*omit both*'
     Expect-McmFailure { & "$module/New-McmLease.ps1" @account -EstimatedHourlyUsd 3 -WhatIf } '*omit both*'
+    Expect-McmFailure { & "$module/New-McmLease.ps1" @account -Run10 } '*Confirm*'
+    Expect-McmFailure { & "$module/New-McmLease.ps1" @account -Run10 -LifetimeMinutes 480 } '*fixed*'
+    Expect-McmFailure { & "$module/New-McmLease.ps1" @account -LifetimeMinutes 601 } '*600 minutes*'
+    Expect-McmFailure { & "$module/New-McmLease.ps1" @account -Run10 -EstimatedHourlyUsd 1 -RemainingUsd 50 } '*exceeds*'
     & "$module/New-McmLease.ps1" @account -LifetimeMinutes 480 -WhatIf
     if ($arm.Count) { throw 'Preview changed the lab.' }
     $leaseRecord = & "$module/New-McmLease.ps1" @account -EstimatedHourlyUsd 3 -RemainingUsd 40
@@ -187,6 +203,19 @@ function Invoke-AdminArm {
     $arm.Remove($fixture.grant)
     & $remove
     if ($arm.Count) { throw 'Orphaned timer resources.' }
+    $start = [datetimeoffset]::UtcNow.ToUnixTimeSeconds()
+    $leaseRecord = & "$module/New-McmLease.ps1" @account -Run10 -EstimatedHourlyUsd 1.25 -RemainingUsd 100
+    $tags = $arm[$fixture.workflow].tags
+    if ($arm.Count -ne 5 -or $leaseRecord.EstimatedUsd -ne 66.69d -or
+        $leaseRecord.ExpiresUtc.ToUnixTimeSeconds() -lt $start + 172800 -or
+        $leaseRecord.ExpiresUtc.ToUnixTimeSeconds() -gt [datetimeoffset]::UtcNow.ToUnixTimeSeconds() + 172800 -or
+        $tags.hpcRun -cne '10' -or $tags.hpcHourlyUsd -cne '1.25' -or $tags.hpcRemainingUsd -cne '100' -or
+        (& $test) -ne 'offline') { throw 'Run 10 timer or budget binding failed.' }
+    $arm.Remove("/subscriptions/$($ids.SubscriptionId)/resourceGroups/$($leaseRecord.ResourceGroupName)")
+    $arm.Remove($fixture.grant)
+    & $remove
+    if ($arm.Count) { throw 'Orphaned Run 10 timer.' }
+    'PASS Run 10 fixed deadline, quota, budget, operator timer and cleanup.'
     $start = [datetimeoffset]::UtcNow.ToUnixTimeSeconds()
     $leaseRecord = & "$module/New-McmLease.ps1" @account -LifetimeMinutes 480
     if ($arm.Count -ne 5 -or $null -ne $leaseRecord.EstimatedUsd -or

@@ -124,7 +124,7 @@ Für jeden Rechenknoten mit `$node = $cluster.Computes[0]` und den weiteren Indi
 
 ## Optionale SMB-Freigabe
 
-Die [Auftragssteuerung](../Management/Orders.ps1) schreibt je Schritt `Orders\<Knoten>\<ID>.cms`. Der ConfigMgr-Client liest unter `SYSTEM` über das Computerkonto seines Knotens. Er schreibt das Ergebnis nach `Evidence\<Knoten>\<ID>.json`. Die Betreiber prüfen den Beleg zusammen mit dem unabhängigen Bereitstellungsstatus. Diese Freigabe ist getrennt von den ConfigMgr-Paketquellen. Wer sie bereits betreibt, überprüft die folgenden Anforderungen manuell.
+Die [Auftragssteuerung](../Management/Orders.ps1) legt die verschlüsselten Umschläge im privaten lokalen Planverzeichnis ab. Der Controller veröffentlicht jeden einzeln als `Orders\<Knoten>\<ID>.cms`. Für direkte Befehle enthält `Orders\<Knoten>\command.json` die ID, den Zielknoten, die Paketrevision und den Hash des aktuellen Umschlags. Der Empfänger verwendet dafür ausschließlich den fest vorgegebenen Pfad. Jede Aktion erfordert einen gültigen, für das Gerät verschlüsselten und signierten Auftrag. Ein Neustart des Controllers ändert weder die Frist noch die ID. Der Server liest als SYSTEM über sein Computerkonto und schreibt nach `Evidence\<Knoten>\<ID>.json`. Bei Installationen kommt der Status der MCM-Zuweisung hinzu. Die Freigabe getrennt von den Paketquellen betreiben.
 
 | Pfad | Computer des Zielknotens | Andere Clustercomputer | Operatorgruppe |
 |---|---|---|---|

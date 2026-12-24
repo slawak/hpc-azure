@@ -86,7 +86,7 @@ function Invoke-HpcNodeCertificate($Cluster,$Action,$StateRoot,$Generation,$Pfx,
     } elseif ($Pfx -or $Password) { throw 'Unexpected secret transfer' }
 }
 
-function Invoke-StepTest($Item,[string]$StepPhase='Execute',[string]$SequenceId=$sequence,[string]$DeploymentId=$deployment) {
+function Invoke-StepTest($Item,[string]$StepPhase='Execute',[string]$SequenceId=$(if ($Item.Action -eq 'Setup') { $sequence } else { 'Direct' }),[string]$DeploymentId=$(if ($Item.Action -eq 'Setup') { $deployment } else { $Item.Id })) {
     $kind = if ($Item.Action -eq 'Setup') { 'Setup' } else { 'Operations' }
     Assert-HpcOrder $profile $Item $Item.Id $revisionHash $kind $StepPhase
     Invoke-HpcOperation $profile $Item $stateDir $temporary $temporary $SequenceId $DeploymentId $StepPhase
@@ -104,7 +104,8 @@ function Confirm-Proof($Item) {
         Head=$profile.Head; Computes=$profile.Computes; JobUser=$profile.JobUser
     }
     $receipt = Read-HpcJson $evidence
-    Assert-HpcReceipt $receipt $step $sequence $deployment @{}
+    if ($Item.Action -eq 'Setup') { Assert-HpcReceipt $receipt $step $sequence $deployment @{} }
+    else { Assert-HpcReceipt $receipt $step Direct $Item.Id @{} }
     if ([IO.File]::ReadAllText($evidence) -match 'dummy-|password') { throw 'Credential in evidence' }
     return $receipt
 }
@@ -309,7 +310,7 @@ try {
         $pendingItem.SequenceId = @($sequence)
         [IO.File]::WriteAllText($pending, ($pendingItem | ConvertTo-Json -Depth 8))
         Expect-Failure 'restart context' { Invoke-StepTest $item Verify }
-        $pendingItem.SequenceId = $sequence
+        $pendingItem.SequenceId = if ($action -eq 'Setup') { $sequence } else { 'Direct' }
         $pendingItem.BeforeBoot = 0
         [IO.File]::WriteAllText($pending, ($pendingItem | ConvertTo-Json -Depth 8))
         Expect-Failure 'reboot|restart' { Invoke-StepTest $item Verify }

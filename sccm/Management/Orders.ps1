@@ -18,6 +18,10 @@ function New-HpcOrders {
     )
     Set-StrictMode -Version Latest
     $ErrorActionPreference = 'Stop'
+    if (![IO.Path]::IsPathRooted($Directory) -or $Directory -match '^[\\/]{2}' -or
+        ([IO.File]::GetAttributes($Directory) -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Use an existing, protected local plan directory.'
+    }
     $plan = New-HpcPlan $Cluster $Release $Mode $Generation $Previous -Hours $Hours
     if ((Get-HpcEnvelopeSha256 $Signer) -ine $Cluster.OrderSignerSha256) { throw 'Wrong order signer.' }
     if ($Mode -ne 'Stage' -and (!$SetupCredential -or !$JobCredential -or
@@ -50,7 +54,9 @@ function New-HpcOrders {
             }
             $envelope = Protect-HpcOrder -Order $order -Recipient $keys[$step.Node] -Signer $Signer
             $order = $null
-            $dest = [IO.Path]::Combine($Cluster.Exchange,'Orders',$step.Node,"$($step.Id).cms")
+            # Withhold future commands from the mailbox operator until the
+            # controller has accepted the preceding step in the approved plan.
+            $dest = [IO.Path]::Combine($Directory,"$($step.Id).cms")
             $bytes = [Text.Encoding]::ASCII.GetBytes($envelope)
             $file = [IO.File]::Open($dest,'CreateNew','Write','None')
             try { $file.Write($bytes,0,$bytes.Length); $file.Flush($true) } finally { $file.Dispose() }

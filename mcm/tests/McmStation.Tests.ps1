@@ -1,0 +1,124 @@
+#requires -Version 7.4
+# Exercise the real support-file pins and guest command envelope without Azure.
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+. "$PSScriptRoot/Fixtures.ps1"
+. "$PSScriptRoot/../agent/sandbox/Sandbox.ps1"
+. "$PSScriptRoot/../agent/Workflow.ps1"
+. "$PSScriptRoot/../agent/Guest.ps1"
+
+$files=Get-McmSupportFiles OPS01
+foreach ($required in 'run10/Station.ps1','run10/Schedule.ps1','run10/Archive.ps1','run10/PrepareStation.ps1',
+    'run10/Client.ps1','run10/ClientTransport.ps1','sccm/Operations/Invoke-Command.ps1',
+    'sccm/ConfigMgr/Rollout.ps1','sccm/Management/Hpc.Pki.ps1','sccm/Client/Access.ps1','sccm/Build.ps1') {
+    if (!$files.Contains($required)) { throw "Missing $required." }
+    $bytes=[Convert]::FromBase64String($files[$required])
+    if ((Get-McmDigest $bytes) -cne (Get-FileHash "$PSScriptRoot/../../$required").Hash) {
+        throw 'Staged support file differs from the original.'
+    }
+}
+foreach ($name in $files.Keys) {
+    if (!(Test-McmSupportPath OPS01 $name)) { throw "Rejected prescribed path $name." }
+    if ($name -notlike 'mcm/*' -and (Test-McmSupportPath CL01 $name)) { throw 'Scope expansion.' }
+}
+$support=@{
+    CM01=@('run10/PrepareShares.ps1','sccm/Common.ps1','sccm/ConfigMgr/Initialize-Exchange.ps1')
+    CL01=@('run10/PrepareClient.ps1')
+    HN01=@('run10/PrepareClient.ps1')
+    SQL01=@()
+    CN01=@()
+}
+foreach ($hostName in $support.Keys) {
+    $expected=$support[$hostName]
+    $staged=Get-McmSupportFiles $hostName -Run10
+    $legacy=Get-McmSupportFiles $hostName
+    foreach ($path in ($support.CM01+$support.CL01+'run10/Station.ps1')) {
+        $allowed=$path -cin $expected
+        if ($legacy.Contains($path) -or (Test-McmSupportPath $hostName $path) -or
+            ($staged.Contains($path) -ne $allowed) -or ((Test-McmSupportPath $hostName $path -Run10) -ne $allowed)) {
+            throw "Unexpected staging scope on $hostName for $path."
+        }
+        if ($allowed -and (Get-McmDigest ([Convert]::FromBase64String($staged[$path]))) -cne
+            (Get-FileHash "$PSScriptRoot/../../$path").Hash) { throw 'Changed support bytes.' }
+    }
+    $null=[scriptblock]::Create((New-McmGuestSource @{Action='Bootstrap';Payload=@{Files=$staged;Run10=$true}}))
+}
+foreach ($bad in 'sccm/../evil.ps1','sccm/tests/sample.ps1','sccm/Client/probe.ps1.exe',
+    'run10/Agent.ps1','run10/Station.ps1:x','../sccm/Build.ps1') {
+    if (Test-McmSupportPath OPS01 $bad) { throw 'Unapproved station path.' }
+}
+$null=[scriptblock]::Create((New-McmGuestSource @{Action='Bootstrap';Payload=@{Files=$files}}))
+foreach ($hostName in 'CL01','HN01') {
+    if ((Get-McmRemoteIdentity $hostName Run10Client) -cne 'SYSTEM') { throw 'Wrong client task owner.' }
+}
+$null=[scriptblock]::Create((New-McmGuestSource @{Action='Run10Client';Payload=@{}}))
+$identity=Get-McmRemoteIdentity OPS01 Run10Station
+if ($identity -cne 'HPCLAB\McmAdmin') { throw 'Invalid station account.' }
+foreach ($node in 'CL01','CM01','CA01','HN01','SQL01') {
+    Assert-Blocked { Get-McmRemoteIdentity $node Run10Station } 'target|authorized'
+}
+$request=@{Node='OPS01';Identity=$identity;RunId='1'*32}
+foreach ($action in 'Publish','Client','Issue','Dispatch') {
+    $payload=@{Action=$action;ApprovalSha256='a'*64}
+    if ($action -in 'Issue','Dispatch') { $payload.Number=2 }
+    if ($action -eq 'Dispatch') { $payload.PlanSha256='b'*64; $payload.Through=1 }
+    $request.Payload=[pscustomobject]$payload
+    $argsStation=Get-McmStationArguments $request
+    if ($argsStation.Count -ne ($payload.Count+1) -or $argsStation.RunId -cne $request.RunId) {
+        throw 'Lost station arguments.'
+    }
+}
+foreach ($bad in @{Action='Other'},@{PlanSha256='x'},@{Number=14},@{Through=0},@{ApprovalSha256='a;exit'},@{Path='test'}) {
+    $modified=$payload.Clone()
+    foreach ($key in $bad.Keys) { $modified[$key]=$bad[$key] }
+    $request.Payload=[pscustomobject]$modified
+    Assert-Blocked { Get-McmStationArguments $request } 'station'
+}
+
+$lab=(New-TestInventory).lab.value
+foreach ($name in 'CL01','OPS01') {
+    $ip=if ($name -eq 'CL01') { '10.77.0.8' } else { '10.77.0.9' }
+    $lab.private_ips | Add-Member -NotePropertyName $name -NotePropertyValue $ip
+    $lab.vm_names | Add-Member -NotePropertyName $name -NotePropertyValue "$($lab.lab_id)-$($name.ToLowerInvariant())"
+    $lab.vm_ids | Add-Member -NotePropertyName $name -NotePropertyValue ([guid]::NewGuid().ToString())
+    $lab.vm_sizes | Add-Member -NotePropertyName $name -NotePropertyValue 'Standard_D2s_v5'
+}
+Assert-McmInventory $lab -Run10
+Assert-Blocked { Assert-McmInventory $lab } 'inventory keys'
+$binding=Get-McmDomainBinding $lab $request.RunId
+if (!$binding.Contains($lab.vm_ids.OPS01) -or !$binding.Contains($lab.vm_ids.CL01)) { throw 'Incomplete binding.' }
+$work=[IO.Directory]::CreateTempSubdirectory('station-').FullName
+try {
+    $ctx=@{Lab=$lab;Paths=@{Work=$work};Credentials=@{mcm_admin_password=[guid]::NewGuid().ToString()}
+        Manifest=@{run10=$true;labId=$lab.lab_id;subscriptionId=$lab.subscription_id
+            runId=$request.RunId;expiresUtc=[datetimeoffset]::UtcNow.AddHours(12).ToUnixTimeSeconds()}}
+    $state=@{puts=0;deletes=0}
+    function Start-Sleep($Seconds) { }
+    function Invoke-LabArm {
+        param($Method,$Uri,$Subscription,$Body,[switch]$AllowMissing)
+        if ($Uri -notlike "*/virtualMachines/$($lab.vm_names.OPS01)*") { throw 'Unexpected target.' }
+        if ($Uri -notlike '*/runCommands/*') {
+            return @{properties=@{vmId=$lab.vm_ids.OPS01;osProfile=@{computerName='OPS01'};provisioningState='Succeeded'}}
+        }
+        if ($Method -eq 'PUT') {
+            $state.puts++
+            $props=$Body.properties
+            if ($props.runAsUser -cne $identity -or $props.runAsPassword -cne $ctx.Credentials.mcm_admin_password -or
+                $props.source.script.Contains($props.runAsPassword)) { throw 'Unexpected RunAs binding.' }
+            $null=[scriptblock]::Create($props.source.script)
+            throw 'Lost station reply'
+        }
+        if ($Method -eq 'DELETE') { $state.deletes++; return }
+        $intent=Get-Content -Raw "$work/pending-OPS01.json" | ConvertFrom-Json
+        $data=@{node='OPS01';action='Run10Station';id=$intent.Id;data=@{ready=$true}} | ConvertTo-Json -Compress
+        $reply='MCM_RESULT:'+ [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($data))
+        [pscustomobject]@{properties=[pscustomobject]@{
+            provisioningState='Succeeded';instanceView=[pscustomobject]@{executionState='Succeeded';exitCode=0;output=$reply}
+        }}
+    }
+    Assert-Blocked { Invoke-McmRemote $ctx OPS01 Run10Station $payload } 'Lost station reply'
+    Assert-Blocked { Invoke-McmRemote $ctx OPS01 Run10Station @{Action='Publish'} } 'pending'
+    $result=Invoke-McmRemote $ctx OPS01 Run10Station $payload
+    if (!$result.ready -or $state.puts -ne 1 -or $state.deletes -ne 1) { throw 'Duplicated station call.' }
+} finally { [IO.Directory]::Delete($work,$true) }
+Write-Host 'PASS Run 10 station pins, target, ACL scope, arguments, VM identity and lost response recovery.'

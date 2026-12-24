@@ -1,4 +1,4 @@
-# Windows PowerShell x64, SYSTEM inside a native task sequence.
+# Windows PowerShell x64, SYSTEM in the setup sequence or installed command task.
 function Assert-HpcOrder {
     param($Cluster,$Order,[string]$OperationId,[string]$Revision,[string]$Kind,[string]$Phase)
     foreach ($field in 'Id','Node','Action','Revision','Cluster','SetupPassword','Pfx','PfxPassword','JobPassword') {
@@ -181,4 +181,66 @@ function Invoke-HpcOperation {
     }
     Write-HpcOnce $localProof $record
     Write-HpcOnce $proof $record
+}
+
+# The only writable pointer lives under the existing operator ACL. It selects
+# a signed, encrypted order, never a program or script path. Claims and reboot
+# markers are private on the target and survive loss of the controller.
+function Invoke-HpcMailbox($Cluster,$Revision,$Root,$Operations) {
+    $node = $env:COMPUTERNAME
+    if ($node -notin (@($Cluster.Head)+$Cluster.Computes)) { throw 'Unexpected node.' }
+    $orders = [IO.Path]::Combine($Cluster.Exchange,'Orders',$node)
+    $pointer = [IO.Path]::Combine($orders,'command.json')
+    if (![IO.File]::Exists($pointer)) { return }
+    $command = Read-HpcJson $pointer
+    $id = $command.Id
+    if ($id -isnot [string] -or $id -cnotmatch '\A[0-9a-f]{32}\z' -or
+        $command.Revision -isnot [string] -or $command.Revision -cne $Revision -or
+        $command.Node -isnot [string] -or $command.Node -ine $node -or
+        $command.OrderSha256 -isnot [string] -or $command.OrderSha256 -cnotmatch '\A[0-9a-f]{64}\z') {
+        throw 'Unexpected direct command.'
+    }
+    $proof = [IO.Path]::Combine($Cluster.Exchange,'Evidence',$node,"$id.json")
+    if ([IO.File]::Exists($proof)) { return }
+    $path = [IO.Path]::Combine($orders,"$id.cms")
+    if ((Get-HpcDigest $path) -cne $command.OrderSha256) { throw 'Unexpected CMS command.' }
+    $order = Read-HpcOrder $Cluster $id
+    if ((Get-HpcDigest $path) -cne $command.OrderSha256) { throw 'CMS changed during read.' }
+    $pending = Join-Path $Root "$id.restart"
+    $phase = if ([IO.File]::Exists($pending)) { 'Verify' } else { 'Execute' }
+    Assert-HpcOrder $Cluster $order $id $Revision Operations $phase
+    Assert-HpcServerContext $Cluster
+    $local = Join-Path $Root "$id.json"
+    if ([IO.File]::Exists($local)) {
+        # Resume a lost transfer only. Never invoke the worker a second time.
+        $result = Read-HpcJson $local
+        if ($result.Id -cne $id -or $result.Node -ine $node -or $result.Revision -cne $Revision -or
+            $result.SequenceId -cne 'Direct' -or $result.DeploymentId -cne $id) { throw 'Unexpected local receipt.' }
+        $bytes = [IO.File]::ReadAllBytes($local)
+        $stream = [IO.File]::Open($proof,'CreateNew','Write','None')
+        try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+        return
+    }
+    if ($phase -eq 'Execute') {
+        Invoke-HpcOperation $Cluster $order $Root $Operations $Operations Direct $id Execute
+        if ($order.Action -ne 'Switch') { return }
+    }
+    # Re-check the binding before initiating a reboot, even after a crash.
+    $marker = Read-HpcJson $pending
+    $claim = Read-HpcJson (Join-Path $Root "$id.Execute")
+    foreach ($item in $marker,$claim) {
+        if ($item.Action -cne 'Switch' -or $item.Id -cne $id -or $item.Node -ine $node -or
+            $item.Revision -cne $Revision -or $item.SequenceId -cne 'Direct' -or $item.DeploymentId -cne $id -or
+            $item.GenerationId -cne $order.Generation.Id -or $item.Thumbprint -cne $order.Generation.Thumbprint -or
+            $item.LeafSha256 -cne $order.Generation.LeafSha256) { throw 'Wrong direct restart context.' }
+    }
+    if ($marker.Code -ne 0 -or $marker.BeforeBoot -isnot [long]) { throw 'Invalid switch result.' }
+    if ($marker.BeforeBoot -eq (Get-HpcBoot)) {
+        # Only one request per operation. An ambiguous shutdown must fail closed.
+        if ($order.Expires -le [datetimeoffset]::UtcNow.ToUnixTimeSeconds()) { throw 'Order expired before reboot.' }
+        Write-HpcOnce (Join-Path $Root "$id.reboot") @{BeforeBoot=$marker.BeforeBoot}
+        Restart-Computer -Force -ErrorAction Stop
+        return
+    }
+    Invoke-HpcOperation $Cluster $order $Root $Operations $Operations Direct $id Verify
 }

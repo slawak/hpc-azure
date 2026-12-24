@@ -21,7 +21,8 @@ $bad = $paths.Clone()
 $bad.Auth = $paths.Operator
 Assert-McmRejected { Assert-McmSandbox $bad } '*Wrong sandbox path*'
 Assert-McmRejected { Assert-McmSandbox $paths } '*Invoke-McmAgent.ps1*'
-foreach ($name in 'src/Client.ps1','src/guest/ClientJobs.ps1','../Guard.ps1','mcm/agent/../bootstrap.ps1','mcm/agent/access/Directory.ps1',
+foreach ($name in 'run10/tests/Probe.ps1','run10/Payload.Tests.ps1','run10/../Fake.ps1','src/Client.ps1','src/guest/ClientJobs.ps1','../Guard.ps1','mcm/agent/../bootstrap.ps1','mcm/agent/access/Directory.ps1',
+    'sccm/tests/Run.ps1','sccm/Operations/Probe.Tests.ps1','sccm/ConfigMgr/../Build.ps1',
     'mcm/infra/credentials.tfvars','mcm/infra/terraform.tfstate','mcm/agent/access/Guard.ps1',
     'mcm/.gitignore','mcm/tests/McmSandbox.Tests.ps1','mcm/site/Site.Tests.ps1',
     'mcm/agent/sandbox/Initialize-McmSandbox.ps1','mcm/agent/credentials.pem','mcm/agent/media.json') {

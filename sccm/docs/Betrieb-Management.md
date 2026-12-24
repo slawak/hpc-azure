@@ -417,7 +417,7 @@ $issued | Format-List PlanPath,PlanSha256,Mode,Steps
 
 [New-HpcOrders](../Management/Orders.ps1) prüft Empfänger und Signierer und schreibt jede Datei mit einer neuen ID. Nur `Stage` enthält bei einem neuen Schlüssel ein PFX samt Transportpasswort. `Stage`, `Test` und `SqlMachine` erhalten kein Setup-Kennwort. Das Jobkennwort wird ausschließlich an die vier Jobaktionen des Heads übergeben. Die [CMS-Verarbeitung](../Operations/Envelope.ps1) verschlüsselt den Auftrag und signiert anschließend das Ziel und den verschlüsselten Inhalt. Die MCM-Befehlszeile enthält keine dieser Anmeldedaten.
 
-Der öffentliche Plan entsteht zuletzt. Bei einem Fehler können bereits verschlüsselte Dateien auf der Freigabe liegen. Ohne abschließend geprüften Plan keine Bereitstellung starten. Übrig gebliebene Aufträge durch den Dateiserverbetrieb erfassen und geschützt entfernen lassen. Die ursprünglichen PFX-Dateien, `.pk8`-Dateien und Tresoreinträge nach der vereinbarten Aufbewahrungsregel behandeln. Danach den Ausstellerprozess beenden. Im Prozess können temporär Klartextzeichenketten verbleiben.
+Der öffentliche Plan entsteht zuletzt. Die verschlüsselten Aufträge bleiben lokal unter `Directory` neben der Plandatei. Das geschützte Verzeichnis muss bis zur Abnahme erhalten bleiben und darf weder auf einer Freigabe noch in der Paketquelle liegen. Der Controller kopiert pro freigegebenem Schritt nur den passenden Umschlag in den Geräteordner. Die CMS-Dateien enthalten vertrauliche Daten. Sie gehören weder in den Export noch in das öffentliche Planarchiv. Vorgaben für die Aufbewahrung von PFX, Schlüsseln und Aufträgen beachten.
 
 ### 6.3 Unabhängige Prüfung
 
@@ -435,7 +435,7 @@ $review.Steps | Format-Table Node,Action,Kind,Reboot,Id
 $reviewHash
 ```
 
-## 7. Freigegebenen Plan mit MCM ausführen
+## 7. Einen freigegebenen Plan ausführen
 
 Auf OPS01 in einer neuen **Windows PowerShell 5.1 x64** Abschnitt 4 wiederholen. Die folgende Vorabansicht liest den genehmigten Plan und vergleicht jeden Schritt mit der aus dem Profil errechneten Reihenfolge. Die erste Prüfung startet keine Bereitstellung.
 
@@ -454,20 +454,26 @@ Die gemeinsamen Parameter für alle Varianten festlegen. Diese Definition starte
 
 ```powershell
 $run = @{
-    Site        = $site
     Cluster     = $c
     Release     = $release
-    Packages    = $packages
     PlanPath    = $path
     PlanSha256  = $hash
     JournalRoot = 'D:\HpcState'
+}
+if ($plan.Mode -eq 'Install') {
+    $run.Site = $site
+    $run.Packages = $packages
 }
 ```
 
 **Vollständige Ausführung ohne Zwischenhalt.** Dieser Aufruf gibt alle verbleibenden Aktionen des genehmigten Plans bis zum Abschluss oder ersten Fehler frei. Für `Retire` gilt der gesonderte Aufruf weiter unten.
 
 ```powershell
-$result = Invoke-HpcRollout @run
+if ($plan.Mode -eq 'Install') {
+    $result = Invoke-HpcRollout @run
+} else {
+    $result = Invoke-HpcOperations @run
+}
 $result | Format-List Plan,Mode,Confirmed,Complete,Generation,JobIds
 ```
 
@@ -493,30 +499,30 @@ Für `Retire` ist zusätzlich eine ausdrückliche Bestätigung erforderlich. Ers
 
 ```powershell
 if ($plan.Mode -ne 'Retire') { throw 'Ausmusterungsplan erforderlich' }
-$result = Invoke-HpcRollout @run -ApproveRetire
+$result = Invoke-HpcOperations @run -ApproveRetire
 ```
 
-### 7.1 Vom Planschritt zur Tasksequenz
+### 7.1 Installationen und Betriebsbefehle unterscheiden
 
-Ein **Plan** ist die Reihenfolge aller Aktionen für die beteiligten Geräte. Jeder **Planschritt** betrifft genau eine Aktion auf einem Gerät und hat eine eigene Operations-ID. Der Controller erzeugt dafür genau eine MCM-Tasksequenz mit einem bis drei internen Schritten. So zählt ein Bindungswechsel einschließlich Neustart und Verifikation bei `-Through` als ein einziger Planschritt. Die nächste Tasksequenz entsteht erst nach Annahme der vorherigen.
+Der [Controller](../ConfigMgr/Rollout.ps1) prüft den genehmigten Plan auf der Verwaltungsstation. Für die erste Installation verwendet er zwei Tasksequenzen pro Server. Bei einem separaten Betriebsplan sind die Parameter `Site`, `Packages` und `RequestPolicy` unzulässig. Die [lokale Aufgabe](Betrieb-Operations.md) prüft jeden Auftrag gegen die installierte Revision.
 
-| Aktion im Plan | Paket | Schritte in der Tasksequenz |
+| Aktion im Plan | Paket | Ausführung |
 |---|---|---|
-| `Stage` | Operations | 1. `Install tools` kopiert die Betriebsskripte. 2. `Execute` stellt die Generation bereit und prüft sie. |
-| `Setup` | Setup | 1. `Execute` installiert die Rolle. 2. `Restart Windows` startet den Server neu. 3. `Verify` prüft Neustart und Ergebnis. |
-| `Switch` | Operations | 1. `Execute` ändert die Bindung. 2. `Restart Windows`. 3. `Verify` prüft die neue aktive Bindung und den Bootzeitpunkt. |
-| `Test`, `Check`, `SqlMachine`, `Configure`, `Join`, `Drain`, `Resume`, `Retire` | Operations | Jeweils nur `Execute` für die im Auftrag festgelegte Aktion. |
-| `Job`, `Automatic`, `Multi`, `Sweep` | Operations | Jeweils nur `Execute` auf dem Head. Ein `Job`-Schritt kann mehrere gezielte Scheduler-Jobs erzeugen. |
+| `Stage` im ersten Installationsplan | Operations | MCM installiert die Werkzeuge. Danach stellt der lokale Empfänger die Generation bereit. |
+| `Setup` | Setup | MCM führt `Execute`, `Restart Windows` und `Verify` aus. |
+| `Switch` | Operations | Direkter Befehl mit lokalem Neustart und anschließender Prüfung. |
+| Alle weiteren Aktionen | Operations | Direkter Befehl an den festgelegten Empfänger. |
 
-[Get-HpcSequenceSteps](../ConfigMgr/Rollout.ps1) übersetzt den genehmigten Schritt. `Install tools` verwendet `Install-Tools.ps1 -Revision <Revision>`. Für `Execute` und `Verify` verwendet der Controller `Invoke-Step.ps1 -Revision <Revision> -OperationId <ID> -Phase Execute` beziehungsweise `-Phase Verify`. Die ID ist die 32-stellige Kennung des Planschritts. Die fachliche Aktion steht im signierten, verschlüsselten Auftrag. Ein Konto oder PFX-Pfad in den Parametern wäre eine Abweichung.
-
-Mit diesem Beispiel lässt sich der **Sollaufbau** eines beliebigen Planschritts nach der Vorabansicht in Abschnitt 7 anzeigen. Es liest den Plan und die Paketzuordnung ohne Zugriff auf die Site. Das Ergebnis muss beim Abgleich mit der Konsole identisch sein.
+Die Vorschau für die **MCM-Installationsschritte** liest Plan und Paketzuordnung ohne Zugriff auf die Site.
 
 ```powershell
 $nr = Read-Host 'Nummer des Planschritts ab 1'
 $nr = [int]$nr
 if ($nr -lt 1 -or $nr -gt $plan.Steps.Count) { throw 'Nummer ausserhalb des Plans' }
 $step = $plan.Steps[$nr - 1]
+if ($plan.Mode -ne 'Install' -or $step.Action -notin 'Stage','Setup') {
+    throw 'Direkter Befehl ohne Tasksequenz'
+}
 $step | Format-List Node,Action,Id,Kind,Revision,Reboot
 $expected = @(Get-HpcSequenceSteps -Step $step -Packages $packages)
 Assert-HpcSequenceSteps -Site $site -Steps $expected
@@ -529,7 +535,7 @@ Die [Pflichtbereitstellung](https://learn.microsoft.com/powershell/module/config
 
 ### 7.2 Ablauf in der Konsole verfolgen
 
-[Invoke-HpcRollout](../ConfigMgr/Rollout.ps1) bindet den Plan an Site, Pakete und Cluster. Pro Gerät und Aktion entsteht eine [Tasksequenz](https://learn.microsoft.com/en-us/intune/configmgr/osd/deploy-use/manage-task-sequences-to-automate-tasks) `HPC-<Operations-ID>`. In der MCM-Konsole unter **Softwarebibliothek → Betriebssysteme → Tasksequenzen** die referenzierte Paket-ID und das Ziel prüfen. Unter **Überwachung → Bereitstellungen** den Status für die konkrete Geräte-ID und die zugehörige Deployment-ID beobachten. Keine parallele Zuweisung über den Assistenten erstellen.
+[Invoke-HpcRollout](../ConfigMgr/Rollout.ps1) bindet den Plan an Site, Pakete und Cluster. Pro Installation eines Pakets auf einem Gerät entsteht eine [Tasksequenz](https://learn.microsoft.com/en-us/intune/configmgr/osd/deploy-use/manage-task-sequences-to-automate-tasks) `HPC-<Operations-ID>`. In der MCM-Konsole unter **Softwarebibliothek → Betriebssysteme → Tasksequenzen** die referenzierte Paket-ID und das Ziel prüfen. Unter **Überwachung → Bereitstellungen** den Status für die konkrete Geräte-ID und die zugehörige Deployment-ID beobachten. Keine parallele Zuweisung über den Assistenten erstellen.
 
 - **Installation.** `Stage` installiert die Betriebsskripte und bereitet die Generation vor. Dann folgen Setup und Konfiguration des Heads sowie Setup der Computes. Für jedes Setup führt MCM die Phasen `Execute`, nativer Neustart und `Verify` aus. Nach den Knotenprüfungen folgen SQL-Prüfung unter SYSTEM, Aufnahme der Computes und Jobs.
 - **Rotation und Rückwechsel.** Vorher die Annahme produktiver Aufträge organisatorisch sperren und die Warteschlange prüfen. Die Steuerung prüft die aktive sowie die vorbereitete Generation auf allen Knoten. `Drain` lässt laufende Aufgaben auslaufen. Danach wechselt `Switch` einzeln die Computes und zuletzt den Head einschließlich Neustart. Erst nach den Bindungs- und SQL-Prüfungen folgen `Resume` und die Jobs. `Drain` sperrt die Jobannahme am Head nicht.
@@ -595,14 +601,15 @@ $packages = Publish-HpcRelease @pub -Resume
 
 ### 8.2 Unterbrochenen HPC-Plan lesend untersuchen
 
-Unter `D:\HpcState` schützt ein exklusiv geöffnetes `rollout.lock` vor gleichzeitigem Zugriff. Die Datei darf auch nach dem Schließen noch vorhanden sein. `active.json` bindet die offene Ausführung an Plan, Site, Paketdaten und Clusterprofil. Die Unterverzeichnisse tragen die Plan-ID. Dort stehen pro Operations-ID folgende Dateien.
+Unter `D:\HpcState` schützt ein exklusiv geöffnetes `rollout.lock` vor gleichzeitigem Zugriff. Die Datei darf auch nach dem Schließen noch vorhanden sein. `active.json` bindet die offene Ausführung an Plan und Clusterprofil sowie bei Installationen zusätzlich an Site und Paketdaten. Die Unterverzeichnisse tragen die Plan-ID. Dort stehen pro Operations-ID folgende Dateien.
 
 | Suffix | Was der Eintrag beweist | Grenze der Wiederaufnahme |
 |---|---|---|
-| `.reserved` | Die Sequenzanlage wurde reserviert. | Ohne `.intent` den Namen in der Konsole suchen. Ein Absturz vor oder nach Anlage ist möglich. Der Controller legt keine zweite Sequenz an. |
+| `.command` | Direkter Betriebsauftrag mit ID, Ziel, Revision und Hash des Umschlags. | Den Originalplan fortsetzen und die lokalen Phasenmarker berücksichtigen. |
+| `.reserved` | Die Anlage der Installationssequenz wurde reserviert. | Ohne `.intent` den Namen in der Konsole suchen. Der Controller legt keine zweite Sequenz an. |
 | `.intent` | Die Tasksequenz-ID ist gesichert. | Eine Zuweisung kann schon erfolgt sein. Der Controller sucht die ursprüngliche Zuordnung. Fehlt sie, stoppt er. |
 | `.assignment` | Eine eindeutige Deployment-ID wurde ermittelt. | Nur dieselbe Zuweisung weiter beobachten. Prüfen, ob der Client bereits arbeitet oder beendet hat. |
-| `.done` | MCM-Erfolg und fachlicher Gerätebeleg wurden zusammen akzeptiert. | Bei Wiederaufnahme muss der ursprüngliche Beleg unverändert vorhanden sein. Ein nachträglich veränderter Hash sperrt die Freigabe. |
+| `.done` | Der Gerätebeleg wurde akzeptiert. Bei Installationen ist auch der MCM-Erfolg bestätigt. | Bei Wiederaufnahme muss der ursprüngliche Beleg unverändert vorhanden sein. Ein nachträglich veränderter Hash sperrt die Freigabe. |
 
 In einer frischen Windows-PowerShell-Sitzung Abschnitt 4 und die Vorabansicht aus Abschnitt 7 laden. Die Definition von `$run` übernehmen und den betroffenen Schritt nach Abschnitt 7.1 auswählen. Für die reine Diagnose eines abgelaufenen Plans den Plan mit `Read-HpcApprovedPlan` lesen und den Ablaufzeitpunkt dokumentieren. `Assert-HpcPlanTime` verweigert in diesem Fall die Ausführung. Das folgende Beispiel liest die Journaldateien und fragt den Provider ab. Es erzeugt keine Tasksequenz oder Zuweisung.
 
@@ -611,6 +618,9 @@ $dir = Join-Path $run.JournalRoot $plan.Id
 $stem = Join-Path $dir $step.Id
 Get-ChildItem -LiteralPath $dir -Filter "$($step.Id).*" |
     Select-Object Name,LastWriteTimeUtc,Length
+if ($plan.Mode -ne 'Install' -or $step.Action -notin 'Stage','Setup') {
+    throw 'Direkten Auftrag anhand der command-Datei pruefen'
+}
 $intent = Read-HpcJson "$stem.intent"
 if ($intent.Id -cne $step.Id -or $intent.Node -cne $step.Node) {
     throw 'Journal passt nicht zum Planschritt'
@@ -677,7 +687,7 @@ Für einen endgültig gescheiterten Plan gibt es keinen automatischen Abbruch mi
 
 Ein regulärer Rückwechsel ist ein **neuer, freigegebener Plan**. Das Beispiel nimmt an, dass zuvor A aktiv war und B inzwischen vollständig abgenommen ist. Ein Rückwechsel kommt etwa bei einer nachträglich festgestellten Unverträglichkeit der Anwendung mit B infrage. Die Paketfunktionen müssen B weiterhin sicher prüfen können.
 
-1. **Status feststellen.** Den abgeschlossenen Wechsel auf B in `accepted.json` und die zugehörigen MCM-Ergebnisse abgleichen. Kein offener Plan und keine ausstehende konkurrierende Ausführung. Auf allen Knoten die tatsächliche Bindung an B, auf dem Head zusätzlich die Clusterbindung prüfen. Die früheren Freigaben allein beweisen den aktuellen Zustand nicht.
+1. **Status feststellen.** Den abgeschlossenen Wechsel auf B in `accepted.json` und die zugehörigen Gerätebelege abgleichen. Kein offener Plan und keine ausstehende konkurrierende Ausführung. Auf allen Knoten die tatsächliche Bindung an B, auf dem Head zusätzlich die Clusterbindung prüfen. Die früheren Freigaben allein beweisen den aktuellen Zustand nicht.
 2. **Ziel bestätigen.** A muss mit derselben Generations-ID, demselben privaten Schlüssel und passender Staging-Quittung auf allen Mitgliedern verfügbar sein. Vertrauen, Restlaufzeit einschließlich `MinDays` und gegebenenfalls Sperrprüfung müssen passen. Ein gelöschtes, widerrufenes oder kompromittiertes A scheidet aus.
 3. **Auftrag ausgeben.** In PowerShell 7 Abschnitt 6.1, Alternative B verwenden. `Previous` ist B und `Generation` ist A. Die Metadaten der ursprünglichen A-Generation übernehmen. Ein erneuter Import erzeugt eine andere ID. In Abschnitt 6.2 neue Aufträge ausgeben und nach Abschnitt 6.3 unabhängig freigeben.
 4. **Vor Drain anhalten.** In Windows PowerShell den neuen Plan nach Abschnitt 7 einlesen und `$run` für den neuen Plan definieren. Mit `-Through 6` bei 1+2 beziehungsweise `-Through 18` bei 1+8 zuerst ausschließlich `Check` für B und `Test` für A auf allen Maschinen prüfen. Erst nach vollständigem Erfolg und Wartungsfreigabe denselben Plan weiterführen.

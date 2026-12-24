@@ -98,23 +98,22 @@ Kompromittiert ein Angreifer einen HPC-Knoten mit lokalen Administratorrechten, 
 
 ### 5.1 Was eine Tasksequenz ausführt
 
-Ein Plan ist die geordnete Liste aller Aktionen für einen Cluster. **Eine Planzeile erzeugt eine eigene MCM-Tasksequenz für genau einen Rechner.** Ein Neustart und seine Kontrolle sind Schritte innerhalb derselben Tasksequenz. Die separate Erstverteilung der Verwaltungswerkzeuge zählt nicht zu den Planzeilen.
+Ein Plan ordnet die Aktionen für den Cluster. Der Modus `Install` verzahnt MCM-Installationen und direkte Betriebsbefehle. Bei einem Head und zwei Computes installiert MCM dreimal die lokalen Werkzeuge und dreimal die Serverrolle. Die übrigen Planmodi arbeiten ohne MCM-Verbindung.
 
-Die Konsole zeigt `HPC-MGMT-<Release-ID>` für die Veröffentlichung und `HPC-<Operations-ID>` für eine Planzeile. Der Modus, etwa `Rollback`, steht im freigegebenen Plan. Wer einen Fehler sucht, nimmt daraus die ID der betroffenen Zeile und gleicht sie mit Journal, Tasksequenz und Bereitstellung ab. Die Plan-ID bezeichnet dagegen das gesamte Wartungsvorhaben.
+Die Konsole zeigt `HPC-MGMT-<Release-ID>` für die Veröffentlichung und `HPC-<Operations-ID>` für Installationen. Die Operations-ID eines direkten Befehls verbindet den Eintrag `.command` im Journal mit dem signierten Auftrag und dem Beleg des Geräts.
 
 | Anlass | Paket und Ziel | Schritte in der MCM-Konsole |
 |---|---|---|
 | Veröffentlichung | Management auf OPS01 | `Install tools` kopiert die geprüften Werkzeuge. Für die Annahme zählt der Status der MCM-Bereitstellung. |
-| Stage | Operations auf jedem Mitglied | `Install tools` prüft oder installiert die lokale Revision. `Execute` stellt die Generation bereit und prüft sie auf genau diesem Rechner. |
+| Erstes Stage im Installationsplan | Operations auf jedem Mitglied | `Install tools` kopiert die lokale Revision und registriert die geplante Aufgabe. Erst danach schaltet die Steuerung den direkten Zertifikatsauftrag frei. |
 | Setup | Setup auf einem Mitglied | `Execute` prüft zunächst das Zertifikat und installiert die Rolle. `Restart Windows` startet das installierte Windows. `Verify` prüft Bootzeit und Betriebszustand. |
-| Switch | Operations auf einem Mitglied | `Execute` prüft Ausgang und Ziel, dann ändert es die Bindung. `Restart Windows` und `Verify` sind Teil derselben Sequenz. |
-| Alle weiteren Aktionen | Operations auf dem jeweiligen Ziel | `Execute` führt eine einzelne Aktion aus. Das gilt auch für `Check`, `Test`, `Drain`, `SqlMachine`, `Resume` und die vier Jobaktionen. |
+| Switch und übrige Betriebsbefehle | Lokale Operations-Revision | Keine MCM-Aktion. Der lokale Empfänger prüft den Auftrag und veranlasst bei `Switch` den Neustart und die Kontrolle. |
 
 [Publish.ps1](../ConfigMgr/Publish.ps1) erzeugt die Erstverteilung. Für die Planzeilen liefert [Get-HpcSequenceSteps](../ConfigMgr/Rollout.ps1) dem [Provider](../ConfigMgr/Provider.ps1) die einzelnen Schritte. `Install tools` ruft `Install-Tools.ps1` auf. `Execute` und `Verify` rufen `Invoke-Step.ps1` mit derselben Revision und Vorgangs-ID und der jeweiligen Phase auf. `Restart Windows` ist der native [MCM-Neustartschritt](https://learn.microsoft.com/en-us/intune/configmgr/osd/understand/task-sequence-steps#restart-computer). Die PowerShell-Schritte verwenden `AllSigned`, jeweils 45 Minuten Zeitlimit und ausschließlich 0 als Erfolgscode für MCM.
 
-Die folgende Tabelle zählt Tasksequenzen je Plan. Die letzten beiden Spalten zählen nur die enthaltenen Neustarts. Die große Topologie wiederholt die Geräteschritte für alle acht Computes. Aktionen am Head wie `Join` oder `Job` bleiben einzelne Sequenzen, auch wenn sie mehrere Knoten betreffen.
+Die Tabelle zählt fachliche Schritte pro Plan und die zugehörigen Neustarts. Die Installation der Werkzeuge geht jeweils dem ersten `Stage` voraus. Der gesonderte Management- und der Client-Rollout sind hier nicht enthalten.
 
-| Planmodus | TS bei 1+2 | TS bei 1+8 | Neustarts bei 1+2 | Neustarts bei 1+8 |
+| Planmodus | Schritte bei 1+2 | Schritte bei 1+8 | Neustarts bei 1+2 | Neustarts bei 1+8 |
 |---|---:|---:|---:|---:|
 | Install | 16 | 34 | 3 | 9 |
 | Stage | 3 | 9 | 0 | 0 |
@@ -123,7 +122,7 @@ Die folgende Tabelle zählt Tasksequenzen je Plan. Die letzten beiden Spalten z�
 | Validate | 8 | 14 | 0 | 0 |
 | Retire | 14 | 32 | 0 | 0 |
 
-**Beispiel für einen Rückwechsel bei 1+2.** Die achte Sequenz im Plan schaltet den ersten Compute um. Sie enthält drei MCM-Schritte. Die neunte Sequenz für den zweiten Compute entsteht erst, wenn die achte im Provider erfolgreich ist und der zugehörige Abschlussbeleg die Prüfung bestanden hat. Im Fehlerfall deshalb immer Planzeile und internen Schritt zusammen angeben.
+**Rückwechsel bei 1+2.** Der achte Befehl schaltet den ersten Compute um. Erst nachdem dieser neu gestartet ist, die Zielbindung bestätigt hat und die Steuerung den Beleg geprüft hat, erhält der zweite Compute den neunten Befehl.
 
 ### 5.2 Vom Plan zur Zuweisung
 
@@ -133,6 +132,7 @@ Die folgende Tabelle zählt Tasksequenzen je Plan. Die letzten beiden Spalten z�
 
 | Zeitpunkt | Persistenter Eintrag | Entscheidung beim Wiederanlauf |
 |---|---|---|
+| Vor dem direkten Betriebsbefehl | `.command` | Nur dieselbe ID und denselben Auftrag verwenden. Den lokalen Ausführungszustand und den Beleg prüfen. |
 | Vor Anlage der Tasksequenz | `.reserved` | Bei fehlender Sequenzreferenz die Konsole prüfen. Keine zweite Sequenz anlegen. |
 | Vor der Pflichtbereitstellung | `.intent` | Eine vorhandene, eindeutig passende Zuweisung beobachten. Fehlt sie, stoppt der Ablauf. |
 | Nach Sichtbarkeit am Provider | `.assignment` | Bereitstellungs-ID und Tasksequenz-ID müssen gleich bleiben. |
@@ -143,15 +143,15 @@ Bei einer genehmigten Pause bleiben die Belege und Auftragsdateien aller bisheri
 
 ### 5.3 Vom Client zum Neustartbeleg
 
-[Runtime.ps1](../Operations/Runtime.ps1) beansprucht die Phase mit einer exklusiv neu angelegten Datei. Bei Setup und Switch legt die erfolgreiche Execute-Phase den vorherigen Bootzeitpunkt, die Vorgangskennung, die Geräte- und Zertifikatsbindung sowie die beiden MCM-IDs ab. Das Setup darf 0 oder 3010 melden. Der Tasksequenzschritt gibt nach sicherem Speichern 0 zurück. MCM startet Windows in beiden Fällen über den nativen Neustartschritt neu.
+[Runtime.ps1](../Operations/Runtime.ps1) beansprucht jede Phase mit einer exklusiv neu angelegten Datei. Bei Setup und Switch speichert sie Bootzeit, ID, Gerät, Zertifikatsbindung und Ausführungsweg. Beim Setup führt MCM nach Installer-Code 0 oder 3010 den Neustart aus. Bei Switch löst der [installierte Empfänger](../Operations/Invoke-Command.ps1) genau eine Neustartanforderung aus und prüft nach dem Hochfahren den vorhandenen Marker.
 
-Nach der Fortsetzung wartet Verify begrenzt auf den Dienst CcmExec und den sicheren Domänenkanal. Der neue Bootzeitpunkt muss größer sein. Erst die Prüfung der Rolle, Dienste, Bindung und gegebenenfalls SQL-Verbindungen erzeugt den Abschlussbeleg. Eine neu zugewiesene Sequenz mit anderer ID gilt nicht als Fortsetzung. Bei beschädigter lokaler Historie oder nach einem System-Restore muss der tatsächliche Zustand neu bewertet werden.
+Die Setup-Sequenz wartet begrenzt auf CcmExec und den Domänenkanal. Der Betriebsbefehl prüft den Domänenkanal unabhängig von CcmExec. Nach einem Neustart muss die Bootzeit gestiegen sein. Erst die Kontrolle der Rolle, Dienste, Bindung und gegebenenfalls SQL-Verbindungen erzeugt den Abschlussbeleg.
 
 ### 5.4 Fachliche Abnahme
 
 Der Provider kontrolliert den Gerätestatus der konkreten Bereitstellung über [SMS_ClassicDeploymentAssetDetails](https://learn.microsoft.com/en-us/intune/configmgr/develop/reference/core/servers/configure/sms_classicdeploymentassetdetails-server-wmi-class). [Receipt.ps1](../ConfigMgr/Receipt.ps1) prüft unabhängig davon Struktur und Inhalt des Maschinenbelegs. Für Jobs zählen positive eindeutige IDs, tatsächliche Benutzeridentität und Zielknoten, Exitcodes und Rechenergebnisse. Die Auswertung in Lauf 10 prüft die Eindeutigkeit zusätzlich über die Plangrenzen hinweg.
 
-Ein Schriftzug „Erfolgreich“ in der Konsole allein reicht nicht. Ebenso wenig darf eine JSON-Datei ohne passenden Providerstatus den nächsten Schritt auslösen. Die Belege sind über Berechtigungen und Hashvergleich abgesichert. Sie sind keine kryptografische Fernattestierung eines kompromittierten Computers. Für revisionssichere Speicherung zeitnah in ein unabhängig verwaltetes Archiv überführen.
+Bei Installationen müssen MCM-Gerätestatus und fachlicher Beleg übereinstimmen. Bei direkten Befehlen prüft die Steuerung den Beleg gegen den genehmigten Schritt und die zugehörige Befehls-ID. Die Belege sind über Berechtigungen und Hashvergleich abgesichert. Sie sind keine kryptografische Fernattestierung eines kompromittierten Computers. Für revisionssichere Speicherung zeitnah in ein unabhängig verwaltetes Archiv überführen.
 
 ### 5.5 Welche Wiederherstellung ist möglich?
 

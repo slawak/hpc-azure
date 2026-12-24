@@ -22,7 +22,8 @@ try {
     }
     . "$PSScriptRoot\Common.ps1"
     $m = Confirm-HpcContent $PSScriptRoot $Revision
-    $opsRevision = if ($m.Kind -eq 'Setup') { $m.Operations } else { $Revision }
+    if ($m.Kind -cne 'Setup') { throw 'Task sequences can only execute setup.' }
+    $opsRevision = $m.Operations
     if ($opsRevision -cnotmatch '\A[a-f0-9]{64}\z') { throw 'Bad operations revision.' }
     $ops = Join-Path $env:ProgramFiles "HPC-Operations\$opsRevision"
     $installed = Confirm-HpcContent $ops $opsRevision

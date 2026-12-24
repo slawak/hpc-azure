@@ -1,7 +1,7 @@
 # The Windows build and the WSL controller must produce the same public plan.
 function New-McmPackagePlan {
-    param($Lab,[string]$RunId,[bool]$Signed,[switch]$ExerciseRollback,[switch]$Retire)
-    Assert-McmInventory $Lab
+    param($Lab,[string]$RunId,[bool]$Signed,[switch]$ExerciseRollback,[switch]$Retire,[switch]$Run10)
+    Assert-McmInventory $Lab -Run10:$Run10
     if ($RunId -cnotmatch '^[a-f0-9]{32}\z') { throw 'Invalid run ID.' }
     # Copy only explicitly approved non-secret properties into the client-visible plan.
     $target = [ordered]@{}

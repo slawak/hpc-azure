@@ -12,6 +12,37 @@ Im ausgewählten Entra-Mandanten muss der Betreiber die [Anwendung](https://lear
 
 Vor dem Anlegen der Gruppen die Sandbox, den privaten Terraform-Mirror und die Freigabe der Installationsmedien vorbereiten. [Register-McmMedia.ps1](../Register-McmMedia.ps1) schreibt die genehmigten Medienverweise nach `handoff/media.json`. Der Azure-CLI-Cache des Betreibers und sein privates Journal unter `~/.local/state/hpc-azure-mcm-operator` müssen außerhalb der Sandbox bleiben. Den Agenten anhalten, bevor der Betreiber die Übergabe ändert.
 
+## Lauf 10
+
+Für diesen Lauf die Sandbox, den privaten Provider-Mirror, die [Medien](../Media.md) und die [Standortintegration](../../../run10/README.md#standortanbindung) vorbereiten. Im Betreiberterminal enthält `$account` die geprüften Werte für `TenantId` und `SubscriptionId`. `$hourlyUsd` ist die geprüfte Gesamtschätzung pro Stunde für [neun VMs und Nebenkosten](../../infra/README.md). `$remainingUsd` ist das bestätigte Restbudget. Beide Angaben sind Pflicht. Die Skripte rechnen für 48 Stunden zuzüglich 30 Minuten und 10 % Reserve. Die Schätzung und der Budgetbetrag stehen in den Tags der beiden Gruppen und der Logic App.
+
+```powershell
+$cost = @{EstimatedHourlyUsd=$hourlyUsd; RemainingUsd=$remainingUsd}
+./mcm/infra/New-McmLease.ps1 @account @cost -Run10 -WhatIf
+```
+
+Nach Kostenfreigabe und vor der Ausführung den unabhängigen Zeitgeber einrichten. Warten, bis mindestens ein erfolgreicher Timerlauf vorliegt und die Berechtigungen repliziert sind. Die Kapazitätsprüfung liest den aktuellen Zustand erneut.
+
+```powershell
+$lease = ./mcm/infra/New-McmLease.ps1 @account @cost -Run10
+./mcm/infra/Test-McmCapacity.ps1 @account -ResourceGroupName $lease.ResourceGroupName
+$scope10 = $account.Clone()
+$scope10.LeaseId = $lease.LeaseId
+$scope10.Run10 = $true
+$access = './mcm/agent/access/Initialize-McmAccess.ps1'
+$issued = & $access @scope10 -Action Prepare
+& $access @scope10 -Action Audit -ConfirmLab $issued.LabId
+```
+
+Der Zeitgeber startet mit der Lease. Das Agentenzertifikat endet 15 Minuten vor der 48-Stunden-Grenze. `-ManualCleanup` und `Renew` sind für Lauf 10 gesperrt. Die Rolle des Agenten behält die bisherigen Aktionen im Labor. Auf OPS01 erhält das Konto McmAdmin lokale Administratorrechte für die Verwaltung. Für den Gastbetrieb müssen auf OPS01 Windows PowerShell 5.1 und PowerShell 7.4 oder neuer unter `C:\Program Files\PowerShell\7\pwsh.exe` bereitstehen.
+
+Die Agentenaktion `Run10` versucht auch bei Fehlern den Terraform-Abbau und prüft das leere Inventar. Bei Ausfall des Agenten läuft die separate Logic App weiter. Sie stößt ab Fälligkeit im Dreiminutentakt die Gruppenlöschung an. Der tatsächliche Abschluss hängt von Azure ab. Nach dem Agentenende verbleiben beim Betreiber der Entzug des Zugangs und das Entfernen der leeren Gruppe, Steuergruppe und der Rollendefinitionen. `Cleanup` erst nach bestätigtem Abbau oder abgeschlossener Gruppenlöschung ausführen.
+
+```powershell
+& $access @scope10 -Action Revoke -ConfirmLab $issued.LabId
+& $access @scope10 -Action Cleanup -ConfirmLab $issued.LabId
+```
+
 ## Manueller Abbau
 
 Nach der Sandbox-Einrichtung und Medienfreigabe diesen Abschnitt anstelle der Schritte 2 bis 4 verwenden. Er benötigt die vorhandene Gruppe `rg-hpc-test-probe` als Leseprobe. Sie bleibt unverändert. `Prepare` prüft die Quoten und erstellt eine neue Laborgruppe, die Rolle, die Richtlinie und den Zugang. Es gibt keine Steuergruppe, Logic App oder automatische Löschung. Die Markierung `hpcExpiry` bezeichnet hier das Ende des Zugangs. Die acht Stunden beginnen beim ersten echten `Prepare` und schließen die Verteilung der Richtlinie ein.

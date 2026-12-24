@@ -5,11 +5,12 @@ foreach ($source in 'Access.Model','Access.Arm','Access.Lifecycle','VS50.Watchdo
     . "$PSScriptRoot/../../agent/access/$source.ps1"
 }
 
-function Get-McmLease($SubscriptionId,$TenantId,$Lease,$Expiry,$Grant,[switch]$Cleanup) {
+function Get-McmLease($SubscriptionId,$TenantId,$Lease,$Expiry,$Grant,[switch]$Cleanup,[switch]$Run10) {
     foreach ($id in $SubscriptionId,$TenantId,$Lease,$Grant) { Assert-AccessGuid $id }
+    $maxSeconds = if ($Run10) {172800} else {36000}
     $now = [datetimeoffset]::UtcNow.ToUnixTimeSeconds()
     if ([string]$Expiry -cnotmatch '\A\d{10}\z' -or (!$Cleanup -and ([long]$Expiry -le $now + 1800 -or
-        [long]$Expiry -gt $now + 36000))) { throw 'Require a fixed expiry between 30 minutes and 10 hours.' }
+        [long]$Expiry -gt $now + $maxSeconds))) { throw "Require a fixed expiry after 30 minutes and within $maxSeconds seconds." }
     $suffix = $Lease.Substring(0,8)
     $plan = @{
         subscriptionId=$SubscriptionId; tenantId=$TenantId; lease=$Lease
@@ -25,6 +26,7 @@ function Get-McmLease($SubscriptionId,$TenantId,$Lease,$Expiry,$Grant,[switch]$C
             hpcLab=$plan.labId; hpcGrant=$Grant
         }
     }
+    if ($Run10) { $paths.Marker.hpcRun = '10' }
     # Reuse the VS50 Lab action and role only. There is no agent or trust object
     # in this operator deployment. Reject changes to the expected action set.
     $templatePaths = $paths.Clone()
@@ -48,6 +50,7 @@ function Get-McmLease($SubscriptionId,$TenantId,$Lease,$Expiry,$Grant,[switch]$C
 function Assert-McmGroup($Group,$Context,$ExpectedId) {
     if (!$Group -or $Group.id -ine $ExpectedId -or $Group.location -cne 'swedencentral' -or
         $Group.properties.provisioningState -ne 'Succeeded') { throw 'Missing or foreign resource group.' }
+    if ($Group.tags['hpcRun'] -cne $Context.Paths.Marker['hpcRun']) { throw 'Wrong run profile.' }
     foreach ($key in $Context.Paths.Marker.Keys) {
         if ($Group.tags[$key] -cne $Context.Paths.Marker[$key]) { throw "Lease marker mismatch on $ExpectedId." }
     }
@@ -82,12 +85,13 @@ function ConvertTo-McmQuotaCount($Value,[string]$Metric) {
 # not derived from the VM name. No zone is requested in this profile.
 # https://learn.microsoft.com/cli/azure/vm#az-vm-list-skus
 # https://learn.microsoft.com/azure/virtual-machines/quotas
-function Test-McmQuota($Skus,$Usage) {
+function Test-McmQuota($Skus,$Usage,[switch]$Run10) {
     $requests = @{
         Standard_D2s_v5 = @{Count=2; Cores=2; Disk='SCSI'}
         Standard_D4s_v5 = @{Count=2; Cores=4; Disk='SCSI'}
         Standard_D4as_v7 = @{Count=3; Cores=4; Disk='NVMe'}
     }
+    if ($Run10) { $requests.Standard_D2s_v5.Count = 4 }
     $needed = @{cores=0;virtualMachines=0}
     $families = @{}
     foreach ($name in $requests.Keys) {
@@ -127,12 +131,12 @@ function Test-McmQuota($Skus,$Usage) {
     }
 }
 
-function Get-McmCapacity([string]$SubscriptionId) {
+function Get-McmCapacity([string]$SubscriptionId,[switch]$Run10) {
     $argsCheck = @('--location','swedencentral','--subscription',$SubscriptionId,'--only-show-errors','-o','json')
     $raw = & $script:AdminCli vm list-skus --resource-type virtualMachines --all @argsCheck
     if ($LASTEXITCODE) { throw 'Cannot list subscription-specific VM SKUs.' }
     $skus = ($raw -join [Environment]::NewLine) | ConvertFrom-Json
     $raw = & $script:AdminCli vm list-usage @argsCheck
     if ($LASTEXITCODE) { throw 'Cannot read regional VM usage.' }
-    Test-McmQuota $skus (($raw -join [Environment]::NewLine) | ConvertFrom-Json)
+    Test-McmQuota $skus (($raw -join [Environment]::NewLine) | ConvertFrom-Json) -Run10:$Run10
 }

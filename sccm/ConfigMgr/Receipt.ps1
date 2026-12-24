@@ -19,6 +19,13 @@ function Assert-HpcReceiptInteger {
     }
 }
 
+function Assert-HpcCommand($Command,$Step) {
+    Assert-HpcReceiptShape $Command @('Id','Node','Revision','OrderSha256')
+    foreach ($name in 'Id','Node','Revision','OrderSha256') {
+        if ($Command.$name -isnot [string] -or $Command.$name -cne $Step.$name) { throw 'Mismatched command.' }
+    }
+}
+
 function Assert-HpcReceiptJobs {
     param($Receipt,$Step,[hashtable]$JobIds)
     $action = $Step.Action
@@ -105,8 +112,9 @@ function Assert-HpcReceipt {
     }
     if ($Receipt.Id -cnotmatch '\A[0-9a-f]{32}\z' -or $Receipt.Revision -cnotmatch '\A[0-9a-f]{64}\z' -or
         $Receipt.GenerationId -cnotmatch '\A[0-9a-f]{32}\z' -or $Receipt.Thumbprint -notmatch '\A[0-9a-f]{40}\z' -or
-        $Receipt.LeafSha256 -notmatch '\A[0-9a-f]{64}\z' -or $SequenceId -cnotmatch '\A[A-Z0-9]{8}\z' -or
-        $DeploymentId -cnotmatch '\A[A-Z0-9]{8}\z') { throw 'Invalid receipt identifiers.' }
+        $Receipt.LeafSha256 -notmatch '\A[0-9a-f]{64}\z' -or (
+        ($Step.Action -ceq 'Setup' -and ($SequenceId -cnotmatch '\A[A-Z0-9]{8}\z' -or $DeploymentId -cnotmatch '\A[A-Z0-9]{8}\z')) -or
+        ($Step.Action -cne 'Setup' -and ($SequenceId -cne 'Direct' -or $DeploymentId -cne $Step.Id)))) { throw 'Invalid receipt identifiers.' }
 
     Assert-HpcReceiptInteger $Receipt.Code
     if ($Receipt.Code -ne 0 -and !($Step.Action -eq 'Setup' -and $Receipt.Code -eq 3010)) {

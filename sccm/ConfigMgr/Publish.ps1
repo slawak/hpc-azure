@@ -17,7 +17,7 @@ function Read-HpcPublication {
     # exposing even the first package to the site server or its DP.
     $clusterHash = $null
     $entryPoints = @{
-        Operations = @('Install-Tools.ps1','Invoke-Step.ps1')
+        Operations = @('Install-Tools.ps1','Operations/Invoke-Command.ps1')
         Setup = @('Invoke-Step.ps1','Media.ps1','v8364.zip')
         Management = @('Install-Tools.ps1','ConfigMgr/Provider.ps1','ConfigMgr/Rollout.ps1')
     }

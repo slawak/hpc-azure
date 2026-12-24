@@ -1,6 +1,7 @@
 #requires -Version 7.4
 # Synthetic archives only. Use production plan compilation, JSON writing, receipt
 # validation, and the offline command. No assignment, provider or share access.
+param([scriptblock]$TestSnapshot)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../ConfigMgr/Rollout.ps1"
@@ -55,8 +56,15 @@ function Add-TestPlan($Mode,$Active,$Previous=$null) {
         $seq = 'CM1{0:D5}' -f $script:nextOp
         $dep = 'CM1{0:D5}' -f (20000+$script:nextOp)
         $stem = Join-Path $dir $step.Id
-        Write-HpcOnce "$stem.intent" @{Sequence=$seq; Node=$step.Node; Id=$step.Id}
-        Write-HpcOnce "$stem.assignment" @{Sequence=$seq; Deployment=$dep}
+        if ($Mode -eq 'Install' -and $step.Action -in 'Stage','Setup') {
+            Write-HpcOnce "$stem.intent" @{Sequence=$seq; Node=$step.Node; Id=$step.Id}
+            Write-HpcOnce "$stem.assignment" @{Sequence=$seq; Deployment=$dep}
+        }
+        if ($step.Action -ne 'Setup') {
+            $seq = 'Direct'
+            $dep = $step.Id
+            Write-HpcOnce "$stem.command" @{Id=$step.Id; Node=$step.Node; Revision=$step.Revision; OrderSha256=$step.OrderSha256}
+        }
         $jobs = @(New-ReceiptJobs $step)
         foreach ($job in $jobs) { $jobIds += $job.Id }
         $receipt = [ordered]@{
@@ -136,6 +144,7 @@ function Test-StandardFailures {
     Test-ChangedEvidence "$dir/accepted.json" { param($r) $r.Complete=$false } 'entire approved plan'
     Test-ChangedEvidence "$dir/accepted.json" { param($r) $r.Generation.Id='a'*32 } 'unexpected certificate'
     Test-ChangedEvidence "$dir/accepted.json" { param($r) $r.JobIds=@() } 'accepted job IDs'
+    Test-ChangedEvidence "$stem.command" { param($r) $r.OrderSha256='f'*64 } 'mismatched command'
     Test-ChangedEvidence "$stem.intent" { param($r) $r.Node='unknown' } 'mismatched dispatch'
     Test-ChangedEvidence "$stem.assignment" { param($r) $r.Sequence='CM1FFFFF' } 'mismatched dispatch'
     Test-ChangedEvidence "$stem.done" { param($r) $r.Hash='1'*64 } 'receipt hash'
@@ -163,6 +172,7 @@ function Assert-Totals($Summary,[int]$Size,[switch]$Extended) {
     if ($Summary -is [array] -or $Summary.Profile -cne $profile -or
         $Summary.Plans -ne $counts[0] -or $Summary.Evidence.Count -ne $counts[0] -or
         $Summary.Generations -ne $counts[1] -or $Summary.Receipts -ne $counts[2] -or
+        $Summary.InstallationAssignments -ne 2*$nodes -or $Summary.DirectCommands -ne ($counts[2]-$nodes) -or
         $Summary.Reboots -ne $counts[3] -or $Summary.Jobs -ne ($rounds*($Size+3)) -or
         $Summary.Tasks -ne ($rounds*($Size+41)) -or $Summary.SqlChecks -ne $rounds) {
         throw "Unexpected $profile totals."
@@ -218,6 +228,7 @@ foreach ($size in 2,8) {
         $summary = & $confirm @inputs -Extended
         Assert-Totals $summary $size -Extended
         if ($summary.FinalGeneration.Id -cne $e.Id) { throw 'Expected final generation E.' }
+        if ($size -eq 2 -and $TestSnapshot) { & $TestSnapshot $inputs }
     } finally { [IO.Directory]::Delete($root,$true) }
 }
 "PASS $negative rejected archive changes. No live execution."

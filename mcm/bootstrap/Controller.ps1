@@ -2,8 +2,27 @@
 # Reuse Managed Run Command envelope encryption, journal, polling and restart logic.
 function Initialize-McmMembers {
     param($Context)
+    $members=@('CM01','SQL01')
+    if ($Context['Run10Deadline']) {
+        $members+=@('CA01','CL01','OPS01')
+        # The generic dispatcher deliberately excludes CL01 and CA01 joins.
+        # This local adapter never accepts a caller-selected script or identity.
+        function Invoke-GuestCommand($Context,$Node,$Config,[hashtable]$Values=@{}) {
+            if ($Node -notin ($members+@('DC01')) -or $Config.node -cne $Node -or
+                $Config.action -notin 'Directory','Seal','Transport','DomainJoin','Member','Boot') { throw 'Invalid join action.' }
+            $Config.Run10Deadline=$Context.Run10Deadline
+            $properties=@{source=@{script=New-GuestSource $Config -HasEnvelope:($Values.Count -gt 0)}
+                asyncExecution=$true;timeoutInSeconds=3900}
+            if ($Values.Count) {
+                $protected=Protect-LabPayload $Context.Transport[$Config.transportSlot] $Values
+                $properties.protectedParameters=@(@{name='Envelope';value=$protected})
+            }
+            Invoke-LabRunCommand $Context $Node $Config $properties
+        }
+    }
     function Get-LabVmUri {
-        param($Lab,[ValidateSet('DC01','CM01','SQL01')]$Node)
+        param($Lab,[ValidateSet('DC01','CM01','SQL01','OPS01','CL01','CA01')]$Node)
+        if ($Node -ne 'DC01' -and $Node -notin $members) { throw 'Unexpected site member.' }
         $name = $Lab.vm_names.$Node
         if ($Lab.resource_group -cnotmatch '^rg-hpcmcm08-[a-f0-9]{8}\z' -or
             $name -ne "$($Lab.lab_id)-$Node") { throw 'Site VM scope mismatch.' }
@@ -41,7 +60,7 @@ function Initialize-McmMembers {
         } elseif ($reply.ready -ne $true) { throw 'MCM member setup failed.' }
     }
 
-    foreach ($node in 'CM01','SQL01') {
+    foreach ($node in $members) {
         $endpoint = (Get-LabVmUri $Context.Lab $node) + '?api-version=2025-04-01'
         $vm = Invoke-LabArm -Method GET -Uri $endpoint -Subscription $Context.Lab.subscription_id
         if ($vm.properties.vmId -ne $Context.Lab.vm_ids.$node -or
@@ -50,14 +69,19 @@ function Initialize-McmMembers {
         }
     }
     if (!$Context.Journal['siteOpen']) {
-        Invoke-SiteJoin DC01 Directory @{
+        $accounts=@{
             join_password=$Context.Credentials.mcm_join_password
             admin_password=$Context.Credentials.mcm_admin_password
         }
+        if ($Context['Run10Deadline']) {
+            $accounts.submit_password=$Context.Credentials.hpcsubmit_password
+            $accounts.deny_password=$Context.Credentials.hpcdenied_password
+        }
+        Invoke-SiteJoin DC01 Directory $accounts
         $Context.Journal.siteOpen = $true
         Save-LabJournal $Context
     }
-    foreach ($node in 'CM01','SQL01') {
+    foreach ($node in $members) {
         $slot = "site-$node"
         if (!$Context.Journal[$slot]) {
             if (!$Context.Journal.restart[$node]) {

@@ -64,11 +64,11 @@ Im [Labor mit einem gemeinsamen Paket](https://github.com/slawak/hpc-azure/blob/
 
 ## Belege auf dem Controller prüfen
 
-Für den Abschluss braucht der Controller den erfolgreichen [Gerätestatus aus Configuration Manager](Provider.md) und den zum freigegebenen Schritt passenden [fachlichen Beleg](../ConfigMgr/Receipt.ps1). Ein JSON-Dokument allein ist kein Herkunftsnachweis. Die Freigabe mit den Belegen nur für die berechtigten Geräte und den Controller zugänglich machen. Beim Auswerten den freigegebenen Plan und die vom Provider gelesenen IDs zum Vergleich verwenden.
+Der Controller gleicht den [fachlichen Beleg](../ConfigMgr/Receipt.ps1) mit dem freigegebenen Befehl ab. Nur bei Installationen ist zusätzlich der [Gerätestatus aus Configuration Manager](Provider.md) erforderlich. Die Freigabe mit den Belegen nur für die berechtigten Geräte und den Controller zugänglich machen.
 
 | Prüfbereich | Akzeptierter Befund |
 |---|---|
-| Zuordnung | Exakte Schritt-ID, Aktion, Ziel, Paketrevision, Generation, Fingerabdruck, SHA-256 des Zertifikats sowie Tasksequenz- und Bereitstellungs-ID. |
+| Zuordnung | Exakte Schritt-ID, Aktion, Ziel, Paketrevision, Generation, Fingerabdruck, SHA-256 des Zertifikats sowie bei Setup Tasksequenz- und Bereitstellungs-ID, sonst `Direct` und Operations-ID. |
 | Rückgabecode und Neustart | Rückgabecode 0. Nur bei `Setup` ist auch 3010 zulässig. Sowohl `Setup` als auch `Switch` verlangen eine spätere Bootzeit. Für alle übrigen Aktionen müssen beide Bootzeiten gleich sein. |
 | Ausführung | Nur `Stage`, `Test` und `SqlMachine` melden Maschinenkontext. Die ersten beiden Aktionen liefern keine HPC-Version. Für alle anderen ist `6.3.8364.0` erforderlich. Nur `SqlMachine` muss sieben geprüfte Datenbanken melden. |
 | Jobs | Erneute Prüfung der Jobanzahl, Identitäten, Zielabdeckung, Exitcodes und der vollständigen Rechenergebnisse. Jede ID darf im geprüften Bestand nur einmal vorkommen. Andere Aktionen müssen ein leeres Job-Array liefern. |

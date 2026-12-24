@@ -71,3 +71,17 @@ function Assert-HpcClientTrust {
     } finally { $sha.Dispose() }
     if ($matched.Count -ne $Profile.RootSha256.Count) { throw 'Provision approved CA roots by policy before deployment.' }
 }
+
+function Assert-HpcClientSqlTimeout([string]$Address,[int]$Port) {
+    $tcp = [Net.Sockets.TcpClient]::new()
+    try {
+        $op = $tcp.BeginConnect([ipaddress]::Parse($Address),$Port,$null,$null)
+        if (!$op.AsyncWaitHandle.WaitOne(5000)) { return }
+        try { $tcp.EndConnect($op) }
+        catch [Net.Sockets.SocketException] {
+            if ($_.Exception.SocketErrorCode -eq 'TimedOut') { return }
+            throw 'ClientSqlInconclusive'
+        }
+        throw 'ClientSqlReachable'
+    } finally { $tcp.Dispose() }
+}

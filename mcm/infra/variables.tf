@@ -38,3 +38,10 @@ variable "enable_bastion" {
   default     = false
   nullable    = false
 }
+
+variable "run10" {
+  description = "Use only with the nine-machine, timed Run 10 operator lease."
+  type        = bool
+  default     = false
+  nullable    = false
+}

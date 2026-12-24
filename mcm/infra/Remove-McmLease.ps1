@@ -12,7 +12,7 @@ foreach ($id in $SubscriptionId,$TenantId,$LeaseId) { Assert-AccessGuid $id }
 Connect-BootstrapAccount @{subscriptionId=$SubscriptionId;tenantId=$TenantId}
 $control = "/subscriptions/$SubscriptionId/resourceGroups/rg-hpcmcmctl08-$($LeaseId.Substring(0,8))"
 $group = Invoke-AdminArm GET $control '2022-09-01'
-$ctx = Get-McmLease $SubscriptionId $TenantId $LeaseId $group.tags.hpcExpiry $group.tags.hpcGrant -Cleanup
+$ctx = Get-McmLease $SubscriptionId $TenantId $LeaseId $group.tags.hpcExpiry $group.tags.hpcGrant -Cleanup -Run10:($group.tags['hpcRun'] -ceq '10')
 Assert-McmGroup $group $ctx $ctx.Paths.Control
 if (Invoke-AdminArm GET $ctx.Paths.Lab '2022-09-01' -Optional) {
     throw 'Keep the timer until Azure confirms the lab resource group has been deleted.'

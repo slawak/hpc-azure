@@ -65,7 +65,9 @@ function Test-Plan($Mode,$Active,$Prior,[int]$Expected) {
         if (!$script:ids.Add($step.Id)) { throw 'Step identifier reused.' }
         $node = $step.Node
         $env:COMPUTERNAME = $node
-        $file = [IO.Path]::Combine($script:cluster.Exchange,'Orders',$node,"$($step.Id).cms")
+        $sharePath = [IO.Path]::Combine($script:cluster.Exchange,'Orders',$node,"$($step.Id).cms")
+        if ([IO.File]::Exists($sharePath)) { throw 'Order published before dispatch.' }
+        $file = [IO.Path]::Combine($script:base.Directory,"$($step.Id).cms")
         if ((Get-HpcDigest $file) -cne $step.OrderSha256) { throw 'Unexpected order digest.' }
         $envelope = [IO.File]::ReadAllText($file)
         Assert-NoSecret $envelope
