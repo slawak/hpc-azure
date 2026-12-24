@@ -1,6 +1,34 @@
-# Installationsmedien für Lauf 08 freigeben
+# Installationsmedien für Lauf 08 und Lauf 10
 
-Für Lauf 10 deckt der SAS-Zugriff auf die vier Archive ausschließlich das anfängliche Installationsfenster ab. Die Links kurz vor der Lease mit beispielsweise elf Stunden Restlaufzeit erstellen. Sie müssen bis zehn Stunden nach Lease-Beginn gelten. Bei der erstmaligen Übergabe an den Agenten müssen noch mindestens acht Stunden des Fensters verbleiben. Die Obergrenze von zwölf Stunden pro SAS bleibt bestehen. Alle erforderlichen Archive in Phase 10A lokal bereitstellen. Spätere Operationen verwenden den freigegebenen lokalen Bestand.
+## Freigabe für Lauf 10
+
+Lauf 10 hat zwei eigene Registrierungsvarianten. Beide setzen nach geprüfter Lizenzfreigabe die temporäre SQL-Administration auf SQL01 und das Signieren der vier Pakete mit dem isolierten Laborschlüssel auf OPS01 voraus. Eine ältere Freigabe für den CM01-Signierer oder unsignierte Skripte gilt dafür nicht. Die VM CA01 ist unabhängig von der Codesignatur. Nur eine der folgenden Varianten im WSL-Betreiberterminal vor der Lease ausführen.
+
+**Download auf den VMs** verwendet die geprüften Bezugsquellen der Variante A für die Site. SQL01 und OPS01 laden das v8364-Vollmedium von Microsoft und prüfen unabhängig voneinander den fest vorgegebenen SHA-256-Wert.
+
+```powershell
+./mcm/agent/Register-McmMedia.ps1 -Run10 -ApproveOps01Signer -VmEvaluation -AcceptLicenseTerms -ApproveTemporarySqlAdmin
+```
+
+**Private Blobs** verwenden die vier vorbereiteten Site-Archive aus Variante B sowie das unveränderte [HPC-Vollmedium](../../research/medium.md) als fünftes ZIP. Für Lauf 10 entfällt der Schritt 2 zur externen Signatur. Bei Schritt 3 die Zeilen für `signed.json`, `$scriptJson` und `$bundleHash` auslassen und nur `blobs.json` gegen den separat gesicherten Hash prüfen. Vor der Upload-Schleife das Original unter `$drop/Hpc.zip` bereitstellen und die Liste erweitern.
+
+```powershell
+$blobs.Hpc = @{
+    Sha256 = '30D5949C3994812D93AEFF7DD518F5FB421E9BAF1A375F0CDD901831B32FE04F'
+    Uri = ''
+}
+$names = 'Sql','SqlModule','Site','Prerequisites','Hpc'
+```
+
+Die fünf ZIPs über denselben Upload und dieselbe SAS-Schleife bereitstellen. In Schritt 4 die Restlaufzeit auf beispielsweise elf Stunden setzen. Alle fünf privaten HTTPS-Links müssen bis zehn Stunden nach Lease-Beginn gelten. Bei der erstmaligen Übergabe an den Agenten müssen noch mindestens acht Stunden des Fensters verbleiben. Die Obergrenze von zwölf Stunden pro SAS bleibt bestehen. Statt Schritt 5 die eigene Freigabe für Lauf 10 verwenden.
+
+```powershell
+./mcm/agent/Register-McmMedia.ps1 -Run10 -ApproveOps01Signer -BlobsPath $inputJson -AcceptLicenseTerms -ApproveTemporarySqlAdmin
+```
+
+SQL01 und OPS01 erhalten den Leselink für `Hpc.zip` jeweils in einem eigenen verschlüsselten Umschlag. Der Agent prüft beide Empfangsbelege vor der SQL-Freigabe. Bei der Blob-Variante ist ein Ausweichen auf den öffentlichen HPC-Download ausgeschlossen. Alle Archive müssen in 10A lokal vorliegen. Die separate PowerShell-Installation auf CA01 und OPS01 benötigt Zugriff auf das freigegebene Installationspaket. Spätere HPC-Operationen verwenden den lokalen Bestand.
+
+Die folgenden Abschnitte beschreiben den bisherigen Lauf 08 und die gemeinsamen Schritte für den Medienaufbau.
 
 ## Variante A · Evaluierung direkt auf den Labor-VMs
 

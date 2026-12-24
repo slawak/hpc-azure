@@ -6,7 +6,7 @@ Der [gemeinsame Lauf 10A bis 10E](../../run10/README.md) umfasst die 13 Pläne f
 
 ### Vergleich mit dem abgeschlossenen MCM-Versuch
 
-Die [Laborreferenz](https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f604dc09ad84215ee70a24/docs/experiment-logs/20261221-08/README.md) bestätigt die Installation und den Wechsel **CA zu CA** mit einem Head und zwei Computes. Die 39 Schritte und 64 abgenommenen Gerätezuweisungen beziehen sich auf das damalige gemeinsame Paket. Bei zwei Runden gezielter Jobs je Generation ergaben sich insgesamt 14 Jobs und 90 Tasks. Hier gelten die eigenen Summen aus Abschnitt 4. In diesem Versuch startet der Cluster mit einem selbstsignierten A. Für den direkten Vergleich in Plan 07 ein externes, CA-signiertes C vorsehen. So prüft der Wechsel von B auf C ebenfalls zwei CA-Zertifikate.
+Die [Laborreferenz](https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f604dc09ad84215ee70a24/docs/experiment-logs/20261221-08/README.md) bestätigt die Installation und den Wechsel **CA zu CA** mit einem Head und zwei Computes. Die 39 Schritte und 64 abgenommenen Gerätezuweisungen beziehen sich auf das damalige gemeinsame Paket. Bei zwei Runden gezielter Jobs je Generation ergaben sich insgesamt 14 Jobs und 90 Tasks. Hier gelten die eigenen Summen aus Abschnitt 4. In diesem Versuch startet der Cluster mit einem selbstsignierten A. Die eigenständige Labor-CA auf CA01 stellt vier verschiedene Zertifikate B bis E aus. Die Umstellung von B auf C prüft den Wechsel zwischen zwei von derselben Stelle signierten Zertifikaten.
 
 **Abnahmekriterium für die Automatisierung.** Freigaben erfolgen vor dem Start. Während des Laufs prüft der Controller die Übergänge ohne Bedienereingriff. Ein manueller Zeitplanstart, eine zweite Zuweisung für `Verify`, ein Austausch von Paketdateien, eine Journaländerung oder ein nachträglich reparierter Datenbankbestand entwerten die Abnahme. Betroffenen Stand sichern und Fehlerproben separat durchführen. Die Laufzeitreserve muss Site, Aufträge, Prüfungen und Abbau abdecken. Im Vergleichsversuch waren einschließlich Aufbau und Fehlerbehebung rund 11½ Stunden nötig. Die Gültigkeit jedes Paketplans separat bemessen.
 
@@ -14,7 +14,7 @@ Die [Laborreferenz](https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f
 
 1. Einen festen Git-Commit wählen und ihn mit den Prüfsummen der freigegebenen Quelldateien protokollieren. Nur den Inhalt von `sccm/` auf die Buildstation übernehmen. Laborwerkzeuge dürfen Infrastruktur vorbereiten und Beobachtungen einsammeln. **MCM übernimmt Installation, Deinstallation und Updates.** Betriebsbefehle für Schlüsselverteilung, Rotation, Rückwechsel, Stilllegung und Jobs laufen über die lokal installierten Werkzeuge. Der zusätzliche Client erhält eine eigene Tasksequenz. Seine Testjobs werden unter einem normalen Benutzerkonto eingereicht.
 2. Mit einem frischen Head und zwei Computes beginnen. Die [Voraussetzungen aus Setup](Betrieb-Setup.md) durch die zuständigen Betreiber bestätigen lassen. Die Vorlagen [Cluster.json](../examples/Cluster.json) und [Site.json](../examples/Site.json) außerhalb des Quellbaums mit den tatsächlichen Namen, Adressen, Maschinenzertifikatspins, Signaturpins, Aussteller- und Root-Pins und MCM-IDs befüllen.
-3. AD, DNS, GPO, Zeit, Firewall, feste SQL-Instanz mit sieben leeren Datenbanken, Zugriffe beider SQL-Identitäten sowie Sperrlisten und Ketten prüfen. Von beiden Computes muss der SQL-Port unerreichbar sein. Vom Head die Verbindung kontrollieren. Für die spätere Test-CA muss eine Vorlage alle erforderlichen SANs, EKUs und den freigegebenen Schlüsseltyp unterstützen.
+3. AD, DNS, GPO, Zeit, Firewall, feste SQL-Instanz mit sieben leeren Datenbanken, Zugriffe beider SQL-Identitäten sowie Sperrlisten und Ketten prüfen. Von beiden Computes muss der SQL-Port unerreichbar sein. Vom Head die Verbindung kontrollieren. Die [isolierte Labor-CA](../../run10/PrepareStation.md) akzeptiert nur die festgelegten sechs SANs, die beiden TLS-Zwecke und das freigegebene Schlüsselprofil.
 4. Eine isolierte Verwaltungsstation und ein festes Journalverzeichnis vorsehen. Nach [Transport](Transport.md) die Identitäten und die verschlüsselte Freigabe mit individuellen Geräte-ACLs einrichten. Die geräteübergreifenden Lese- und Schreibverbote mit Testdateien nachweisen. Den Auftragssignierer nicht als Codesignierer oder Empfänger verwenden.
 5. [Alle Offline-Tests](../tests/Run.ps1) aus der Einzelkopie ausführen. Das [Originalmedium](https://www.microsoft.com/en-us/download/details.aspx?id=108895) zusätzlich nach Abschnitt 9 des Setup-Handbuchs überprüfen. Build mit der produktionsnahen Signaturkette in einem neuen Verzeichnis erzeugen und die Freigabe von `Release.json` unabhängig bestätigen.
 6. Das unveränderte Build-Ergebnis auf die genehmigte, schreibgeschützte UNC-Quelle übernehmen. [Publish-HpcRelease](../ConfigMgr/Publish.ps1) ausführen. MCM-IDs, Deployment der Verwaltungswerkzeuge, DP-Status, Quellversionen und Inhalt von OPS01 prüfen. Abschnitt 3 und 4 im [Management-Handbuch](Betrieb-Management.md) beschreiben den Ablauf.
@@ -27,25 +27,25 @@ Jede Tabellenzeile ist **ein eigener, zeitlich begrenzter Plan**. Zuerst die in 
 | Nr. | Modus | Ziel | Previous | Nachweis |
 |---|---|---|---|---|
 | 01 | Install | A | leer | Selbstsigniertes Clusterzertifikat, neue lokale Werkzeuge, drei Installationen und Neustarts bei 1+2, Jobabnahme |
-| 02 | Stage | B | leer | AD CS über `Request-HpcCaCertificate`, aktives A bleibt unverändert |
+| 02 | Stage | B | leer | Erste Ausstellung durch die Labor-CA (`LabCA`), aktives A bleibt unverändert |
 | 03 | Rotate | B | A | Wechsel zur CA, alle Computes zuerst, danach Head, SQL und Jobs |
 | 04 | Rollback | A | B | Rückkehr zum **gleichen** noch gültigen A ohne Neuimport |
 | 05 | Rotate | B | A | Erneuter Wechsel zum bereits bereitgestellten B |
-| 06 | Stage | C | leer | Unabhängig geliefertes PFX/P12 mit privatem Schlüssel und extern bestätigtem SHA-256-Blattwert |
-| 07 | Rotate | C | B | Übernommene externe Identität auf allen Knoten aktiv |
+| 06 | Stage | C | leer | Laborinternes PFX mit privatem Schlüssel und geprüftem SHA-256-Blattwert (`LabPfx`) |
+| 07 | Rotate | C | B | Importiertes Laborzertifikat auf allen Knoten aktiv |
 | 08 | Validate | C | leer | Dienste, SQL aus beiden Kontexten, Bindungen und alle Jobtypen ohne Wechsel |
 
 **Erweiterte Prüfung** mit unverändertem Release, denselben Rechnern und anschließend fünf weiteren Plänen.
 
 | Nr. | Modus | Ziel | Previous | Nachweis |
 |---|---|---|---|---|
-| 09 | Stage | D | leer | Lokaler PKCS#10-Antrag und genehmigte externe CA-Antwort über `Complete-HpcCertificateRequest` |
+| 09 | Stage | D | leer | Auf OPS01 erzeugter PKCS#10-Antrag und separat freigegebene Antwort von CA01 über `Complete-HpcCertificateRequest` (`LabCSR`) |
 | 10 | Rotate | D | C | Wechsel auf das zum Antrag passende Zertifikat |
-| 11 | Stage | E | leer | Betreiber hat dasselbe Blatt und den passenden privaten Schlüssel lokal auf jedem Knoten vorbereitet. `ExistingStore` überträgt keinen privaten Schlüssel. |
+| 11 | Stage | E | leer | OPS01 hat das Blatt der Labor-CA mit dem zugehörigen Schlüssel auf jedem Knoten vorinstalliert. `ExistingStore` überträgt keinen privaten Schlüssel. |
 | 12 | Rotate | E | D | Wechsel auf vorinstallierte Identität und Nachweis der Schlüsselberechtigungen |
 | 13 | Retire | E | A | Nach Vorabfreigabe und erfolgreicher E-Prüfung mit `-ApproveRetire` das ursprünglich selbst erzeugte A entfernen. E bleibt aktiv. B, C und D müssen unberührt sein. |
 
-A bis E sind Kurzbezeichnungen für fünf verschiedene Generations-IDs, Zertifikate und Schlüssel. Zu jeder Generation die ID, den SHA-256-Wert des Blatts und den Windows-Thumbprint außerhalb des Journals festhalten. Die Beispiele verwenden die Trust-Option CA für C und E, sofern die externe Quelle eine CA-Kette liefert. Für eine selbstsignierte externe Quelle die abweichende Vertrauensentscheidung ausdrücklich genehmigen.
+A bis E sind Kurzbezeichnungen für fünf verschiedene Generations-IDs, Zertifikate und Schlüssel. Zu jeder Generation die ID, den SHA-256-Wert des Blatts und den Windows-Thumbprint außerhalb des Journals festhalten. Die Trust-Option für B bis E lautet `CA`. Für alle vier Blätter müssen Aussteller und Wurzel der einzigen Labor-CA entsprechen. Unternehmens-CA und externe CA sind von der Abnahme ausgeschlossen.
 
 ### Prüfpunkte für Installation und Zertifikatswechsel
 
@@ -88,7 +88,7 @@ Abbruchproben in einer getrennten Testumgebung oder auf wiederherstellbaren, lee
 | Gerät meldet Erfolg, Beleg fehlt oder ist falsch | Keine Freigabe des Folgeschritts |
 | Kein neuer Bootzeitpunkt oder eine andere Bereitstellung bei Verify | Kein gültiger Neustartbeleg. Keine automatische Neuinstallation. |
 | Privater Schlüssel auf einem Compute fehlt | Vor Drain spätestens in Test stoppen. Die aktuelle Generation bleibt aktiv. |
-| Externes Zertifikat als zu entfernender Vorgänger | Retire verweigert bereits die Planerzeugung |
+| Vorinstalliertes E als zu entfernender Vorgänger | Retire verweigert bereits die Planerzeugung |
 | Falsche oder wiederverwendete Job-ID, geändertes Rechenergebnis | Freigabe oder unabhängige Gesamtauswertung scheitert |
 
 Nach einem Teilwechsel die Gegenrichtung nicht blind auf alle Rechner anwenden. Das [Operations-Handbuch](Betrieb-Operations.md) behandelt die Grenzen der Wiederaufnahme. Fehlgeschlagene Sequenzen, Zuweisungen und Belege bis zur Diagnose sichern.
@@ -131,4 +131,4 @@ Im erweiterten Lauf 1+2 stehen sechs MCM-Zuweisungen (Operations-Installation un
 
 [Rollout.Tests.ps1](../tests/Rollout.Tests.ps1) simuliert beide Strecken mit den echten Plan-, Journal- und Quittungsfunktionen für zwei Computes. [Run10.Tests.ps1](../tests/Run10.Tests.ps1) überprüft zusätzlich synthetische Archive für acht Computes und manipulierte Eingaben. [Orders.Tests.ps1](../tests/Orders.Tests.ps1) testet getrennt echte signierte und verschlüsselte Aufträge mit kurzlebigen Zertifikaten. Diese Tests bestätigen das Verhalten der Software unter den beschriebenen Bedingungen.
 
-Der reale Lauf ist erst freigabefähig, wenn Site- und Gerätezustand, UTC-Zeitfenster, freigegebene Hashwerte, Rollen, Netzisolation, Zertifikatsprüfung, SQL-Verbindungen und echte Jobbelege zusammenpassen. Für den Abschluss eine bereinigte Ergebnisübersicht mit Abweichungen und einer Entscheidung je Probe archivieren. Erst anschließend die kurzlebigen Aufträge und freigegebenen Testobjekte im geregelten Verfahren entfernen. Die vorgesehene Rückfallfrist und die Verantwortung für externe Schlüssel bleiben bestehen.
+Der reale Lauf ist erst freigabefähig, wenn Site- und Gerätezustand, UTC-Zeitfenster, freigegebene Hashwerte, Rollen, Netzisolation, Zertifikatsprüfung, SQL-Verbindungen und echte Jobbelege zusammenpassen. Für den Abschluss eine bereinigte Ergebnisübersicht mit Abweichungen und einer Entscheidung je Probe archivieren. Erst anschließend die kurzlebigen Aufträge und freigegebenen Testobjekte im geregelten Verfahren entfernen. Die Rückfallfrist und die Zuständigkeit für vorinstallierte Schlüssel bleiben bestehen.

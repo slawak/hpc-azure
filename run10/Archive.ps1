@@ -14,7 +14,7 @@ function Assert-Run10LocalPath([string]$Path) {
 }
 
 function Copy-Run10Evidence($Root,$Plans,$Reader,$Writer,$Approved) {
-    if ($Plans.Count -ne 13) { throw 'Require 13 independent plan approvals.' }
+    if ($Plans.Count -notin 1,13) { throw 'Require a single checkpoint or the complete 13 plans.' }
     $stats=@{Count=0;Bytes=0}
     $seen=@{}
     $jobs=@{}
@@ -81,6 +81,7 @@ function Copy-Run10Evidence($Root,$Plans,$Reader,$Writer,$Approved) {
         foreach ($field in 'Name','Id','Source','Trust','Thumbprint','LeafSha256') {
             if ($accepted.Generation.$field -cne $plan.Generation.$field) { throw 'Foreign generation.' }
         }
+        $planJobs=@()
         foreach ($step in $plan.Steps) {
             Assert-HpcReceiptShape $step @('Id','Node','Head','Computes','JobUser','Action','Generation','Previous','Reboot','Kind','Revision','OrderSha256')
             if ($step.Id -isnot [string] -or $step.Id -cnotmatch '\A[0-9a-f]{32}\z') { throw 'Invalid step.' }
@@ -105,9 +106,14 @@ function Copy-Run10Evidence($Root,$Plans,$Reader,$Writer,$Approved) {
             Assert-HpcReceiptShape $done @('Hash','Receipt')
             if ($done.Hash -cnotmatch '\A[a-f0-9]{64}\z') { throw 'Bad receipt digest.' }
             Assert-HpcReceipt $done.Receipt $step $seq $dep $jobs
+            foreach ($job in $done.Receipt.Jobs) { $planJobs += [int]$job.Id }
+        }
+        if (($accepted.JobIds -join ',') -cne (($planJobs | Sort-Object) -join ',') -or
+            ($plan.Mode -eq 'Stage' -and $planJobs.Count) -or ($plan.Mode -ne 'Stage' -and $planJobs.Count -ne 5)) {
+            throw 'Unexpected checkpoint job IDs.'
         }
     }
-    if ($stats.Count -ne 365 -or $jobs.Count -ne 45) { throw 'Incomplete Run 10 archive.' }
+    if ($Plans.Count -eq 13 -and ($stats.Count -ne 365 -or $jobs.Count -ne 45)) { throw 'Incomplete Run 10 archive.' }
 }
 
 function Get-Run10ArchivePart($Root,$Request) {
@@ -150,9 +156,13 @@ function Get-Run10ArchivePart($Root,$Request) {
     [pscustomobject]@{Offset=$p.Offset;Digest=$hash;Size=$bytes.Length;Chunk=[Convert]::ToBase64String($bytes,$p.Offset,$length)}
 }
 
-function Export-Run10Archive($Context,$Destination) {
+function Export-Run10Archive($Context,$Destination,[switch]$Single) {
     . "$PSScriptRoot/../sccm/ConfigMgr/Rollout.ps1"
-    $options=@{ApprovalSha256=$Context.Approval;Plans=@($Context.Plans | ForEach-Object { @{Id=$_.Id;Hash=$_.Hash} });Offset=0}
+    $refs=@($Context.Plans)
+    if ($Single) { $refs=@($Context.Plans[-1]) }
+    if ((!$Single -and $refs.Count -ne 13) -or $Context.ClusterSha256 -cnotmatch '^[0-9a-f]{64}\z' -or
+        $Context.ReleaseSha256 -cnotmatch '^[0-9a-f]{64}\z') { throw 'Missing approved archive hashes.' }
+    $options=@{ApprovalSha256=$Context.Approval;Plans=@($refs | ForEach-Object { @{Id=$_.Id;Hash=$_.Hash} });Offset=0}
     $payload=[IO.MemoryStream]::new()
     try {
         do {
@@ -178,7 +188,7 @@ function Export-Run10Archive($Context,$Destination) {
         $reader=[IO.BinaryReader]::new($gzip)
         try {
             $null=Assert-Run10LocalPath $Destination
-            Copy-Run10Evidence $Destination $Context.Plans $reader $null @{Cluster='';Release=''}
+            Copy-Run10Evidence $Destination $refs $reader $null @{Cluster=$Context.ClusterSha256;Release=$Context.ReleaseSha256}
             if ($gzip.ReadByte() -ne -1) { throw 'Trailing snapshot records.' }
         } finally { $reader.Dispose() }
     } finally { $payload.Dispose() }

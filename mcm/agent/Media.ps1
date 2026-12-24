@@ -8,9 +8,11 @@ function Get-McmDigest([byte[]]$Bytes) {
 
 # https://learn.microsoft.com/rest/api/storageservices/create-user-delegation-sas
 # One read-only SAS per immutable ZIP. Never accept account or container access.
-function Assert-McmBlob($Entry,[long]$ExpiresUtc) {
+function Assert-McmBlob($Entry,[long]$ExpiresUtc,[switch]$Hpc) {
     if ($Entry.Sha256 -cnotmatch '^[A-Fa-f0-9]{64}\z' -or
-        $Entry.TreeSha256 -cnotmatch '^[A-Fa-f0-9]{64}\z' -or
+        (!$Hpc -and $Entry.TreeSha256 -cnotmatch '^[A-Fa-f0-9]{64}\z') -or
+        ($Hpc -and ($Entry.Sha256 -ine '30D5949C3994812D93AEFF7DD518F5FB421E9BAF1A375F0CDD901831B32FE04F' -or
+            ($Entry.Keys | Sort-Object) -join ',' -cne 'Sha256,Uri')) -or
         $Entry.Uri -isnot [string] -or $Entry.Uri.Length -gt 4096 -or
         $Entry.Uri -cnotmatch '^https://[a-z0-9]{3,24}\.blob\.core\.windows\.net/[a-z0-9-]{3,63}/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9._-]+\.zip\?[A-Za-z0-9_.=~%&:+/-]+\z') {
         throw 'Expected one pinned Azure Blob ZIP with a read-only SAS.'
@@ -64,6 +66,27 @@ function Read-McmScripts($Bundle,[bool]$Signed) {
 }
 
 function Assert-McmApproval($Media,[long]$ExpiresUtc) {
+    if ($Media.Schema -eq 3) {
+        # The four Run 10 packages are always signed on OPS01. A Run 08
+        # bundle or CM01 approval cannot authorize signing as another host.
+        foreach ($name in 'ApproveOps01Signer','AcceptLicenseTerms','ApproveTemporarySqlAdmin') {
+            if ($Media[$name] -isnot [bool] -or !$Media[$name]) { throw 'Incomplete Run 10 approval.' }
+        }
+        if ($Media.Count -ne 6 -or $Media.VmEvaluation -isnot [bool]) { throw 'Invalid Run 10 inputs.' }
+        if ($Media.VmEvaluation) {
+            if ($Media.Recipe -cne (Get-FileHash -LiteralPath "$PSScriptRoot/Online.ps1").Hash) {
+                throw 'Unapproved Run 10 download recipe.'
+            }
+        } else {
+            if (($Media.Blobs.Keys | Sort-Object) -join ',' -cne 'Hpc,Prerequisites,Site,Sql,SqlModule') {
+                throw 'Require four site archives and the approved Hpc blob for both SQL01 and OPS01.'
+            }
+            foreach ($name in $Media.Blobs.Keys) {
+                Assert-McmBlob $Media.Blobs[$name] $ExpiresUtc -Hpc:($name -ceq 'Hpc')
+            }
+        }
+        return
+    }
     if ($Media.Schema -eq 2) {
         $required='VmEvaluation','TrustLabSigner','AcceptLicenseTerms','ApproveTemporarySqlAdmin'
         $disabled='ExerciseRollback','Retire','SelfSignedV1','AllowUnsignedLabScripts'
@@ -93,6 +116,14 @@ function Assert-McmApproval($Media,[long]$ExpiresUtc) {
     $null=Read-McmScripts $Media['Bundle'] (!$Media.AllowUnsignedLabScripts)
 }
 
+function Assert-Run10Media($Media,$Manifest) {
+    if (!$Manifest['run10'] -or $Media.Schema -ne 3 -or
+        [long]$Manifest.mediaUntil -le [datetimeoffset]::UtcNow.ToUnixTimeSeconds()) {
+        throw 'Missing or expired Run 10 media approval.'
+    }
+    Assert-McmApproval $Media $Manifest.mediaUntil
+}
+
 function Assert-McmMedia($Paths,[long]$ExpiresUtc) {
     $item=Get-Item -Force -LiteralPath $Paths.Media -ErrorAction Stop
     if ($item.LinkTarget -or $item.PSIsContainer -or $item.Length -gt 2MB -or
@@ -107,6 +138,7 @@ function Assert-McmMedia($Paths,[long]$ExpiresUtc) {
 
 function New-McmAgentPackage($Context,$Receipt=$null) {
     $media=$Context.Media
+    if ($media.Schema -eq 3) { throw 'Run 10 media cannot authorize a Run 08 deployment.' }
     $online=$media.Schema -eq 2
     $files=Read-McmScripts $media['Bundle'] (!$online -and !$media.AllowUnsignedLabScripts)
     $plan=New-McmPackagePlan $Context.Lab $Context.Manifest.runId (!$media.AllowUnsignedLabScripts) `

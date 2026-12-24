@@ -132,8 +132,9 @@ function Test-Run10TaskLogon($Credential,$Role,$RunId) {
         $limit=[datetime]::UtcNow.AddMinutes(2)
         do {
             Start-Sleep -Seconds 2
+            if ((Get-ScheduledTask -TaskName $name).State -ne 'Ready') { continue }
             $info=Get-ScheduledTaskInfo -TaskName $name
-            if ($info.LastRunTime.Year -gt 2000 -and (Get-ScheduledTask -TaskName $name).State -eq 'Ready') {
+            if ($info.LastRunTime.Year -gt 2000 -and $info.LastTaskResult -ne 267009) {
                 if ($info.LastTaskResult -ne 0) { throw "Batch logon failed for $Role." }
                 return
             }

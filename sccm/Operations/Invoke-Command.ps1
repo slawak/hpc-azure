@@ -19,7 +19,8 @@ try {
     foreach ($module in 'Envelope','Certificate','Health','Runtime') { . "$base\Operations\$module.ps1" }
     $root = Join-Path $env:ProgramData 'HPC-Operations'
     Initialize-HpcPrivateDirectory $root
-    $lock = [IO.File]::Open("$root\active.lock",'OpenOrCreate','Write','None')
+    if (!(Test-HpcPendingMailbox $cluster $root)) { exit 0 }
+    $lock = Open-HpcOperationLock $root ([datetime]::UtcNow.AddSeconds(15))
     try { Invoke-HpcMailbox $cluster $Revision $root $base }
     finally { $lock.Dispose() }
     exit 0

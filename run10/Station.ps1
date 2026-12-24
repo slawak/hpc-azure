@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}\z')][string]$ApprovalSha256,
     [ValidateRange(1,13)][int]$Number,
     [ValidatePattern('^[0-9a-f]{64}\z')][string]$PlanSha256,
-    [ValidateRange(1,30)][int]$Through
+    [ValidateRange(1,30)][int]$Through,
+    [switch]$ContinueStage
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -24,7 +25,7 @@ $a=Read-HpcJson $approval
 if ($a.RunId -cne $RunId -or (Get-HpcDigest $approval) -cne $ApprovalSha256 -or
     $a.Expires -le [datetimeoffset]::UtcNow.ToUnixTimeSeconds() -or
     $a.ApproveRetireA -isnot [bool] -or !$a.ApproveRetireA) { throw 'Invalid station approval.' }
-foreach ($name in 'Cluster','Site','ClientSite','Release') {
+foreach ($name in 'Cluster','Site','ClientSite','Release','Client') {
     if ((Get-HpcDigest "$root\$name.json") -cne $a.Hashes.$name) { throw "Changed $name." }
 }
 $c=Read-HpcJson "$root\Cluster.json"
@@ -41,12 +42,14 @@ if ($Action -in 'Publish','Client') {
         Site=Read-HpcJson $file
         SourceRoot=$(if ($isClient) { $a.ClientSource } else { $a.ServerSource })
         ReleaseSha256=$(if ($isClient) { $a.Hashes.ClientRelease } else { $a.Hashes.Release })
-        Journal="$root\$Action.json"; RequestPolicy=$true; TimeoutMinutes=75
+        Journal=Get-Run10PublicationPath $root $Action
+        RequestPolicy=$true; TimeoutMinutes=60
     }
-    if (![IO.File]::Exists($options.Journal)) {
+    if ($isClient -or ![IO.File]::Exists($options.Journal)) {
         $options.Resume=[IO.File]::Exists("$($options.Journal).intent.json")
         if ($isClient) {
             . "$src\ConfigMgr\Client.ps1"
+            $options.VerifyExisting=[IO.File]::Exists($options.Journal)
             $null=Publish-HpcClient @options
         } else { $null=Publish-HpcRelease @options }
     }
@@ -96,23 +99,17 @@ if ($Action -eq 'Issue' -and ![IO.File]::Exists($ref)) {
         if ($rule.Source) {
             $target=switch ($rule.Source) {
                 SelfSigned { New-HpcSelfSignedCertificate -Cluster $c -ValidityDays 90 }
-                EnterpriseCA {
-                    $key=Import-Clixml -LiteralPath "$root\B.xml"
-                    Request-HpcCaCertificate -Cluster $c -CA $a.CA -Template $a.Template -RequestPath "$root\B.req" `
-                        -KeyPassword $key -CertificatePath "$root\B.cer"
+                { $_ -cin 'LabCA','LabCSR' } {
+                    $letter=$rule.Target
+                    $key=Import-Clixml -LiteralPath "$root\$letter.xml"
+                    $field=$letter+'Leaf'
+                    Complete-HpcCertificateRequest -Cluster $c -RequestPath "$root\$letter.req" -KeyPassword $key `
+                        -CertificatePath "$root\$letter.cer" -ExpectedLeafSha256 $a.$field -Source $rule.Source
                 }
-                ExternalPfx {
+                LabPfx {
+                    if ((Get-HpcDigest "$root\C.pfx") -cne $a.Hashes.CFile) { throw 'Changed lab PFX.' }
                     $key=Import-Clixml -LiteralPath "$root\C.xml"
-                    Import-HpcExternalCertificate -Cluster $c -Path "$root\C.pfx" -Password $key -Trust CA -ExpectedLeafSha256 $a.CLeaf
-                }
-                ExternalCSR {
-                    $key=Import-Clixml -LiteralPath "$root\D.xml"
-                    $req=New-HpcCertificateRequest -Cluster $c -RequestPath "$root\D.req" -KeyPassword $key
-                    # An external issuer returns the response and independently attests its leaf.
-                    if ((Get-HpcDigest "$root\Submit-D.ps1") -cne $a.Hashes.CsrBridge) { throw 'Changed CSR bridge.' }
-                    $pin=& "$root\Submit-D.ps1" -RequestPath "$root\D.req" -RequestSha256 $req.RequestSha256 -OutputPath "$root\D.cer"
-                    Complete-HpcCertificateRequest -Cluster $c -RequestPath "$root\D.req" -KeyPassword $key `
-                        -CertificatePath "$root\D.cer" -ExpectedLeafSha256 $pin
+                    Import-HpcExternalCertificate -Cluster $c -Path "$root\C.pfx" -Password $key -Trust CA -ExpectedLeafSha256 $a.CLeaf -Source LabPfx
                 }
                 ExistingStore {
                     Register-HpcExistingCertificate -Cluster $c -Thumbprint $a.EThumbprint -LeafSha256 $a.ELeaf -Trust CA
@@ -139,14 +136,18 @@ if ($plan.Id -cne $record.Id -or $plan.Mode -cne $rule.Mode -or
     (!$rule.Source -and $plan.Generation.Id -cne $known[$rule.Target].Id) -or
     ($rule.Previous -and $plan.Previous.Id -cne $known[$rule.Previous].Id)) { throw 'Plan differs from scheduled transition.' }
 if ($Action -eq 'Issue') {
-    return [pscustomobject]@{ready=$true;Id=$plan.Id;Hash=$record.Hash;Steps=$plan.Steps.Count;Leaf=$plan.Generation.LeafSha256;Thumbprint=$plan.Generation.Thumbprint}
+    return Get-Run10PlanReply $plan $record.Hash
 }
 if ($PlanSha256 -cne $record.Hash -or !$Through -or $Through -gt $plan.Steps.Count) { throw 'Missing independent approval.' }
 $options=@{Cluster=$c;Release=$r;PlanPath=$path;PlanSha256=$PlanSha256;JournalRoot=$journal;Through=$Through;TimeoutMinutes=65}
+$stage=$rule.Mode -eq 'Install' -and $plan.Steps[$Through-1].Action -ceq 'Stage'
+if ($ContinueStage -and !$stage) { throw 'Only installation Stage can be continued.' }
+$pending=$stage -and !$ContinueStage
 if ($rule.Mode -eq 'Install') {
+    if ($stage) { $options.StagePhase=if ($pending) { 'Assignment' } else { 'Command' } }
     $answer=Invoke-HpcRollout @options -Site (Read-HpcJson "$root\Site.json") -Packages (Read-HpcJson "$root\Publish.json") -RequestPolicy
 } else { $answer=Invoke-HpcOperations @options -ApproveRetire:($rule.Mode -eq 'Retire') }
-if ($answer.Plan -cne $plan.Id -or $answer.Hash -cne $PlanSha256 -or $answer.Confirmed -ne $Through) {
+if ($answer.Plan -cne $plan.Id -or $answer.Hash -cne $PlanSha256 -or $answer.Confirmed -ne ($Through-[int]$pending)) {
     throw 'Unexpected completion.'
 }
-[pscustomobject]@{ready=$true;Confirmed=$answer.Confirmed;Complete=$answer.Complete;Jobs=$answer.JobIds}
+[pscustomobject]@{ready=$true;Pending=$pending;Confirmed=$answer.Confirmed;Complete=$answer.Complete;Jobs=$answer.JobIds}

@@ -33,6 +33,30 @@ function Initialize-McmTfFiles($Context,[switch]$Tests) {
     }
 }
 
+# Use an absolute UTC deadline per Terraform phase. Leave room for an orderly
+# interrupt and provider shutdown before returning to the destroy path.
+function Get-McmTfWaitSeconds($Context,[long]$Now=[datetimeoffset]::UtcNow.ToUnixTimeSeconds()) {
+    if (!$Context['Deadline']) { return 5400 }
+    $seconds=[long]$Context.Deadline-$Now-90
+    if ($seconds -lt 1) { throw 'Terraform phase deadline reached.' }
+    [int][math]::Min([long]5400,$seconds)
+}
+
+function Wait-McmTerraform($Process,[int]$Seconds) {
+    if ($Process.WaitForExit($Seconds*1000)) { return }
+    # Terraform treats the first SIGINT as a request to persist state and
+    # cancel in-flight calls. Never reuse this plan or forcibly unlock state.
+    if ($IsLinux -and !$Process.HasExited) {
+        try { & /usr/bin/kill -INT -- $Process.Id 2>$null }
+        catch { Write-Warning 'Terraform interrupt could not be delivered.' }
+    }
+    if (!$Process.WaitForExit(60000)) {
+        $Process.Kill($true)
+        if (!$Process.WaitForExit(5000)) { throw 'Terraform still active. Independent expiry remains armed.' }
+    }
+    throw 'Terraform deadline reached. Discard the plan and reconcile state before further changes.'
+}
+
 # Do not inherit arbitrary TF_CLI_ARGS, TF_VAR, ARM, proxy credential or provider
 # overrides. Never print plan JSON, state, provider output or access credentials.
 function Invoke-McmTfCli($Context,[string[]]$Arguments,[switch]$Json,[switch]$Text) {
@@ -74,13 +98,14 @@ function Invoke-McmTfCli($Context,[string[]]$Arguments,[switch]$Json,[switch]$Te
     }
     $proc = [Diagnostics.Process]::new()
     try {
+        $waitSeconds=Get-McmTfWaitSeconds $Context
         $proc.StartInfo=$start
         if (!$proc.Start()) { throw 'Terraform failed to start.' }
         $stdout=$proc.StandardOutput.ReadToEndAsync()
         $stderr=$proc.StandardError.ReadToEndAsync()
-        $proc.WaitForExit()
-        $result=$stdout.GetAwaiter().GetResult()
-        $errors=$stderr.GetAwaiter().GetResult()
+        Wait-McmTerraform $proc $waitSeconds
+        $result=$stdout.WaitAsync([timespan]::FromSeconds(5)).GetAwaiter().GetResult()
+        $errors=$stderr.WaitAsync([timespan]::FromSeconds(5)).GetAwaiter().GetResult()
         if ($proc.ExitCode -ne 0) {
             $log = "$($Context.Paths.Work)/terraform-error.log"
             Write-LocalHpcFile $log $errors
@@ -187,6 +212,8 @@ function Invoke-McmTerraform {
             Plan="$($Paths.Work)/run08.tfplan"; Review="$($Paths.Work)/plan-review.json"
         }
         if (!$testing) {
+            $ctx.Deadline=[long]$Manifest.expiresUtc
+            if ($Manifest['run10'] -and $Action -ne 'Destroy') { $ctx.Deadline-=7200 }
             $ctx.Topology=Get-McmTfTopology $Manifest
             $reserve = switch ($Action) { Destroy {0} Verify {300} default {2400} }
             Assert-McmTfLease $ctx $reserve

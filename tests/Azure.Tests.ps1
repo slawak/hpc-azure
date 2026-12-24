@@ -138,6 +138,26 @@ try {
     Expect-Failure { Invoke-GuestCommand $ctx CA01 @{action='CaRevoke'} } '*parallel CA preparation*'
     $ctx.Remove('PreparingCa')
     if ($sim.deleted -ne 19) { throw 'Missing ARM cleanup.' }
+    $before=$sim.calls
+    Expect-Failure { Invoke-LabArm GET https://management.azure.com/subscriptions/a/test a -DeadlineUtc 1 } '*deadline*'
+    if ($before -ne $sim.calls) { throw 'Expired work issued an ARM command.' }
+    $sim.mode='system'; $sim.node='DC01'; $sim.action='Seal'
+    $ctx.Run10Deadline=[datetimeoffset]::UtcNow.AddHours(40).ToUnixTimeSeconds()
+    $pending=Join-Path $dir 'pending.json'
+    $emergency=@{action='Seal';node='DC01';Emergency=$true}
+    foreach ($node in 'CM01','SQL01','OPS01','CL01','DC01','CA01') {
+        @{node=$node;action='DomainJoin'} | ConvertTo-Json | Set-Content -LiteralPath $pending
+        Expect-Failure { Invoke-LabRunCommand $ctx DC01 @{action='Seal'} $props } '*Unresolved*'
+        if ($node -in 'DC01','CA01') {
+            Expect-Failure { Invoke-LabRunCommand $ctx DC01 $emergency $props } '*Unresolved*'
+        } else {
+            $null=Invoke-LabRunCommand $ctx DC01 $emergency $props
+            if ((Get-Content $pending -Raw | ConvertFrom-Json).node -ne $node -or
+                (Test-Path "$dir/pending-seal.json")) { throw 'Lost original join evidence.' }
+        }
+        Remove-Item -LiteralPath $pending
+    }
+    $ctx.Remove('Run10Deadline')
     foreach ($mode in 'denied','lost','timeout') {
         $sim.mode=$mode
         $pattern = switch ($mode) {

@@ -19,7 +19,7 @@ Für [Lauf 10](../../sccm/docs/Run10.md) gilt der eigene [Zugriffsablauf](../age
 | CL01 | 10.77.0.8 | Standard_D2s_v5 | Aufträge als normale Domänenbenutzer |
 | OPS01 | 10.77.0.9 | Standard_D2s_v5 | Paketverwaltung, Zertifikatsaufträge und direkte Befehle |
 
-Neun VMs benötigen insgesamt 28 freie vCPUs, davon 16 DSv5 und 12 Dasv7. CA01 tritt der Domäne bei. Die sechs weiteren NSG-Regeln erlauben in beiden Richtungen die Scheduler-Verbindung von CL01 zum Head, RPC und SMB von OPS01 zu CA01 und CM01 sowie den HTTP-Abruf von Sperrlisten auf CA01. Nur HN01 erreicht SQL01 auf TCP 1433. Bastion bleibt aus. Der Terraform-Plan umfasst 28 Azure-Objekte und 18 Kennwörter. Die beiden neuen Testkonten haben getrennte Anmeldedaten.
+Neun VMs benötigen insgesamt 28 freie vCPUs, davon 16 DSv5 und 12 Dasv7. CA01 bleibt als isolierte Labor-CA in der Arbeitsgruppe. Die sechs weiteren NSG-Regeln erlauben in beiden Richtungen die Scheduler-Verbindung von CL01 zum Head, RPC und SMB von OPS01 zu CM01 sowie den HTTP-Abruf der Sperrliste von CA01 durch OPS01, CL01 und die drei Clusterknoten. Nur HN01 erreicht SQL01 auf TCP 1433. Bastion bleibt aus. Der Terraform-Plan umfasst 28 Azure-Objekte und 18 Kennwörter. Die beiden neuen Testkonten haben getrennte Anmeldedaten.
 
 ## 1. Ablauf, Kosten und Rechte prüfen
 

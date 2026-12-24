@@ -216,5 +216,14 @@ try {
     Assert-Case ($script:packages -eq 1 -and $script:distributed -eq 1 -and $script:sequences -eq 1 -and
         $script:assigned -eq 1) 'exactly one client package, DP distribution, sequence and assignment'
     Reject { Publish-HpcClient @deploy -Resume } 'already completed'
+    $accepted=Publish-HpcClient @deploy -Resume -VerifyExisting
+    Assert-Case ($accepted.SiteSuccess -and $script:assigned -eq 1) 'read-only replay'
+    $device.ResourceId++
+    Reject { Publish-HpcClient @deploy -Resume -VerifyExisting } 'binding changed'
+    $device.ResourceId--
+    $copy=Read-HpcJson $journal
+    $copy.DeploymentId=$site.SiteCode+'50003'
+    $copy | ConvertTo-Json | Set-Content -LiteralPath $journal
+    Reject { Publish-HpcClient @deploy -Resume -VerifyExisting } 'binding changed'
     'PASS client-only publication, release allowlist, native 3010 gate, mandatory Verify, single-assignment recovery and DP drift.'
 } finally { $root.Delete($true) }

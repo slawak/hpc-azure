@@ -36,7 +36,9 @@ try {
     Assert-HpcServerContext $cluster
     $root = Join-Path $env:ProgramData 'HPC-Operations'
     Initialize-HpcPrivateDirectory $root
-    $lock = [IO.File]::Open("$root\active.lock",'OpenOrCreate','Write','None')
+    $order = Read-HpcOrder $cluster $OperationId
+    Assert-HpcOrder $cluster $order $OperationId $Revision $m.Kind $Phase
+    $lock = Open-HpcOperationLock $root ([datetimeoffset]::FromUnixTimeSeconds($order.Expires).UtcDateTime)
     try {
         $order = Read-HpcOrder $cluster $OperationId
         Assert-HpcOrder $cluster $order $OperationId $Revision $m.Kind $Phase

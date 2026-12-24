@@ -185,6 +185,7 @@ foreach ($size in 2,8) {
     $root = [IO.Directory]::CreateTempSubdirectory('HpcJournal').FullName
     try {
         $cluster = Read-HpcJson "$PSScriptRoot/../examples/Cluster.json"
+        $cluster.IssuerSha256 = @($cluster.RootSha256[0])
         for ($number=3; $number -le $size; $number++) {
             $hostName = 'CN{0:D2}' -f $number
             $cluster.Computes += $hostName
@@ -204,10 +205,10 @@ foreach ($size in 2,8) {
         $nextOp = 0
         $nextJob = 100
         $a = New-TestGeneration SelfSigned SelfSigned
-        $b = New-TestGeneration EnterpriseCA CA
-        $c = New-TestGeneration ExternalPfx CA
-        $d = New-TestGeneration ExternalCSR CA
-        $e = New-TestGeneration ExistingStore SelfSigned
+        $b = New-TestGeneration LabCA CA
+        $c = New-TestGeneration LabPfx CA
+        $d = New-TestGeneration LabCSR CA
+        $e = New-TestGeneration ExistingStore CA
         Add-TestPlan Install $a
         Add-TestPlan Stage $b
         Add-TestPlan Rotate $b $a

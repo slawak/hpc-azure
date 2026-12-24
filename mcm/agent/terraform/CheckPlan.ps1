@@ -39,7 +39,7 @@ function Get-McmTfTopology($Manifest) {
             Size=if ($node -in 'CA01','DC01','CL01','OPS01') {'Standard_D2s_v5'} elseif ($node -in 'CM01','SQL01') {'Standard_D4s_v5'} else {'Standard_D4as_v7'}
             Capacity=if ($node -eq 'CM01') {256} else {128}
             Controller=if ($node -in 'HN01','CN01','CN02') {'NVMe'} else {'SCSI'}
-            Dns=if ($node -ne 'DC01' -and ($node -ne 'CA01' -or $run10)) {'10.77.0.4'} else {''}
+            Dns=if ($node -notin 'DC01','CA01') {'10.77.0.4'} else {''}
         }
     }
     $subnet = $ids['azurerm_subnet.nodes']
@@ -75,7 +75,7 @@ function Assert-McmTfRules($Rules,[switch]$Arm,[switch]$Run10) {
     $all = "$hpc,10.77.0.4,10.77.0.5,10.77.0.6,10.77.0.7"
     if ($Run10) {
         $clients += ',10.77.0.8,10.77.0.9'
-        $members = "$hpc,10.77.0.5,10.77.0.6,10.77.0.7,10.77.0.8,10.77.0.9"
+        $members = "$hpc,10.77.0.6,10.77.0.7,10.77.0.8,10.77.0.9"
         $all += ',10.77.0.8,10.77.0.9'
     }
     $expected = @{
@@ -90,8 +90,8 @@ function Assert-McmTfRules($Rules,[switch]$Arm,[switch]$Run10) {
         $expected["AllowAdIcmp$direction"]="113 $direction Allow Icmp $members 10.77.0.4 *"
         if ($Run10) {
             $expected["AllowClientScheduler$direction"]="114 $direction Allow Tcp 10.77.0.8 10.77.0.10 443,5800,5801,5802,5969,5999"
-            $expected["AllowOperationsRpc$direction"]="115 $direction Allow Tcp 10.77.0.9 10.77.0.5,10.77.0.6 135,445,49152-65535"
-            $expected["AllowCrl$direction"]="116 $direction Allow Tcp $hpc,10.77.0.4,10.77.0.6,10.77.0.7,10.77.0.8,10.77.0.9 10.77.0.5 80"
+            $expected["AllowOperationsRpc$direction"]="115 $direction Allow Tcp 10.77.0.9 10.77.0.6 135,445,49152-65535"
+            $expected["AllowCrl$direction"]="116 $direction Allow Tcp $hpc,10.77.0.8,10.77.0.9 10.77.0.5 80"
         }
         $expected["AllowClientsToSite$direction"]="120 $direction Allow Tcp $clients 10.77.0.6 10123,443,445,80"
         $expected["AllowHeadToHpcSql$direction"]="121 $direction Allow Tcp 10.77.0.10 10.77.0.7 1433"

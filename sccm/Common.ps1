@@ -52,9 +52,9 @@ function Get-HpcPublicGeneration($Cluster,$Generation) {
     if ($Generation.Name -ine $Cluster.Name -or $Generation.Id -cnotmatch '\A[a-f0-9]{32}\z' -or
         $Generation.Thumbprint -notmatch '\A[a-f0-9]{40}\z' -or $Generation.LeafSha256 -notmatch '\A[a-f0-9]{64}\z' -or
         $Generation.Trust -cnotin 'SelfSigned','CA' -or
-        $Generation.Source -cnotin 'SelfSigned','EnterpriseCA','ExternalPfx','ExternalCSR','ExistingStore' -or
+        $Generation.Source -cnotin 'SelfSigned','EnterpriseCA','ExternalPfx','ExternalCSR','ExistingStore','LabCA','LabPfx','LabCSR' -or
         ($Generation.Source -eq 'SelfSigned' -and $Generation.Trust -ne 'SelfSigned') -or
-        ($Generation.Source -in 'EnterpriseCA','ExternalCSR' -and $Generation.Trust -ne 'CA') -or
+        ($Generation.Source -in 'EnterpriseCA','ExternalCSR','LabCA','LabPfx','LabCSR' -and $Generation.Trust -ne 'CA') -or
         ($Generation.Trust -eq 'CA' -and (!$Cluster.IssuerSha256.Count -or !$Cluster.RootSha256.Count))) {
         throw 'Invalid generation or missing CA policy.'
     }

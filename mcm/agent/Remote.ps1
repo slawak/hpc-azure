@@ -2,6 +2,10 @@
 # adapters. No public script, run-as identity, filesystem path or URI parameters.
 # https://learn.microsoft.com/azure/virtual-machines/windows/run-command-managed
 function Get-McmRemoteIdentity([string]$Node,[string]$Action) {
+    if ($Node -ceq 'CA01' -and $Action -cin 'Run10Authority','Run10Tools','Bootstrap') { return 'SYSTEM' }
+    if ($Node -cin 'HN01','CN01','CN02','CL01','OPS01' -and $Action -cin 'Run10Trust','Run10Publisher') { return 'SYSTEM' }
+    if ($Node -ceq 'OPS01' -and $Action -cin 'Run10Signers','Run10Build','Run10Enrollment') { return 'HPCLAB\McmAdmin' }
+    if ($Node -ceq 'OPS01' -and $Action -cin 'Run10Tools','Run10SqlMedia') { return 'SYSTEM' }
     if ($Node -ceq 'SQL01' -and $Action -cin 'Run10SqlMedia','Run10SqlInit') { return 'SYSTEM' }
     if ($Node -cin 'CL01','HN01' -and $Action -cin 'Run10Client','Run10PrepareClient') { return 'SYSTEM' }
     if ($Node -ceq 'CM01' -and $Action -ceq 'Run10Shares') { return 'HPCLAB\McmAdmin' }
@@ -23,7 +27,7 @@ function Get-McmMemberUri($Context,[string]$Node) {
     $run10=[bool]$Context.Manifest['run10']
     Assert-McmInventory $lab -Run10:$run10
     if ($lab.subscription_id -ne $Context.Manifest.subscriptionId -or $lab.lab_id -cne $Context.Manifest.labId -or
-        ($Node -cnotin 'CM01','SQL01','HN01','CN01','CN02' -and !($run10 -and $Node -cin 'CL01','OPS01'))) { throw 'Deployment does not match the lease.' }
+        ($Node -cnotin 'CM01','SQL01','HN01','CN01','CN02' -and !($run10 -and $Node -cin 'CL01','OPS01','CA01'))) { throw 'Deployment does not match the lease.' }
     "https://management.azure.com/subscriptions/$($lab.subscription_id)/resourceGroups/$($lab.resource_group)/providers/Microsoft.Compute/virtualMachines/$($lab.vm_names.$Node)"
 }
 
@@ -38,17 +42,21 @@ function Get-McmSupportFiles($Node,[switch]$Run10) {
         }
     )
     $files=[ordered]@{}
+    if ($Node -ceq 'CA01') {
+        if (!$Run10) { throw 'CA01 support requires the isolated Run 10 lab.' }
+        $names=@()
+    }
     foreach ($name in $names) {
         $text=[IO.File]::ReadAllText("$PSScriptRoot/../$name")
         $bytes=[Text.Encoding]::Unicode.GetPreamble() + [Text.Encoding]::Unicode.GetBytes($text)
         $files["mcm/$name"]=[Convert]::ToBase64String($bytes)
     }
-    if ($Node -ceq 'OPS01' -or ($Run10 -and $Node -cin 'CM01','HN01','CL01')) {
+    if ($Node -ceq 'OPS01' -or ($Run10 -and $Node -cin 'CM01','HN01','CL01','CN01','CN02','CA01')) {
         $pins = Get-McmPinSet "$PSScriptRoot/sandbox/Mcm.files.json"
     } else { return $files }
     if ($Node -ceq 'OPS01') {
         $station = @('run10/Station.ps1','run10/Schedule.ps1','run10/Archive.ps1','run10/PrepareStation.ps1',
-            'run10/Client.ps1','run10/ClientTransport.ps1')
+            'run10/Client.ps1','run10/ClientTransport.ps1','run10/LabEnrollment.ps1')
         $packages = @($pins.Keys | Where-Object { $_ -clike 'sccm/*.ps1' -and $_ -cnotlike 'sccm/tests/*' })
         foreach ($required in 'sccm/Build.ps1','sccm/ConfigMgr/Rollout.ps1','sccm/Management/Orders.ps1') {
             if ($required -cnotin $packages) { throw 'Incomplete station runtime.' }
@@ -56,8 +64,11 @@ function Get-McmSupportFiles($Node,[switch]$Run10) {
         $additional=$station+$packages
     } elseif ($Node -ceq 'CM01') {
         $additional='run10/PrepareShares.ps1','sccm/Common.ps1','sccm/ConfigMgr/Initialize-Exchange.ps1'
+    } elseif ($Node -ceq 'CA01') {
+        $additional='run10/LabCaEngine.ps1','src/guest/RequestPolicy.ps1'
     } else {
-        $additional=@('run10/PrepareClient.ps1')
+        $additional=@('sccm/Operations/Envelope.ps1','sccm/Operations/Certificate.ps1')
+        if ($Node -cin 'CL01','HN01') { $additional+='run10/PrepareClient.ps1' }
     }
     foreach ($name in $additional) {
         $bytes=[IO.File]::ReadAllBytes("$PSScriptRoot/../../$name")
@@ -87,6 +98,13 @@ function New-McmGuestSource($Request) {
                 [IO.File]::ReadAllText("$PSScriptRoot/../../$part.ps1")
             }
         }
+        if ($Request.Action -ceq 'Run10Authority') { [IO.File]::ReadAllText("$PSScriptRoot/../../run10/LabAuthority.ps1") }
+        if ($Request.Action -cin 'Run10Tools','Run10Publisher','Run10Signers','Run10Build') {
+            [IO.File]::ReadAllText("$PSScriptRoot/../../src/guest/Main.ps1")
+            [IO.File]::ReadAllText("$PSScriptRoot/../../run10/LabGuest.ps1")
+        }
+        if ($Request.Action -ceq 'Run10Enrollment') { [IO.File]::ReadAllText("$PSScriptRoot/../../run10/LabEnrollment.ps1") }
+        if ($Request.Action -ceq 'Run10Trust') { [IO.File]::ReadAllText("$PSScriptRoot/../../run10/LabTrust.ps1") }
         if ($Request.Action -ceq 'Run10PrepareClient') { [IO.File]::ReadAllText("$PSScriptRoot/../../run10/Provision.ps1") }
         if ($Request.Action -ceq 'Run10Client') { [IO.File]::ReadAllText("$PSScriptRoot/../../run10/ClientTransport.ps1") }
         if ($Request.Action -in 'Acquire','SignPackage') { [IO.File]::ReadAllText("$PSScriptRoot/Online.ps1") }
@@ -143,13 +161,33 @@ function ConvertTo-McmStableValue($Value) {
     return $Value
 }
 
+# A bounded command never consumes the two hours reserved for teardown.
+# Cleanup and reconciliation of an existing SQL grant use a separate short window.
+function Get-McmRemoteDeadline($Context,$Action,[bool]$PollOnly) {
+    $end=[long]$Context.Manifest.expiresUtc
+    if ($Context.Manifest['run10']) {
+        $now=[datetimeoffset]::UtcNow.ToUnixTimeSeconds()
+        if ($Action -ceq 'RevokeSqlInit' -or ($PollOnly -and $Action -cin 'Run10SqlInit','EnableSqlInit')) {
+            return [math]::Min($end,($now+900))
+        }
+        $end-=7200
+        if ($Context['Run10PlanEnd']) { $end=[math]::Min($end,[long]$Context.Run10PlanEnd) }
+        if ($Action -cin 'Media','Acquire','Run10SqlMedia','Run10Tools') {
+            $end=[math]::Min($end,[long]$Context.Manifest.mediaUntil)
+        }
+    }
+    $end
+}
+
 function Invoke-McmRemote {
     param($Context,[string]$Node,[string]$Action,[System.Collections.IDictionary]$Payload=@{},[switch]$PollOnly)
     if ($Action -clike 'Run10*' -and !$Context.Manifest['run10']) { throw 'Run 10 lease required.' }
     $identity=Get-McmRemoteIdentity $Node $Action
     $vmUri=Get-McmMemberUri $Context $Node
     $arm=@{Subscription=$Context.Manifest.subscriptionId}
-    $ttl=[long]$Context.Manifest.expiresUtc - [datetimeoffset]::UtcNow.ToUnixTimeSeconds()
+    $until=Get-McmRemoteDeadline $Context $Action $PollOnly.IsPresent
+    if ($Context.Manifest['run10']) { $arm.DeadlineUtc=$until-10 }
+    $ttl=$until-[datetimeoffset]::UtcNow.ToUnixTimeSeconds()
     if ($ttl -lt 180) { throw 'Access expiry too close for a guest command.' }
     # Deleting a completed Run Command can leave its parent VM Updating.
     # Retry only the read and check identity on every observation.
@@ -158,7 +196,7 @@ function Invoke-McmRemote {
         if ($vm.properties.vmId -ne $Context.Lab.vm_ids.$Node -or $vm.properties.osProfile.computerName -ine $Node) {
             throw 'Replaced member.'
         }
-        $ttl=[long]$Context.Manifest.expiresUtc - [datetimeoffset]::UtcNow.ToUnixTimeSeconds()
+        $ttl=$until-[datetimeoffset]::UtcNow.ToUnixTimeSeconds()
         if ($ttl -lt 180) { throw 'Access expiry too close for a guest command.' }
         if ($vm.properties.provisioningState -eq 'Succeeded') { break }
         if ($vm.properties.provisioningState -ne 'Updating' -or $attempt -ge 30) { throw 'Unready member.' }
@@ -168,7 +206,7 @@ function Invoke-McmRemote {
     $request=[ordered]@{RunId=$Context.Manifest.runId;LabId=$Context.Manifest.labId;Node=$Node;Action=$Action;Identity=$identity;Payload=$Payload}
     $digest=Get-McmDigest ([Text.Encoding]::UTF8.GetBytes((ConvertTo-McmStableValue $request | ConvertTo-Json -Depth 12 -Compress)))
     $existing=Test-Path -LiteralPath $pending
-    if ($PollOnly -and (!$existing -or $Action -cnotin 'EnableSqlInit','ReadResult')) {
+    if ($PollOnly -and (!$existing -or $Action -cnotin 'EnableSqlInit','Run10SqlInit','ReadResult')) {
         throw 'Missing or invalid recovery target.'
     }
     if ($existing) {
@@ -183,7 +221,7 @@ function Invoke-McmRemote {
     $uri="$vmUri/runCommands/hpc-mcm-$($intent.Id)?api-version=2025-04-01"
     if (!$existing) {
         $request.Id=$intent.Id
-        if ($Action -eq 'Media') {
+        if ($Action -cin 'Media','Run10SqlMedia') {
             $recipient=$Context.State.Transport[$Node]
             $request.Payload=@{Envelope=Protect-LabPayload $recipient.Der $Payload;Recipient=$recipient.Pin}
         }
@@ -198,17 +236,33 @@ function Invoke-McmRemote {
         }
         $file=[IO.File]::Open($pending,'CreateNew','Write','None')
         try { $file.Write([Text.Encoding]::UTF8.GetBytes(($intent | ConvertTo-Json -Compress))) } finally { $file.Dispose() }
-        $null=Invoke-LabArm @arm -Method PUT -Uri $uri -Body @{location='swedencentral';properties=$props}
+        try {
+            $null=Invoke-LabArm @arm -Method PUT -Uri $uri -Body @{location='swedencentral';properties=$props}
+        } catch {
+            if (!$Context.Manifest['run10']) { throw }
+            # A failed client call is not a failed guest. Poll the original URI,
+            # never resubmit its payload or issue the next step on uncertainty.
+            Write-Warning "Checking the original $Action command on $Node after an unconfirmed submission."
+            $existing=$true
+        }
     }
     # Reconciliation polls only this named command, including after a lost PUT response.
-    $deadline=[datetimeoffset]::UtcNow.AddSeconds([math]::Min([long]5500,($ttl-30)))
+    $deadline=[datetimeoffset]::FromUnixTimeSeconds([math]::Min([datetimeoffset]::UtcNow.AddSeconds(5500).ToUnixTimeSeconds(),$until-30))
+    $unconfirmed=0
     do {
+        if ([datetimeoffset]::UtcNow.AddSeconds(8) -ge $deadline) { break }
         Start-Sleep -Seconds 8
-        $entry=Invoke-LabArm @arm -Method GET -Uri ($uri+'&$expand=instanceView') -AllowMissing
-        if (!$entry) {
-            if ($existing) { throw 'Recorded Run Command is missing. Check activity log before continuing.' }
+        try { $entry=Invoke-LabArm @arm -Method GET -Uri ($uri+'&$expand=instanceView') -AllowMissing }
+        catch {
+            if (!$Context.Manifest['run10'] -or (++$unconfirmed) -gt 6) { throw }
             continue
         }
+        if (!$entry) {
+            if ($Context.Manifest['run10'] -and (++$unconfirmed) -le 6) { continue }
+            if ($existing -or $Context.Manifest['run10']) { throw 'Recorded Run Command is missing. Check activity log before continuing.' }
+            continue
+        }
+        $unconfirmed=0
         if ($entry.properties.provisioningState -in 'Failed','Canceled') { throw 'Command provisioning failed. Check identity and Secondary Logon.' }
         $view=$entry.properties.PSObject.Properties['instanceView']?.Value
         if (!$view -or $view.executionState -in 'Pending','Creating','Running','Unknown') { continue }

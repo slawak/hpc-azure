@@ -233,13 +233,17 @@ run "run10" {
     condition = (
       length(output.lab.vm_names) == 9 && length(random_password.lab) == 18 &&
       output.lab.private_ips.CL01 == "10.77.0.8" && output.lab.private_ips.OPS01 == "10.77.0.9" &&
-      one(azurerm_network_interface.node["CA01"].dns_servers) == "10.77.0.4" &&
+      length(azurerm_network_interface.node["CA01"].dns_servers) == 0 &&
+      local.roles.CA01 == "workgroup-ca" && !contains(local.members, local.nodes.CA01) &&
+      alltrue([for r in azurerm_network_security_group.nodes.security_rule :
+        !startswith(r.name, "AllowOperationsRpc") || r.destination_address_prefix == local.nodes.CM01
+      ]) &&
       length(azurerm_network_security_group.nodes.security_rule) == 23 &&
       alltrue([for r in azurerm_network_security_group.nodes.security_rule :
         r.destination_port_range != "1433" || r.source_address_prefix == "10.77.0.10"
       ])
     )
-    error_message = "Check the nine-node inventory, Enterprise CA, SQL isolation and Run 10 rules."
+    error_message = "Check the nine-node inventory, workgroup CA, SQL isolation and Run 10 rules."
   }
 }
 

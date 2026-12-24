@@ -44,9 +44,17 @@ function Invoke-Run10ClientCheck {
     }
     $client=Invoke-McmRemote $Context CL01 Run10Client $payload
     Assert-McmOk $client
+    $observed=(Expand-Run10ClientResult $client.Evidence).Positive.Peer
+    if ($observed.Host -notin 'HN01','HN01.hpc.test' -or $observed.Port -notin 443,5800,5801,5802,5969,5999 -or
+        $observed.RootSha256 -cnotmatch '^[a-f0-9]{64}\z' -or $observed.Chain -cne 'Online' -or
+        $observed.LeafSha256 -ine $Context.Leaves[$Generation]) { throw 'CL01 did not observe the approved peer.' }
     $head=Invoke-McmRemote $Context HN01 Run10Client (@{Evidence=$client.Evidence}+$payload)
     Assert-McmOk $head
-    Expand-Run10ClientResult $head.Evidence
+    $answer=Expand-Run10ClientResult $head.Evidence
+    foreach ($field in 'Host','Port','RootSha256','LeafSha256','Chain') {
+        if ($answer.Peer.$field -cne $observed.$field) { throw 'Client proof changed in transit.' }
+    }
+    $answer
 }
 
 function Get-Run10ProbeAccount($Role) {
@@ -70,7 +78,8 @@ function Invoke-Run10UserProbe {
     if ([Security.Principal.WindowsIdentity]::GetCurrent().Name -ine $user) { throw 'Wrong task user.' }
     $config=[IO.File]::ReadAllText("$root\ClientApproval.json") | ConvertFrom-Json
     $data=[IO.File]::ReadAllText("$folder\Input.json") | ConvertFrom-Json
-    if ($config.RunId -cne $RunId -or (Get-FileHash -LiteralPath "$root\Client.ps1").Hash -ine $config.ClientSha256) {
+    if ($data.RunId -cne $RunId -or $data.Generation -cne $Generation -or $data.Role -cne $Role -or
+        $config.RunId -cne $RunId -or (Get-FileHash -LiteralPath "$root\Client.ps1").Hash -ine $config.ClientSha256) {
         throw 'Changed client helper.'
     }
     $argsCheck=@{
@@ -94,8 +103,50 @@ function Invoke-Run10UserProbe {
         $value=& "$root\Client.ps1" @argsCheck
         $bytes=[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $value -Depth 12 -Compress))
         $out=[IO.File]::Open("$folder\Result.json",'Open','Write','None')
-        try { $out.Write($bytes,0,$bytes.Length); $out.Flush($true) } finally { $out.Dispose() }
+        try { $out.SetLength(0); $out.Write($bytes,0,$bytes.Length); $out.Flush($true) } finally { $out.Dispose() }
     } finally { if ($Role -notin 'Verify','Authorize') { $password.Dispose() } }
+}
+
+function Get-Run10ProbeInput($RunId,$Role,$Payload) {
+    $request=[ordered]@{RunId=$RunId;Role=$Role;Generation=$Payload.Generation;Thumbprint=$Payload.Thumbprint}
+    if ($Role -eq 'Verify') { $request.Evidence=$Payload.Evidence }
+    ConvertTo-Json -InputObject $request -Compress -Depth 4
+}
+
+function Get-Run10SavedProbe($Folder,$Request) {
+    if (![IO.Directory]::Exists($Folder)) { return }
+    if (([IO.File]::GetAttributes($Folder) -band [IO.FileAttributes]::ReparsePoint) -or
+        [IO.File]::ReadAllText((Join-Path $Folder 'Input.json')) -cne $Request) {
+        throw 'Changed client task input.'
+    }
+    $accepted=Join-Path $Folder 'Accepted.json'
+    if ([IO.File]::Exists($accepted)) {
+        $value=[IO.File]::ReadAllText($accepted) | ConvertFrom-Json
+        if (!$value -or $value -is [array]) { throw 'Invalid accepted client task.' }
+        return $value
+    }
+}
+
+# Read task info only after Ready. A result from the prior task run must
+# never be treated as confirmation of an in-progress request.
+function Wait-Run10Probe($Name,$Folder,[datetime]$Limit) {
+    do {
+        Start-Sleep -Seconds 3
+        if ((Get-ScheduledTask -TaskName $Name -TaskPath '\').State -ne 'Ready') { continue }
+        $info=Get-ScheduledTaskInfo -TaskName $Name -TaskPath '\'
+        if ($info.LastRunTime.Year -le 2000 -or $info.LastTaskResult -eq 267009) { continue }
+        if ($info.LastTaskResult -ne 0) { throw 'Client task failed.' }
+        $out=[IO.FileInfo]::new((Join-Path $Folder 'Result.json'))
+        if (!$out.Exists -or !$out.Length -or $out.Length -gt 32768 -or
+            ($out.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Missing client result.' }
+        $value=[IO.File]::ReadAllText($out.FullName) | ConvertFrom-Json
+        if (!$value -or $value -is [array]) { throw 'Missing client result.' }
+        $tmp=Join-Path $Folder ("Accepted-"+[guid]::NewGuid().ToString('N')+'.tmp')
+        [IO.File]::WriteAllText($tmp,(ConvertTo-Json -InputObject $value -Compress -Depth 12))
+        [IO.File]::Move($tmp,(Join-Path $Folder 'Accepted.json'))
+        return $value
+    } while ([datetime]::UtcNow -lt $Limit)
+    throw 'Client task timeout.'
 }
 
 function Start-Run10ProbeTask($RunId,$Role,$Payload) {
@@ -105,31 +156,59 @@ function Start-Run10ProbeTask($RunId,$Role,$Payload) {
     $name="Hpc10-$RunId-$generation-$Role"
     $user=Get-Run10ProbeAccount $Role
     $folder="$root\Probe-$generation-$Role"
-    $request=ConvertTo-Json -InputObject $Payload -Compress -Depth 4
+    $request=Get-Run10ProbeInput $RunId $Role $Payload
     $out="$folder\Result.json"
-    if (Test-Path -LiteralPath $folder) {
-        if ([IO.File]::ReadAllText("$folder\Input.json") -cne $request -or
-            ![IO.File]::Exists("$folder\Accepted.json")) { throw 'Reconcile interrupted client task.' }
-        return [IO.File]::ReadAllText("$folder\Accepted.json") | ConvertFrom-Json
+    $limit=[datetime]::UtcNow.AddMinutes(36)
+    $saved=Get-Run10SavedProbe $folder $request
+    $argsTask='-NoLogo -NoProfile -NonInteractive -ExecutionPolicy AllSigned -Command "& {{ $ErrorActionPreference=''Stop''; . ''{0}\ClientTransport.ps1''; Invoke-Run10UserProbe {1} {2} {3} }}"' -f $root,$RunId,$generation,$Role
+    $exe="$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $prior=@(Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -ceq $name)
+    if ($prior.Count) {
+        if ($prior.Count -ne 1 -or ![IO.Directory]::Exists($folder) -or
+            $prior[0].Actions.Count -ne 1 -or $prior[0].Actions[0].Execute -ine $exe -or
+            $prior[0].Actions[0].Arguments -cne $argsTask -or
+            $prior[0].Principal.UserId -notin $user,([Security.Principal.NTAccount]::new($user).Translate([Security.Principal.SecurityIdentifier]).Value)) {
+            throw 'Unexpected previous client task.'
+        }
+        try {
+            if ($saved) { return $saved }
+            # A running task must be observed. Never start a second copy.
+            $info=Get-ScheduledTaskInfo -TaskName $name -TaskPath '\'
+            if ($prior[0].State -ne 'Ready' -or ($info.LastRunTime.Year -gt 2000 -and $info.LastTaskResult -eq 0)) {
+                return Wait-Run10Probe $name $folder $limit
+            }
+            if ($Role -eq 'Denied') { throw 'Reconcile interrupted negative probe.' }
+        } finally {
+            [IO.File]::Delete("$folder\Ticket")
+            Unregister-ScheduledTask -TaskName $name -TaskPath '\' -Confirm:$false
+        }
     }
+    if ($saved) { return $saved }
+    # Re-entry with the same input resumes from each durable client intent.
+    # An existing positive intent takes the ReadJob path. Negative submissions
+    # without a definite outcome are deliberately never issued a second time.
+    if ([IO.Directory]::Exists($folder) -and $Role -eq 'Denied') { throw 'Reconcile interrupted negative probe.' }
     $accountFile=if ($Role -eq 'Authorize') { 'Verify' } else { $Role }
     $cred=Import-Clixml -LiteralPath "$root\Private\$accountFile.xml"
     if ($cred -isnot [pscredential] -or $cred.UserName -ine $user -or !$cred.Password.Length) { throw 'Wrong client task credential.' }
-    $acl=[Security.AccessControl.DirectorySecurity]::new()
-    $acl.SetAccessRuleProtection($true,$false)
-    foreach ($id in 'S-1-5-18','S-1-5-32-544') {
-        $sid=[Security.Principal.SecurityIdentifier]::new($id)
-        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
-    }
-    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user,'ReadAndExecute','ContainerInherit,ObjectInherit','None','Allow'))
-    $null=[IO.Directory]::CreateDirectory($folder,$acl)
-    [IO.File]::WriteAllText("$folder\Input.json",$request)
-    [IO.File]::Open($out,'CreateNew','Write','None').Dispose()
-    $fileAcl=Get-Acl -LiteralPath $out
-    $fileAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user,'Write','Allow'))
-    Set-Acl -LiteralPath $out -AclObject $fileAcl
     $registered=$false
     try {
+        if (![IO.Directory]::Exists($folder)) {
+            $acl=[Security.AccessControl.DirectorySecurity]::new()
+            $acl.SetAccessRuleProtection($true,$false)
+            foreach ($id in 'S-1-5-18','S-1-5-32-544') {
+                $sid=[Security.Principal.SecurityIdentifier]::new($id)
+                $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+            }
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user,'ReadAndExecute','ContainerInherit,ObjectInherit','None','Allow'))
+            $null=[IO.Directory]::CreateDirectory($folder,$acl)
+            [IO.File]::WriteAllText("$folder\Input.json",$request)
+        }
+        if (![IO.File]::Exists($out)) { [IO.File]::Open($out,'CreateNew','Write','None').Dispose() }
+        if ([IO.File]::GetAttributes($out) -band [IO.FileAttributes]::ReparsePoint) { throw 'Indirect client result.' }
+        $fileAcl=Get-Acl -LiteralPath $out
+        $fileAcl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user,'Write','Allow'))
+        Set-Acl -LiteralPath $out -AclObject $fileAcl
         $plain=$cred.GetNetworkCredential().Password
         if ($Role -notin 'Verify','Authorize') {
             # Same-machine, short-lived transfer. Only this role can read its ticket.
@@ -140,32 +219,19 @@ function Start-Run10ProbeTask($RunId,$Role,$Payload) {
                 [IO.File]::WriteAllBytes("$folder\Ticket",$sealed)
             } finally { [array]::Clear($bytes,0,$bytes.Length) }
         }
-        $argsTask='-NoLogo -NoProfile -NonInteractive -ExecutionPolicy AllSigned -Command "& {{ $ErrorActionPreference=''Stop''; . ''{0}\ClientTransport.ps1''; Invoke-Run10UserProbe {1} {2} {3} }}"' -f $root,$RunId,$generation,$Role
-        $action=New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument $argsTask
+        $action=New-ScheduledTaskAction -Execute $exe -Argument $argsTask
         $level=if ($Role -in 'Verify','Authorize') { 'Highest' } else { 'Limited' }
         $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 35) -MultipleInstances IgnoreNew
         $null=Register-ScheduledTask -TaskName $name -Action $action -User $user -Password $plain -RunLevel $level -Settings $settings
         $registered=$true
         $plain=$null
         Start-ScheduledTask -TaskName $name
-        $limit=[datetime]::UtcNow.AddMinutes(36)
-        do {
-            Start-Sleep -Seconds 3
-            $info=Get-ScheduledTaskInfo -TaskName $name
-            if ((Get-ScheduledTask -TaskName $name).State -eq 'Ready' -and $info.LastRunTime.Year -gt 2000) {
-                if ($info.LastTaskResult -ne 0 -or (Get-Item -LiteralPath $out).Length -gt 32768) { throw 'Client task failed.' }
-                $value=[IO.File]::ReadAllText($out) | ConvertFrom-Json
-                if (!$value -or $value -is [array]) { throw 'Missing client result.' }
-                [IO.File]::WriteAllText("$folder\Accepted.json",(ConvertTo-Json -InputObject $value -Compress -Depth 12))
-                return $value
-            }
-        } while ([datetime]::UtcNow -lt $limit)
-        throw 'Client task timeout.'
+        Wait-Run10Probe $name $folder $limit
     } finally {
         $plain=$null
         $cred.Password.Dispose()
         [IO.File]::Delete("$folder\Ticket")
-        if ($registered) { Unregister-ScheduledTask -TaskName $name -Confirm:$false }
+        if ($registered) { Unregister-ScheduledTask -TaskName $name -TaskPath '\' -Confirm:$false }
     }
 }
 
@@ -183,7 +249,7 @@ function Invoke-Run10GuestClient($Request) {
         throw 'Client support changed.'
     }
     if ($Request.Node -ceq 'CL01') {
-        $result=@{
+        $result=[ordered]@{
             Positive=Start-Run10ProbeTask $Request.RunId Submit $p
             Negative=Start-Run10ProbeTask $Request.RunId Denied $p
         }

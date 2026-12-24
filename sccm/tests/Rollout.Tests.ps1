@@ -38,7 +38,7 @@ function Assert-HpcPublishJournal($Journal) { Initialize-HpcPrivateDirectory ([I
 function Connect-HpcSite($Site) { Assert-HpcProviderConfig $Site }
 function Push-Location($Path) { $script:depth++ }
 function Pop-Location { $script:depth-- }
-function Start-Sleep { param($Seconds) throw 'Unexpected wait.' }
+function Start-Sleep { param($Seconds,$Milliseconds) if ($Milliseconds) { return }; throw 'Unexpected wait.' }
 function Assert-HpcTarget($Site,$Node) {
     if ($script:depth -ne 1 -or $Node -notin $Site.Devices.PSObject.Properties.Name) { throw 'Bad site or device.' }
 }
@@ -199,6 +199,9 @@ try {
     $script:ledger = [IO.Path]::Combine($temp.FullName,'Journal')
     $script:site = Read-HpcJson "$PSScriptRoot/../examples/Site.json"
     $script:cluster = Read-HpcJson "$PSScriptRoot/../examples/Cluster.json"
+    $cluster.IssuerSha256 = @($cluster.RootSha256[0])
+    $clusterPath = [IO.Path]::Combine($temp.FullName,'Cluster.json')
+    Write-HpcOnce $clusterPath $cluster
     $script:share = $cluster.Exchange
     $cluster.Exchange = $temp.FullName
     $env:COMPUTERNAME = $cluster.Management
@@ -211,7 +214,7 @@ try {
         Setup=[pscustomobject]@{ Id='H1000112'; Revision=$release.Setup.Revision; SourceVersion=1; SourcePath='Setup' }
         Management=[pscustomobject]@{ Id='H1000113'; Revision=$release.Management.Revision; SourceVersion=1; SourcePath='Management' }
     }
-    $sources = 'SelfSigned','EnterpriseCA','ExternalPfx','ExternalCSR','ExistingStore'
+    $sources = 'SelfSigned','LabCA','LabPfx','LabCSR','ExistingStore'
     $generations = @(for ($n=1; $n -le $sources.Count; $n++) {
         [pscustomobject]@{
             Id="$n"*32; Name=$cluster.Name; Source=$sources[$n-1]
@@ -291,10 +294,15 @@ try {
     Reject-Rollout { Invoke-HpcRollout @run -Through 1 } 'Unexpected wait'
     Check-Rollout (![IO.File]::Exists("$stem.done")) 'status alone never accepted'
     $script:fault=''
+    Reject-Rollout { Invoke-HpcRollout @run -Through 4 -StagePhase Assignment } 'installation stage'
+    Reject-Rollout { Get-HpcStepDeadline $plan 65 ([datetime]::UtcNow.AddMinutes(-1)) } 'window exhausted'
+    $before=$script:directCount
+    $pending=Invoke-HpcRollout @run -Through 1 -StagePhase Assignment
+    Check-Rollout ($pending.Confirmed -eq 0 -and !$pending.Complete -and $before -eq $script:directCount) 'first VM request ends at assignment'
     $script:fault='LostReply'
-    Reject-Rollout { Invoke-HpcRollout @run -Through 1 } 'Lost direct reply'
+    Reject-Rollout { Invoke-HpcRollout @run -Through 1 -StagePhase Command } 'Lost direct reply'
     $script:fault=''
-    $prefix = Invoke-HpcRollout @run -Through 1
+    $prefix = Invoke-HpcRollout @run -Through 1 -StagePhase Command
     $future = $plan.Steps[1]
     $unreleased = [IO.Path]::Combine($temp.FullName,'Orders',$future.Node,"$($future.Id).cms")
     Check-Rollout (![IO.File]::Exists($unreleased)) 'no future CMS on share'
@@ -309,12 +317,35 @@ try {
     $wrong = Read-HpcJson $evidence
     $wrong.SequenceId='H1000999'
     [IO.File]::WriteAllText($evidence,(ConvertTo-Json -InputObject $wrong -Depth 10))
-    Reject-Rollout { Invoke-HpcRollout @run -Through 2 } 'binding for SequenceId'
+    Reject-Rollout { Invoke-HpcRollout @run -Through 2 } 'digest mismatch'
     [IO.File]::WriteAllBytes($evidence,$bytes)
     [IO.File]::AppendAllText($evidence,' ')
-    Reject-Rollout { Invoke-HpcRollout @run -Through 2 } 'first acceptance'
+    Reject-Rollout { Invoke-HpcRollout @run -Through 2 } 'digest mismatch'
     [IO.File]::WriteAllBytes($evidence,$bytes)
     Check-Rollout ($script:sent -eq 1) 'replaced receipt blocks the next deployment'
+
+    # Simulate the SMB connection dropping after one byte and then after the
+    # last byte, before committing either copy. Only a third attempt is valid.
+    $local = [IO.Path]::Combine($temp.FullName,'Client',$first.Node)
+    $env:COMPUTERNAME=$first.Node
+    try {
+        $held=Open-HpcOperationLock $local ([datetime]::UtcNow.AddSeconds(1))
+        try {
+            Check-Rollout (!(Test-HpcPendingMailbox $cluster $local)) 'completed probe skips the setup lock'
+            Reject-Rollout { Open-HpcOperationLock $local ([datetime]::UtcNow.AddMilliseconds(10)) } 'lock timeout'
+        } finally { $held.Dispose() }
+        [IO.File]::Delete("$evidence.complete")
+        [IO.File]::WriteAllText($evidence,'{')
+        [IO.File]::WriteAllBytes("$evidence.1",$bytes)
+        [IO.File]::WriteAllText("$evidence.1.complete",'000')
+        Check-Rollout (!(Get-HpcCommittedReceipt $evidence)) 'incomplete receipts remain unconfirmed'
+        Check-Rollout (Test-HpcPendingMailbox $cluster $local) 'incomplete receipt reopens transfer'
+        Invoke-HpcMailbox $cluster $first.Revision $local ops
+        $recovered=Get-HpcCommittedReceipt $evidence
+        Check-Rollout ($recovered.Path -ceq "$evidence.2" -and $recovered.Hash -ceq (Read-HpcJson "$stem.done").Hash) 'exactly the previous local bytes are recovered'
+        Invoke-HpcMailbox $cluster $first.Revision $local ops
+        Check-Rollout (![IO.File]::Exists("$evidence.3")) 'no extra transfer after receipt commit'
+    } finally { $env:COMPUTERNAME=$cluster.Management }
 
     $result = Invoke-HpcRollout @run
     Check-Rollout ($result.Complete -and $result.JobIds.Count -eq 5) 'full install with checked job receipts'
@@ -325,7 +356,7 @@ try {
     $releasePath = [IO.Path]::Combine($temp.FullName,'Release.json')
     Write-HpcOnce $releasePath $release
     $evidenceInputs = @{
-        ClusterPath=[IO.Path]::GetFullPath("$PSScriptRoot/../examples/Cluster.json")
+        ClusterPath=$clusterPath
         ReleasePath=$releasePath; JournalRoot=$ledger
         PlanPaths=@($run.PlanPath); PlanSha256=@($run.PlanSha256)
     }

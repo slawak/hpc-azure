@@ -48,5 +48,48 @@ function Confirm-Run10Trial($Context,[string]$Name,$Evidence) {
             ($expected[$key] -is [int] -and $value -isnot [long] -and $value -isnot [int]) -or
             $value -ne $expected[$key]) { throw "Unexpected observation for $Name/$key." }
     }
+    Assert-Run10Original $Context $Name $result
     Save-Run10Record $Context "Trial-$Name" @{outcome=$outcome;hash=$hash;fixture=$result.FixtureId;log=$result.LogSha256}
+}
+
+function Wait-Run10Observer($Context,[string]$Name,[string]$Digest='') {
+    $run=$Context.Manifest.runId
+    $phase=$Name -cmatch '^10[A-E]\z'
+    if ((!$phase -and $Name -cnotin (Get-Run10Trials).Keys) -or
+        ($phase -and $Digest -cnotmatch '^[a-f0-9]{64}\z')) { throw 'Unexpected request for observer.' }
+    $path="$($Context.Results)/Request-$Name.json"
+    $answer="$($Context.Paths.Handoff)/$run-$Name.json"
+    if (![IO.File]::Exists($path)) {
+        $request=@{RunId=$run;Name=$Name;Token=[guid]::NewGuid().ToString('N');Digest=$Digest}
+        Write-LocalHpcFile $path ($request|ConvertTo-Json -Compress)
+    }
+    $request=Read-OperatorJson $path
+    if ($request.RunId -cne $run -or $request.Name -cne $Name -or $request.Digest -cne $Digest -or
+        $request.Token -cnotmatch '^[a-f0-9]{32}\z') { throw 'Changed observer request.' }
+    $seconds=if ($phase) { 90 } else { 5400 }
+    $deadline=[math]::Min([long]$Context.Manifest.expiresUtc-7200,[datetimeoffset]::UtcNow.ToUnixTimeSeconds()+$seconds)
+    while (![IO.File]::Exists($answer)) {
+        if ([datetimeoffset]::UtcNow.ToUnixTimeSeconds() -ge $deadline) { throw "Missing independent observation for $Name." }
+        Start-Sleep -Seconds 2
+    }
+    Assert-McmReadOnlyFile $answer
+    Assert-OperatorPrivate $answer
+    if ((Get-Item -LiteralPath $answer).Length -gt 8192) { throw 'Oversized observation.' }
+    $reply=Read-OperatorJson $answer
+    if ($reply.RunId -cne $run -or $reply.Name -cne $Name -or $reply.Token -cne $request.Token -or
+        $reply.Digest -cne $Digest -or $reply.FixtureId -cne $Context.FixtureId) { throw 'Foreign or stale observation.' }
+    $reply
+}
+
+function Assert-Run10Original($Context,$Name,$Proof) {
+    $reply=Wait-Run10Observer $Context $Name
+    if ($reply.LogSha256 -cne $Proof.LogSha256 -or $reply.FixtureId -cne $Proof.FixtureId -or
+        $reply.Observed.Count -ne $Proof.Observed.Count) { throw 'Original trial log mismatch.' }
+    foreach ($key in $Proof.Observed.Keys) {
+        if (!$reply.Observed.Contains($key) -or ($reply.Observed[$key] | ConvertTo-Json -Compress) -cne
+            ($Proof.Observed[$key] | ConvertTo-Json -Compress)) { throw 'Original trial observation changed.' }
+    }
+    if (!$Context.ContainsKey('LogHashes')) { $Context.LogHashes=[Collections.Generic.HashSet[string]]::new() }
+    if (!$Context.LogHashes.Add($Proof.LogSha256)) { throw 'Repeated original log.' }
+    Save-Run10Record $Context "Observation-$Name" $reply
 }

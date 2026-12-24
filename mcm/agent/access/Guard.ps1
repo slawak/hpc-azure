@@ -35,7 +35,6 @@ function Get-McmGuardNodes([switch]$Run10) {
         cn02  = @{size='Standard_D4as_v7';role='compute'; ip='10.77.0.12'}
     }
     if ($Run10) {
-        $nodes.ca01.role = 'enterprise-ca'
         $nodes.cl01 = @{size='Standard_D2s_v5';role='job-client';ip='10.77.0.8'}
         $nodes.ops01 = @{size='Standard_D2s_v5';role='management';ip='10.77.0.9'}
     }
@@ -80,7 +79,6 @@ function Get-McmNsgProfile($Nodes) {
     if ($run10) { $clients += @($Nodes.cl01.ip,$Nodes.ops01.ip) }
     $members = $clients + $Nodes.cm01.ip
     $all = $members + $Nodes.dc01.ip + $Nodes.ca01.ip
-    if ($run10) { $members += $Nodes.ca01.ip }
     function Rule($Name,$Priority,$Direction,$Protocol,$Source,$Destination,$Port,$Access='Allow') {
         @{name=$Name;priority=$Priority;direction=$Direction;protocol=$Protocol
           source=$Source;destination=$Destination;port=$Port;access=$Access}
@@ -93,8 +91,8 @@ function Get-McmNsgProfile($Nodes) {
         Rule "AllowAdIcmp$way" 113 $way Icmp $members $Nodes.dc01.ip '*'
         if ($run10) {
             Rule "AllowClientScheduler$way" 114 $way Tcp $Nodes.cl01.ip $Nodes.hn01.ip @('443','5800','5801','5802','5969','5999')
-            Rule "AllowOperationsRpc$way" 115 $way Tcp $Nodes.ops01.ip @($Nodes.cm01.ip,$Nodes.ca01.ip) @('135','445','49152-65535')
-            Rule "AllowCrl$way" 116 $way Tcp ($clients + $Nodes.cm01.ip + $Nodes.dc01.ip) $Nodes.ca01.ip '80'
+            Rule "AllowOperationsRpc$way" 115 $way Tcp $Nodes.ops01.ip $Nodes.cm01.ip @('135','445','49152-65535')
+            Rule "AllowCrl$way" 116 $way Tcp ($cluster + $Nodes.cl01.ip + $Nodes.ops01.ip) $Nodes.ca01.ip '80'
         }
         Rule "AllowClientsToSite$way" 120 $way Tcp $clients $Nodes.cm01.ip @('80','443','445','10123')
         Rule "AllowHeadToHpcSql$way" 121 $way Tcp $Nodes.hn01.ip $Nodes.sql01.ip '1433'
@@ -160,7 +158,7 @@ function Get-McmNsgViolations($Nodes) {
 function Get-McmGuardRule($Id,$Lab,$Until,[switch]$Run10) {
     $nodes = Get-McmGuardNodes -Run10:$Run10
     $defaultDns = @("nic-$Id-dc01")
-    if (!$Run10) { $defaultDns += "nic-$Id-ca01" }
+    $defaultDns += "nic-$Id-ca01"
     $net = "$Lab/providers/Microsoft.Network"
     $vm = 'Microsoft.Compute/virtualMachines'
     $disk = 'Microsoft.Compute/disks'

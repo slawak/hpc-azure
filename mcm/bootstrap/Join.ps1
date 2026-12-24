@@ -1,10 +1,71 @@
 # Loaded only by the operator's restricted bootstrap. Windows PowerShell, LocalSystem.
 # https://learn.microsoft.com/windows-server/identity/ad-ds/manage/active-directory-domain-join-permissions
+# DC01 removes the narrow CreateChild grant even if WSL stops between joins.
+# Only this lab's exact, original account SID and marked OU may be touched.
+function Close-McmJoinAccount {
+    param([string]$Marker,[string]$ExpectedSid)
+    Add-Type -AssemblyName System.DirectoryServices
+    $ou='OU=MCM,DC=hpc,DC=test'
+    if ($env:COMPUTERNAME -cne 'DC01' -or
+        (Get-ADDomain -Server 'DC01.hpc.test').PDCEmulator -ine 'DC01.hpc.test' -or
+        (Get-ADOrganizationalUnit $ou -Properties Description).Description -cne $Marker) { throw 'Wrong join scope.' }
+    $user=Get-ADUser -Identity McmJoin -Properties Description
+    if ($user.DistinguishedName -ine "CN=McmJoin,$ou" -or $user.Description -cne $Marker -or
+        $user.SID.Value -cne $ExpectedSid) { throw 'Join account replaced.' }
+    try {
+        if ($user.Enabled) { Disable-ADAccount -Identity $user.SID -Confirm:$false }
+    } finally { Sync-ForestDelegation -Action Seal -Ou $ou -Sid $user.SID }
+    if ((Get-ADUser -Identity $user.SID).Enabled) { throw 'Join account still enabled.' }
+}
+
+function Set-McmJoinFailsafe {
+    param([string]$Marker,[string]$ExpectedSid,[datetime]$Expires,[switch]$Disarm)
+    if ($Marker -cnotmatch '^Run10 hpcmcm08-[0-9a-f]{8}\z' -or
+        $ExpectedSid -cnotmatch '^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+\z') { throw 'Invalid join task binding.' }
+    $name='Hpc10-SealMcmJoin'
+    $exe='C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+    $program=@(
+        '$ErrorActionPreference="Stop"'
+        'function Sync-ForestDelegation {' + ${function:Sync-ForestDelegation}.ToString() + '}'
+        'function Close-McmJoinAccount {' + ${function:Close-McmJoinAccount}.ToString() + '}'
+        "Close-McmJoinAccount -Marker '$Marker' -ExpectedSid '$ExpectedSid'"
+    ) -join "`n"
+    $arguments='-NoLogo -NoProfile -NonInteractive -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($program))
+    $task=@(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object TaskName -eq $name)
+    if (!$Disarm) {
+        if ($task.Count -or $Expires -le (Get-Date).AddMinutes(5) -or $Expires -gt (Get-Date).AddHours(6)) {
+            throw 'Invalid or duplicate join timer.'
+        }
+        $action=New-ScheduledTaskAction -Execute $exe -Argument $arguments
+        $trigger=New-ScheduledTaskTrigger -Once -At $Expires
+        $settings=New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 3) `
+            -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 2)
+        $null=Register-ScheduledTask -TaskName $name -TaskPath '\' -Action $action -Trigger $trigger `
+            -Settings $settings -User SYSTEM -RunLevel Highest -ErrorAction Stop
+        $task=@(Get-ScheduledTask -TaskPath '\' -TaskName $name -ErrorAction Stop)
+    } elseif (!$task.Count) { return }
+    if ($task.Count -ne 1 -or $task[0].Principal.UserId -notin 'SYSTEM','NT AUTHORITY\SYSTEM','S-1-5-18' -or
+        @($task[0].Actions).Count -ne 1 -or $task[0].Actions[0].Execute -ine $exe -or
+        $task[0].Actions[0].Arguments -cne $arguments) { throw 'Foreign join timer.' }
+    if ($Disarm) {
+        Unregister-ScheduledTask -TaskName $name -TaskPath '\' -Confirm:$false -ErrorAction Stop
+        if (Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object TaskName -eq $name) {
+            throw 'Join timer still exists.'
+        }
+        return
+    }
+    $next=(Get-ScheduledTaskInfo -TaskPath '\' -TaskName $name).NextRunTime
+    if ([math]::Abs(($next-$Expires).TotalSeconds) -gt 2 -or $task[0].State -ne 'Ready' -or
+        !$task[0].Settings.StartWhenAvailable -or @($task[0].Triggers).Count -ne 1) {
+        throw 'Unconfirmed DC join timer.'
+    }
+}
+
 function Set-McmDelegation {
     param($Config,$Secrets)
     Add-Type -AssemblyName System.DirectoryServices
     $ou = 'OU=MCM,DC=hpc,DC=test'
-    $marker = "Run08 $($Config.lab_id)"
+    $marker = if ($Config.PSObject.Properties['Run10Deadline']) { "Run10 $($Config.lab_id)" } else { "Run08 $($Config.lab_id)" }
     if ($env:COMPUTERNAME -ne 'DC01' -or (Get-ADDomain -Server 'DC01.hpc.test').PDCEmulator -ne 'DC01.hpc.test') {
         throw 'Not the lab DC.'
     }
@@ -17,10 +78,22 @@ function Set-McmDelegation {
     $expires=(Get-Date).AddDays(1)
     if ($Config.PSObject.Properties['Run10Deadline']) {
         $accounts+=@('hpcsubmit','hpcdenied')
+        $joinExpires=[datetimeoffset]::FromUnixTimeSeconds($Config.Run10JoinDeadline).LocalDateTime
+        if ($Config.Run10JoinDeadline -gt $Config.Run10Deadline-135900 -or
+            ($opening -and $joinExpires -le (Get-Date).AddMinutes(5))) { throw 'Join deadline exceeds 10A media coverage.' }
+        if (!$opening) {
+            $sid=(Get-ADUser -Identity McmJoin).SID.Value
+            Close-McmJoinAccount $marker $sid
+            Set-McmJoinFailsafe $marker $sid $joinExpires -Disarm
+            if ($Config.PSObject.Properties['Emergency'] -and $Config.Emergency -eq $true) {
+                return [pscustomobject]@{ready=$true;sealed=$true}
+            }
+        }
         $expires=[datetimeoffset]::FromUnixTimeSeconds($Config.Run10Deadline).LocalDateTime
         if ($expires -le (Get-Date) -or $expires -gt (Get-Date).AddHours(48)) { throw 'Expired or excessive account lifetime.' }
     }
     foreach ($name in $accounts) {
+        $until=if ($name -eq 'McmJoin' -and $Config.PSObject.Properties['Run10Deadline']) { $joinExpires } else { $expires }
         $filter = "(sAMAccountName=$name)"
         if ($opening -and !(Get-ADUser -LDAPFilter $filter)) {
             $pw = switch ($name) {
@@ -29,9 +102,13 @@ function Set-McmDelegation {
                 hpcsubmit { $Secrets.submit_password }
                 hpcdenied { $Secrets.deny_password }
             }
-            New-ADUser -Name $name -SamAccountName $name -UserPrincipalName "$name@hpc.test" -Description $marker -Enabled $true -Path $ou -AccountPassword $pw -AccountExpirationDate $expires
+            New-ADUser -Name $name -SamAccountName $name -UserPrincipalName "$name@hpc.test" -Description $marker -Enabled $true -Path $ou -AccountPassword $pw -AccountExpirationDate $until
         }
-        $user = Get-ADUser -Identity $name -Properties Description,MemberOf,PrimaryGroupID
+        $user = Get-ADUser -Identity $name -Properties Description,MemberOf,PrimaryGroupID,AccountExpirationDate
+        if ($Config.PSObject.Properties['Run10Deadline'] -and (!$user.AccountExpirationDate -or
+            $user.AccountExpirationDate.ToUniversalTime().Ticks -ne $until.ToUniversalTime().Ticks)) {
+            throw 'Unexpected site account expiration.'
+        }
         $allowedGroup = if ($name -eq 'McmAdmin' -and $Config.PSObject.Properties['Run10Deadline']) {
             "CN=HpcOperators,$ou"
         }
@@ -62,10 +139,13 @@ function Set-McmDelegation {
         if ($join.Enabled) { Disable-ADAccount $join -Confirm:$false }
         if ((Get-ADUser McmJoin).Enabled) { throw 'Join account still enabled.' }
     }
+    if ($opening -and $Config.PSObject.Properties['Run10Deadline']) {
+        Set-McmJoinFailsafe $marker $join.SID.Value $joinExpires
+    }
     Sync-ForestDelegation -Action $Config.action -Ou $ou -Sid $join.SID
     if (!$opening) {
         $members = @(Get-ADComputer -SearchBase $ou -Filter *)
-        $expected = if ($Config.PSObject.Properties['Run10Deadline']) { 'CA01,CL01,CM01,OPS01,SQL01' } else { 'CM01,SQL01' }
+        $expected = if ($Config.PSObject.Properties['Run10Deadline']) { 'CL01,CM01,OPS01,SQL01' } else { 'CM01,SQL01' }
         if (($members.Name | Sort-Object) -join ',' -ne $expected) { throw 'Unexpected MCM membership.' }
         foreach ($member in $members) {
             if ($member.DistinguishedName -ine "CN=$($member.Name),$ou" -or !$member.Enabled -or $member.DNSHostName -ine "$($member.Name).hpc.test") { throw 'MCM member mismatch.' }
@@ -77,7 +157,7 @@ function Set-McmDelegation {
 function Join-McmMachine {
     param($Config,$Secrets)
     $node = $Config.node
-    if ($node -notin 'CM01','SQL01' -and !($Config.PSObject.Properties['Run10Deadline'] -and $node -in 'CA01','OPS01','CL01')) { throw 'Wrong site member.' }
+    if ($node -notin 'CM01','SQL01' -and !($Config.PSObject.Properties['Run10Deadline'] -and $node -in 'OPS01','CL01')) { throw 'Wrong site member.' }
     $ip = Get-NetIPAddress -IPAddress $Config.private_ips.$node -AddressFamily IPv4
     $dns = Get-DnsClientServerAddress -InterfaceIndex $ip.InterfaceIndex -AddressFamily IPv4
     if (($dns.ServerAddresses -join ',') -ne '10.77.0.4') { throw 'Expected AD DNS.' }

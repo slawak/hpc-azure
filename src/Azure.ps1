@@ -10,11 +10,14 @@ function Get-OperatorToken {
 }
 
 function Invoke-LabArm {
-    param([string]$Method, [string]$Uri, [string]$Subscription, [object]$Body, [switch]$AllowMissing)
+    param([string]$Method, [string]$Uri, [string]$Subscription, [object]$Body, [switch]$AllowMissing, [long]$DeadlineUtc=0)
     $target = [uri]$Uri
     if ($target.Scheme -ne 'https' -or $target.Authority -ne 'management.azure.com' -or
         !$target.AbsolutePath.StartsWith("/subscriptions/$Subscription/", [StringComparison]::OrdinalIgnoreCase)) {
         throw 'Unexpected ARM target.'
+    }
+    if ($DeadlineUtc -and $DeadlineUtc -le [datetimeoffset]::UtcNow.ToUnixTimeSeconds()+1) {
+        throw 'ARM request deadline reached.'
     }
     $request = @{
         Method = $Method; Uri = $Uri; MaximumRedirection = 0; TimeoutSec = 120
@@ -27,12 +30,21 @@ function Invoke-LabArm {
     }
     # Repeating updates or a restart without knowing their state is unsafe.
     for ($i = 0; $i -lt 5; $i++) {
+        if ($DeadlineUtc) {
+            $remaining=$DeadlineUtc-[datetimeoffset]::UtcNow.ToUnixTimeSeconds()
+            if ($remaining -le 1) { throw 'ARM request deadline reached.' }
+            $request.TimeoutSec=[math]::Min([long]120,($remaining-1))
+        }
         try { $response = Invoke-WebRequest @request }
         catch { throw "ARM $Method transport failure. Inspect resource state before resuming." }
         $status = [int]$response.StatusCode
         if ($status -eq 404 -and $AllowMissing) { return $null }
         if ($status -eq 429 -or ($Method -eq 'GET' -and $status -in 500,502,503,504)) {
-            Start-Sleep -Seconds ([math]::Pow(2,$i+1))
+            $delay=[math]::Pow(2,$i+1)
+            if ($DeadlineUtc -and $DeadlineUtc -le [datetimeoffset]::UtcNow.AddSeconds($delay+1).ToUnixTimeSeconds()) {
+                throw 'No time for another ARM request.'
+            }
+            Start-Sleep -Seconds $delay
             continue
         }
         if ($status -lt 200 -or $status -ge 300) {
@@ -216,13 +228,19 @@ function Invoke-LabRunCommand($Context,$Node,$Config,$Properties) {
     $arm = @{ Subscription=$lab.subscription_id }
     # A lost PUT response does not imply the VM stopped. Never start overlapping work.
     $pending = Join-Path $Context.Directory 'pending.json'
-    # Allow exactly one emergency action on the DC while a CL01 join or
-    # transport request is unresolved. Preserve both ARM receipts for review.
+    # Allow only the specific DC seal while a member join is unresolved.
+    # Preserve both ARM receipts and never overlap two commands on the DC.
     $seal = Join-Path $Context.Directory 'pending-seal.json'
     if (Test-Path -LiteralPath $seal) { throw 'Unresolved DC command. Reconcile pending-seal.json first.' }
     if ($Node -ceq 'DC01' -and $Config.action -ceq 'ClientSeal' -and (Test-Path -LiteralPath $pending)) {
         $other = Get-Content -Raw -LiteralPath $pending | ConvertFrom-Json
         if ($other.node -ceq 'CL01' -and $other.action -cin 'Transport','ClientJoin') { $pending = $seal }
+    }
+    if ($Node -ceq 'DC01' -and $Config.action -ceq 'Seal' -and $Context['Run10Deadline'] -and
+        $Config['Emergency'] -and (Test-Path -LiteralPath $pending)) {
+        $other=Get-Content -Raw -LiteralPath $pending | ConvertFrom-Json
+        if ($other.node -cin 'CM01','SQL01','OPS01','CL01' -and
+            $other.action -cin 'Transport','DomainJoin','Member','Boot') { $pending=$seal }
     }
     if (Test-Path -LiteralPath $pending) {
         throw 'Unresolved previous Run Command. Reconcile pending.json as described in README.md.'

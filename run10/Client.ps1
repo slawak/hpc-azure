@@ -33,6 +33,24 @@ function Get-Run10ClientTests($RunId,$Generation,$Thumbprint) {
     } finally { $sha.Dispose() }
 }
 
+function Get-Run10JobMode($Case,$Profile,$Credential) {
+    $local=Get-HpcClientProbeDirectory
+    if (!$local -or $Case.Token -cnotmatch '^[a-f0-9]{32}\z') { throw 'Invalid client job intent.' }
+    $folder=Join-Path $local 'HPC-ClientProbes'
+    $intent=Join-Path $folder "$($Case.Token).json"
+    if (![IO.File]::Exists($intent)) {
+        # Start-HpcClientProbe also rejects an existing scheduler job by name
+        # and durably reserves the intent before submitting a fresh scenario.
+        return @{Mode='Submit';Credential=$Credential}
+    }
+    if ([IO.File]::GetAttributes($folder) -band [IO.FileAttributes]::ReparsePoint) { throw 'Indirect client intent.' }
+    $saved=Read-HpcJson $intent
+    if ($saved.Name -cne "HpcClient-$($Case.Token)" -or $saved.Head -ine $Profile.Head -or
+        $saved.Scenario -cne $Case.Scenario -or $saved.Target -ine $Case.Target -or
+        $saved.Negative -isnot [bool] -or $saved.Negative) { throw 'Changed client job intent.' }
+    return @{Mode='ReadJob'}
+}
+
 function Assert-Run10HeadCertificate($Profile,$Thumbprint) {
     $bindings = @(Get-HpcClusterRegistry -Scheduler $Profile.Head)
     $active = @($bindings | Where-Object Name -eq SSLThumbprint)
@@ -59,6 +77,145 @@ function Assert-Run10HeadCertificate($Profile,$Thumbprint) {
     } finally { $sha.Dispose(); $chain.Dispose(); $leaf.Dispose() }
 }
 
+# Observe the scheduler's own TLS peer in this fresh CL01 process. Never
+# establish a different connection or replace the platform validation callback.
+function Assert-Run10PeerNames([byte[]]$San) {
+    # Six short DNS entries, no additional SAN types or long-form DER lengths.
+    $expected=@('HN01','CN01','CN02','hn01.hpc.test','cn01.hpc.test','cn02.hpc.test')
+    if ($San.Length -lt 2 -or $San.Length -gt 129 -or $San[0] -ne 48 -or $San[1] -ne $San.Length-2) {
+        throw 'Invalid scheduler SAN.'
+    }
+    for ($i=2; $i -lt $San.Length;) {
+        if ($i+2 -gt $San.Length -or $San[$i] -ne 130 -or !$San[$i+1] -or $i+2+$San[$i+1] -gt $San.Length) {
+            throw 'Invalid scheduler SAN entry.'
+        }
+        $name=[Text.Encoding]::ASCII.GetString($San,$i+2,$San[$i+1])
+        if ($name -notin $expected) { throw 'Unexpected scheduler name.' }
+        $expected=@($expected | Where-Object { $_ -ine $name })
+        $i+=2+$San[$i+1]
+    }
+    if ($expected.Count) { throw 'Missing scheduler DNS names.' }
+}
+
+function Get-Run10ClientPeer($Profile,$Thumbprint) {
+    if ($Profile.RootSha256.Count -ne 1) { throw 'Require one pinned lab root.' }
+    $proof=$null
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try {
+        foreach ($hostName in $Profile.Head,"$($Profile.Head).$($Profile.Domain)") {
+            foreach ($port in 443,5800,5801,5802,5969,5999) {
+                $point=[Net.ServicePointManager]::FindServicePoint([uri]"https://${hostName}:$port/")
+                if (!$point.Certificate) { continue }
+                if ($point.Address.DnsSafeHost -ine $hostName -or $point.Address.Port -ne $port) {
+                    throw 'Indirect scheduler endpoint.'
+                }
+                $leaf=[Security.Cryptography.X509Certificates.X509Certificate2]::new($point.Certificate)
+                $chain=[Security.Cryptography.X509Certificates.X509Chain]::new($true)
+                try {
+                    if ($leaf.Thumbprint -ine $Thumbprint -or !$leaf.Extensions['2.5.29.31'] -or !$leaf.Extensions['2.5.29.17']) {
+                        throw 'Unexpected scheduler peer or missing CDP.'
+                    }
+                    Assert-Run10PeerNames $leaf.Extensions['2.5.29.17'].RawData
+                    $chain.ChainPolicy.RevocationMode='Online'
+                    $chain.ChainPolicy.RevocationFlag='ExcludeRoot'
+                    $chain.ChainPolicy.VerificationFlags='NoFlag'
+                    $chain.ChainPolicy.UrlRetrievalTimeout=[timespan]::FromSeconds(15)
+                    $null=$chain.ChainPolicy.ApplicationPolicy.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.1'))
+                    if (!$chain.Build($leaf)) {
+                        $statuses=@($chain.ChainStatus | ForEach-Object { [string]$_.Status })
+                        if ($statuses -contains 'Revoked') { throw 'Scheduler peer revoked.' }
+                        if ($statuses -contains 'UntrustedRoot') { throw 'Scheduler root untrusted.' }
+                        throw 'Scheduler chain or revocation status unavailable.'
+                    }
+                    if ($chain.ChainElements.Count -ne 2) { throw 'Expected direct lab issuance.' }
+                    $issuer=$chain.ChainElements[1].Certificate
+                    $pin=[BitConverter]::ToString($sha.ComputeHash($issuer.RawData)).Replace('-','').ToLowerInvariant()
+                    if ($pin -ine $Profile.RootSha256[0]) { throw 'Unexpected client issuer.' }
+                    $digest=[BitConverter]::ToString($sha.ComputeHash($leaf.RawData)).Replace('-','').ToLowerInvariant()
+                    if ($proof -and $proof.LeafSha256 -cne $digest) { throw 'Inconsistent scheduler endpoints.' }
+                    $proof=[pscustomobject]@{Host=$hostName;Port=$port;LeafSha256=$digest;RootSha256=$pin;Chain='Online'}
+                } finally { $leaf.Dispose(); $chain.Dispose() }
+            }
+        }
+        if (!$proof) { throw 'No scheduler TLS peer observed on CL01.' }
+        return $proof
+    } finally { $sha.Dispose() }
+}
+
+# The dedicated verifier runs as hpcsetup in a password-backed scheduled
+# task. Read tokenGroups from DC01 with a base read, including nested groups.
+function Get-Run10Sid([string]$Name) {
+    if ($Name -match '^S-1-[0-9-]+\z') { return [Security.Principal.SecurityIdentifier]::new($Name).Value }
+    if ($Name -match '^([a-z0-9_.-]+)@hpc\.test\z') { $Name="HPCLAB\$($Matches[1])" }
+    [Security.Principal.NTAccount]::new($Name).Translate([Security.Principal.SecurityIdentifier]).Value
+}
+
+function Get-Run10Groups([ValidateSet('hpcsubmit','hpcdenied')]$Sam,[string]$Sid) {
+    Add-Type -AssemblyName System.DirectoryServices
+    $directory=[DirectoryServices.DirectoryEntry]::new('LDAP://DC01.hpc.test/DC=hpc,DC=test')
+    $search=[DirectoryServices.DirectorySearcher]::new($directory)
+    try {
+        $search.Filter="(&(objectCategory=person)(objectClass=user)(sAMAccountName=$Sam))"
+        $search.ReferralChasing='None'
+        $search.ClientTimeout=[timespan]::FromSeconds(15)
+        $found=$search.FindOne()
+        if (!$found) { throw 'Missing client account.' }
+        $entry=$found.GetDirectoryEntry()
+        try {
+            $entry.PSBase.RefreshCache([string[]]@('objectSid','tokenGroups'))
+            $attrs=$entry.PSBase.Properties
+            if ([Security.Principal.SecurityIdentifier]::new([byte[]]$attrs['objectSid'][0],0).Value -cne $Sid) {
+                throw 'Client identity changed.'
+            }
+            $groups=@(foreach ($raw in $attrs['tokenGroups']) {
+                [Security.Principal.SecurityIdentifier]::new([byte[]]$raw,0).Value
+            })
+            if (($Sid -replace '-\d+$','-513') -notin $groups) { throw 'Incomplete effective membership.' }
+            $groups
+        } finally { $entry.PSBase.Dispose() }
+    } finally { $search.Dispose(); $directory.PSBase.Dispose() }
+}
+
+function Get-Run10TemplateAcl {
+    $templates=@(Get-HpcJobTemplate -Name Default -Scheduler HN01)
+    $acl=@(Get-HpcJobTemplateAcl -Name Default -Scheduler HN01)
+    if ($templates.Count -ne 1 -or $templates[0].Name -cne 'Default' -or $acl.Count -ne 1 -or !$acl[0].Sddl) {
+        throw 'Missing Default template ACL.'
+    }
+    [Security.AccessControl.RawSecurityDescriptor]::new([string]$acl[0].Sddl)
+}
+
+function Assert-Run10EffectiveAccess($Members) {
+    $submit=Get-Run10Sid 'HPCLAB\hpcsubmit'
+    $deny=Get-Run10Sid 'HPCLAB\hpcdenied'
+    if ($submit -eq $deny) { throw 'Client identities must differ.' }
+    $ordinary=@('S-1-1-0','S-1-5-11','S-1-5-2')
+    $submitGroups=@(Get-Run10Groups hpcsubmit $submit)+$ordinary
+    $denyGroups=@(Get-Run10Groups hpcdenied $deny)+$ordinary
+    $direct=0
+    foreach ($member in $Members) {
+        $sid=Get-Run10Sid $member.Name
+        if ($sid -eq $deny -or $sid -in $submitGroups -or $sid -in $denyGroups) {
+            throw 'Unexpected direct or inherited HPC role.'
+        }
+        if ($sid -eq $submit) {
+            if ($member.Role -ine 'User' -or ++$direct -gt 1) { throw 'Unexpected effective client role.' }
+        }
+    }
+    $acl=Get-Run10TemplateAcl
+    if (!$acl.Owner -or !$acl.DiscretionaryAcl -or !$acl.DiscretionaryAcl.Count -or
+        $acl.Owner.Value -in (@($submit,$deny)+$submitGroups+$denyGroups)) { throw 'Unsafe Default template owner or ACL.' }
+    # Shared rights such as Authenticated Users alone do not grant an HPC role.
+    # Reject grants specific to the denied account or its exclusive groups.
+    foreach ($ace in $acl.DiscretionaryAcl) {
+        $sid=$ace.SecurityIdentifier.Value
+        if ($ace.AceQualifier -eq 'AccessAllowed' -and
+            ($sid -eq $deny -or ($sid -in $denyGroups -and $sid -notin $submitGroups))) {
+            throw 'Explicit template grant to denied user or group.'
+        }
+    }
+}
+
 function Initialize-Run10ClientAccount {
     $members = @(Get-HpcMember -Scheduler HN01)
     $denied = 'HPCLAB\hpcdenied','hpcdenied@hpc.test'
@@ -66,10 +223,12 @@ function Initialize-Run10ClientAccount {
     if (!$members.Count -or @($members | Where-Object { $_.Name -in $denied }).Count) {
         throw 'Missing baseline or negative account already authorized.'
     }
+    Assert-Run10EffectiveAccess $members
     if (!@($members | Where-Object { $_.Name -in $allowed }).Count) {
         $null = Add-HpcMember -Scheduler HN01 -Name $allowed[0] -Role User
     }
     $members = @(Get-HpcMember -Scheduler HN01)
+    Assert-Run10EffectiveAccess $members
     $found = @($members | Where-Object { $_.Name -in $allowed })
     if ($found.Count -ne 1 -or $found[0].Role -cne 'User' -or
         @($members | Where-Object { $_.Name -in $denied }).Count) { throw 'Incorrect acceptance membership.' }
@@ -83,6 +242,7 @@ function Confirm-Run10ClientJobs($Profile,$Cases,$Account,$DeniedAccount,$Positi
         ($Negative.SchedulerCode -isnot [int] -and $Negative.SchedulerCode -isnot [long]) -or
         $Negative.SchedulerCode -notin -2147220981,-2147220967) { throw 'Unconfirmed client results or denial.' }
     $members = @(Get-HpcMember -Scheduler $Profile.Head)
+    Assert-Run10EffectiveAccess $members
     $upn = $Account.Split('\')[1]+'@'+$Profile.Domain
     $deniedUpn = $DeniedAccount.Split('\')[1]+'@'+$Profile.Domain
     $allowed = @($members | Where-Object { $_.Name -in $Account,$upn })
@@ -150,6 +310,10 @@ if ($Action -in 'Verify','Authorize') {
         Initialize-Run10ClientAccount
         return [pscustomobject]@{ready=$true; Generation='B'; Thumbprint=$Thumbprint; Account=$Account}
     }
+    if ($Positive.Peer.Chain -cne 'Online' -or $Positive.Peer.LeafSha256 -ine $leafSha256 -or
+        $profileData.RootSha256.Count -ne 1 -or $Positive.Peer.RootSha256 -ine $profileData.RootSha256[0]) {
+        throw 'CL01 and HN01 disagree about scheduler certificate.'
+    }
     # Distinguish an isolated CL01 from a down SQL listener.
     Assert-HpcClientDns $profileData.SqlServer $profileData.SqlAddress
     $tcp = [Net.Sockets.TcpClient]::new()
@@ -162,7 +326,7 @@ if ($Action -in 'Verify','Authorize') {
     $tasks = @($reports | ForEach-Object { $_.Tasks }).Count
     if ($reports.Count -ne 5 -or $tasks -ne 43) { throw 'Incomplete client round.' }
     return [pscustomobject]@{
-        ready=$true; SqlProbe='Timeout'; Chain='Online'; LeafSha256=$leafSha256
+        ready=$true; SqlProbe='Timeout'; Chain='Online'; LeafSha256=$leafSha256; Peer=$Positive.Peer
         RunId=$RunId; Generation=$Generation; Thumbprint=$Thumbprint; Client='CL01'; Head='HN01'
         Account=$Account; DeniedAccount=$DeniedAccount; Denied=$true; SchedulerCode=$Negative.SchedulerCode
         Jobs=$reports.Count; Tasks=$tasks; JobIds=@($reports.JobId); Reports=$reports
@@ -177,11 +341,11 @@ if ($Action -eq 'Denied') {
     return & $probe @argsProbe -Mode ExpectDenied -Credential $Credential -Token $cases[5].Token
 }
 $null = & $probe @argsProbe -Mode Connect
+$peer=Get-Run10ClientPeer $profileData $Thumbprint
 Assert-HpcClientDns $profileData.SqlServer $profileData.SqlAddress
 Assert-HpcClientSqlTimeout $profileData.SqlAddress $profileData.SqlPort
 $reports = @(foreach ($case in $cases[0..4]) {
-    $intent = Join-Path (Get-HpcClientProbeDirectory) "HPC-ClientProbes\$($case.Token).json"
-    $inputMode = if ([IO.File]::Exists($intent)) { @{Mode='ReadJob'} } else { @{Mode='Submit';Credential=$Credential} }
+    $inputMode = Get-Run10JobMode $case $profileData $Credential
     & $probe @argsProbe @inputMode -Token $case.Token -Scenario $case.Scenario -Target $case.Target -Computes @('CN01','CN02')
 })
-[pscustomobject]@{Account=$Account; SqlProbe='Timeout'; Reports=$reports}
+[pscustomobject]@{Account=$Account; SqlProbe='Timeout'; Reports=$reports; Peer=$peer}

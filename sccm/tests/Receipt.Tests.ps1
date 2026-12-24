@@ -135,6 +135,7 @@ Reject-Receipt Multi { foreach ($task in $r.Jobs[0].Tasks) { $task.Node='worker2
         if ($store.ContainsKey($Path)) { throw 'Duplicate mock evidence key.' }
         $store[$Path]=ConvertTo-Json -InputObject $Value -Depth 20 -Compress
     }
+    function Send-HpcReceipt($LocalPath,$Proof) { $store[$Proof]=$store[$LocalPath] }
     function Read-HpcJson($Path) { ConvertFrom-Json -InputObject $store[$Path] }
     function Get-HpcBoot { return $clock }
     function Invoke-HpcSystemAction($Cluster,$Order,$Root) {

@@ -167,10 +167,10 @@ function Assert-HpcGenerationMetadata {
         $Generation.Id -notmatch '\A[0-9a-f]{32}\z' -or
         $Generation.Thumbprint -notmatch '\A[0-9a-f]{40}\z' -or
         $Generation.LeafSha256 -notmatch '\A[0-9a-f]{64}\z' -or
-        $Generation.Source -notin 'SelfSigned','EnterpriseCA','ExternalPfx','ExternalCSR','ExistingStore' -or
+        $Generation.Source -notin 'SelfSigned','EnterpriseCA','ExternalPfx','ExternalCSR','ExistingStore','LabCA','LabPfx','LabCSR' -or
         $Generation.Trust -notin 'SelfSigned','CA' -or
         ($Generation.Source -eq 'SelfSigned' -and $Generation.Trust -ne 'SelfSigned') -or
-        ($Generation.Source -in 'EnterpriseCA','ExternalCSR' -and $Generation.Trust -ne 'CA')) {
+        ($Generation.Source -in 'EnterpriseCA','ExternalCSR','LabCA','LabPfx','LabCSR' -and $Generation.Trust -ne 'CA')) {
         throw 'Invalid HPC certificate generation.'
     }
 }

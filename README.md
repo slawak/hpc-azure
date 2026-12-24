@@ -1,6 +1,6 @@
 # HPC Pack 2019 auf Azure testen
 
-[Quellarchive und Release Candidates](docs/Releases.md) · [Lauf 10A–10E, Ablauf und offene Standortanbindung](run10/README.md)
+[Quellarchive und Release Candidates](docs/Releases.md) · [Lauf 10A–10E, Labor-CA und unabhängige Abnahme](run10/README.md)
 
 Für **Microsoft Configuration Manager (MCM)** stehen zwei Einstiege bereit.
 

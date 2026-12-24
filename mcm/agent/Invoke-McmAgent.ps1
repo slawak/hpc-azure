@@ -39,13 +39,19 @@ try {
         Invoke-Run10Lab @tf
         return
     }
+    if ($manifest['run10'] -and $Action -ceq 'RevokeSqlInit') {
+        Restore-Run10Sql $paths $manifest
+        return
+    }
     if ($manifest['run10'] -and $Action -notin 'Plan','Verify','Destroy') {
         throw 'Run 10 only supports Run10 and read-only checks or cleanup.'
     }
     if ($Action -in 'Plan','Apply','Verify','Destroy') {
         if ($Action -eq 'Destroy' -and (Test-Path -LiteralPath "$($paths.Work)/workflow.json")) {
-            $state=Read-OperatorJson "$($paths.Work)/workflow.json"
-            if ($state.SqlOpen) { throw 'Use RevokeSqlInit before controlled teardown. The independent timer stays active.' }
+            if ($manifest['run10']) {
+                try { Restore-Run10Sql $paths $manifest }
+                catch { Write-Warning 'SQL revocation unconfirmed. Proceeding with restricted lab destruction.' }
+            } elseif ((Read-OperatorJson "$($paths.Work)/workflow.json").SqlOpen) { throw 'Use RevokeSqlInit before controlled teardown. The independent timer stays active.' }
         }
         Invoke-McmTerraform @tf -Action $Action
         return

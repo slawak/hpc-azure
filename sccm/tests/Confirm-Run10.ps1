@@ -106,17 +106,17 @@ function Read-CompletedStep($Stem,$Step,$Mode) {
 # Previous. In particular Rollback must return to the original generation A.
 $path = @(
     @{ Mode='Install';  Target='A'; Source='SelfSigned' }
-    @{ Mode='Stage';    Target='B'; Source='EnterpriseCA' }
+    @{ Mode='Stage';    Target='B'; Source='LabCA' }
     @{ Mode='Rotate';   Target='B'; Previous='A' }
     @{ Mode='Rollback'; Target='A'; Previous='B' }
     @{ Mode='Rotate';   Target='B'; Previous='A' }
-    @{ Mode='Stage';    Target='C'; Source='ExternalPfx' }
+    @{ Mode='Stage';    Target='C'; Source='LabPfx' }
     @{ Mode='Rotate';   Target='C'; Previous='B' }
     @{ Mode='Validate'; Target='C' }
 )
 if ($Extended) {
     $path += @(
-        @{ Mode='Stage';  Target='D'; Source='ExternalCSR' }
+        @{ Mode='Stage';  Target='D'; Source='LabCSR' }
         @{ Mode='Rotate'; Target='D'; Previous='C' }
         @{ Mode='Stage';  Target='E'; Source='ExistingStore' }
         @{ Mode='Rotate'; Target='E'; Previous='D' }
@@ -128,6 +128,8 @@ if ($PlanPaths.Count -ne $path.Count -or $PlanSha256.Count -ne $path.Count) {
 }
 $cluster = Read-HpcJson (Get-LocalPath $ClusterPath)
 Assert-HpcProfile $cluster
+if ($cluster.RootSha256.Count -ne 1 -or $cluster.IssuerSha256.Count -ne 1 -or
+    $cluster.RootSha256[0] -ine $cluster.IssuerSha256[0]) { throw 'Run 10 requires a single direct workgroup issuer.' }
 $release = Read-HpcJson (Get-LocalPath $ReleasePath)
 $root = Get-LocalPath $JournalRoot
 $generationByName = @{}
@@ -149,7 +151,7 @@ $evidence = @(for ($index=0; $index -lt $path.Count; $index++) {
     $name = $rule.Target
     $generation = Get-HpcPublicGeneration $cluster $plan.Generation
     if ($rule.ContainsKey('Source')) {
-        if ($generation.Source -cne $rule.Source) { throw "Unexpected source for generation $name." }
+        if ($generation.Source -cne $rule.Source -or ($name -ne 'A' -and $generation.Trust -cne 'CA')) { throw "Unexpected source for generation $name." }
         foreach ($old in $generationByName.Values) {
             if ($generation.Id -eq $old.Id -or $generation.Thumbprint -eq $old.Thumbprint -or
                 $generation.LeafSha256 -eq $old.LeafSha256) { throw 'Reused certificate or generation ID.' }
@@ -192,5 +194,6 @@ $evidence = @(for ($index=0; $index -lt $path.Count; $index++) {
     Nodes=$cluster.Computes.Count+1; Plans=$evidence.Count; Generations=$generationByName.Count
     InstallationAssignments=$sequences.Count; DirectCommands=$operations.Count-$cluster.Computes.Count-1
     Receipts=$operations.Count; Reboots=$reboots; SqlChecks=$sqlChecks
+    ClusterJobIds=@($allJobs.Keys | Sort-Object)
     Jobs=$allJobs.Count; Tasks=$tasks; FinalGeneration=$generation; Evidence=$evidence
 }

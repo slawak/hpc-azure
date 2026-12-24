@@ -33,7 +33,7 @@ function Initialize-Run10Workstations($Context) {
         $init=& $Context.Integration['Initialize-Run10Dependencies'] -Context $Context
         Assert-McmOk $init
         if ($init.RunId -cne $Context.Manifest.runId -or $init.ApprovalSha256 -cnotmatch '^[a-f0-9]{64}\z' -or
-            $init.ClusterSha256 -cnotmatch '^[a-f0-9]{64}\z' -or $init.ClientApprovalSha256 -cnotmatch '^[a-f0-9]{64}\z') {
+            $init.ReleaseSha256 -cnotmatch '^[a-f0-9]{64}\z' -or $init.ClusterSha256 -cnotmatch '^[a-f0-9]{64}\z' -or $init.ClientApprovalSha256 -cnotmatch '^[a-f0-9]{64}\z') {
             throw 'Missing OPS01 approval.'
         }
     } finally { Set-Run10ShareState $Context Seal }
@@ -52,5 +52,7 @@ function Initialize-Run10Workstations($Context) {
         if ($probe.RunId -cne $Context.Manifest.runId -or $probe.Node -cne $node -or
             $probe.ApprovalSha256 -cne $init.ClientApprovalSha256) { throw 'Missing client installation approval.' }
     }
+    $Context.ClusterSha256=$init.ClusterSha256
+    $Context.ReleaseSha256=$init.ReleaseSha256
     $Context.Approval=$init.ApprovalSha256
 }

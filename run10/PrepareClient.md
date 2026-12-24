@@ -51,3 +51,11 @@ Das Skript prüft den freigegebenen Herausgeber im Windows-Zertifikatsspeicher, 
 Die Testkonten erhalten Leserechte auf das Kit und die Hilfsprogramme. Das Unterverzeichnis `Private` erhält eine eigene geschützte ACL nur für SYSTEM. Das Skript exportiert dort die Anmeldedaten mit Windows-DPAPI und prüft das erneute Laden sowie die tatsächliche Stapelanmeldung jedes Kontos durch einen kurzlebigen `whoami.exe`-Task. Erst nach allen Prüfungen benennt es das Verzeichnis nach `C:\Hpc10\<RunId>` um.
 
 Ein vorhandenes Ziel oder eine fehlgeschlagene Kontrolle stoppt die Vorbereitung. Bei Abbruch können geschützte Zwischenstände auf dem Gast verbleiben. Diese Verzeichnisse sind vom Export ausgeschlossen und werden beim Laborabbau zusammen mit dem Gast entfernt. Der Helfer erteilt keine HPC-Rollen. [ClientTransport.ps1](ClientTransport.ps1) prüft und erteilt die Benutzerrolle für das Positivkonto auf HN01 unmittelbar vor der ersten Clientprüfung unter B.
+
+## Abnahme und Wiederanlauf
+
+HN01 liest die transitiven Gruppen beider Testkonten auf DC01, löst die HPC-Mitglieder zu SIDs auf und prüft die ACL der Vorlage `Default`. Eine indirekte HPC-Rolle eines Testkontos blockiert den Lauf. Eine Berechtigung auf der Vorlage allein belegt keine HPC-Mitgliedschaft. Für die Negativprobe sind eine eindeutige Ablehnung des Schedulers und die unabhängige Kontrolle auf HN01 erforderlich.
+
+CL01 prüft unter dem Positivkonto die tatsächlich im Prozess beobachtete TLS-Gegenstelle der Scheduler-Verbindung. Der Client verlangt die sechs DNS-Namen des Labors, den freigegebenen Fingerabdruck, die unmittelbar ausstellende Laborwurzel sowie eine erfolgreiche Online-Sperrprüfung. Der Head gleicht den Blatt-Hash mit seiner aktiven Bindung ab. Der Controller vergleicht den Clientbeleg mit dem Plan und dem Beleg aus HN01. Fehlt im Prozess der TLS-Beleg, bleibt die Runde offen.
+
+Nach einem Verbindungsverlust darf nur dieselbe Kombination aus Lauf, Rolle, Generation und Zertifikat fortgesetzt werden. Der Transport liest den Stand eines vorhandenen Tasks vor einer Fortsetzung. Bei einer laufenden Aufgabe wartet er auf das Ergebnis. Für ein bereits begonnenes Szenario prüft der Benutzerprozess den gespeicherten Auftrag und sucht mit `ReadJob` nach dem eindeutigen Namen. Eine unklare Negativprobe erfordert eine gesonderte Auswertung.

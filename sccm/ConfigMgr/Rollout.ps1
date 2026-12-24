@@ -88,8 +88,42 @@ function Publish-HpcOrder($PlanPath,$Cluster,$Step) {
         (Get-HpcDigest $path) -cne $Step.OrderSha256) { throw 'CMS order changed.' }
 }
 
+# Only an explicitly committed transfer can be accepted. A disconnected
+# writer can leave partial data or an incomplete marker in an earlier slot.
+function Get-HpcCommittedReceipt([string]$Base) {
+    for ($i=0; $i -lt 8; $i++) {
+        $path=if ($i) { "$Base.$i" } else { $Base }
+        $end=[IO.FileInfo]::new("$path.complete")
+        if (!$end.Exists) { continue }
+        if ($end.Attributes -band [IO.FileAttributes]::ReparsePoint -or $end.Length -gt 73) {
+            throw 'Invalid receipt marker.'
+        }
+        if ($end.Length -lt 73) { continue }
+        try { $marker=[IO.File]::ReadAllText($end.FullName) }
+        catch [IO.IOException] { return }
+        $file=[IO.FileInfo]::new($path)
+        if ($marker -cnotmatch '\A([0-9]{8}) ([0-9a-f]{64})\z' -or
+            !$file.Exists -or $file.Length -lt 1 -or $file.Length -gt 4MB -or
+            ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $file.Length -ne [int]$Matches[1] -or (Get-HpcDigest $path) -cne $Matches[2]) {
+            throw 'Committed receipt length or digest mismatch.'
+        }
+        return @{Path=$path;Hash=$Matches[2]}
+    }
+}
+
+function Get-HpcStepDeadline($Plan,$TimeoutMinutes,$Deadline) {
+    $until=[datetime]::UtcNow.AddMinutes($TimeoutMinutes)
+    $expires=[DateTimeOffset]::FromUnixTimeSeconds($Plan.Expires).UtcDateTime
+    if ($expires -lt $until) { $until=$expires }
+    if ($Deadline -and $Deadline -lt $until) { $until=$Deadline }
+    if ($until -le [datetime]::UtcNow) { throw 'Step window exhausted.' }
+    return $until
+}
+
 function Invoke-HpcDispatch {
-    param($Step,$Site,$Cluster,$Packages,$Plan,$Journal,$JobIds,$RequestPolicy,$TimeoutMinutes)
+    param($Step,$Site,$Cluster,$Packages,$Plan,$Journal,$JobIds,$RequestPolicy,$TimeoutMinutes,$Deadline,$StagePhase='Combined')
+    $until=Get-HpcStepDeadline $Plan $TimeoutMinutes $Deadline
     $node = $Step.Node
     $stem = [IO.Path]::Combine($Journal,$Step.Id)
     $evidence = [IO.Path]::Combine($Cluster.Exchange,'Evidence',$node,"$($Step.Id).json")
@@ -100,6 +134,9 @@ function Invoke-HpcDispatch {
     $null = Test-HpcDistribution $Site $Packages.($Step.Kind)
     if ((Get-HpcDigest $order) -cne $Step.OrderSha256) { throw 'CMS order changed.' }
     $hasIntent=[IO.File]::Exists("$stem.intent")
+    if ($StagePhase -ceq 'Command' -and (!$hasIntent -or ![IO.File]::Exists("$stem.assignment"))) {
+        throw 'Missing original stage assignment.'
+    }
     if (!$hasIntent) {
         if ([IO.File]::Exists($evidence) -or [IO.File]::Exists("$stem.assignment") -or [IO.File]::Exists("$stem.done")) {
             throw 'Unexpected previous execution.'
@@ -125,22 +162,21 @@ function Invoke-HpcDispatch {
     if (![IO.File]::Exists("$stem.assignment")) { Write-HpcOnce "$stem.assignment" @{Deployment=$dep;Sequence=$seq} }
     $assigned = Read-HpcJson "$stem.assignment"
     if ($assigned.Deployment -cne $dep -or $assigned.Sequence -cne $seq) { throw 'Assignment changed.' }
-    $until = [datetime]::UtcNow.AddMinutes($TimeoutMinutes)
-    $expires = [DateTimeOffset]::FromUnixTimeSeconds($Plan.Expires).UtcDateTime
-    if ($expires -lt $until) { $until = $expires }
     Wait-HpcAssignment $Site $Packages.($Step.Kind) $node $seq $dep $until `
-        -RequestPolicy:$RequestPolicy -PreviouslyAccepted:([IO.File]::Exists("$stem.done"))
+        -RequestPolicy:$RequestPolicy -PreviouslyAccepted:($StagePhase -ceq 'Command' -or [IO.File]::Exists("$stem.done"))
     Assert-HpcPlanTime $Plan
     if ($Step.Action -ceq 'Stage') {
         # The assignment installed only the command receiver, with no order ID.
-        Invoke-HpcDirectStep $Step $Cluster $Plan $Journal $JobIds $TimeoutMinutes
+        if ($StagePhase -ceq 'Assignment') { return }
+        Invoke-HpcDirectStep $Step $Cluster $Plan $Journal $JobIds $TimeoutMinutes $until
         return
     }
-    Confirm-HpcStep $Step $evidence $stem $seq $dep $JobIds
+    $committed=Get-HpcCommittedReceipt $evidence
+    if (!$committed) { throw 'No completed setup receipt transfer.' }
+    Confirm-HpcStep $Step $committed.Path $stem $seq $dep $JobIds $committed.Hash
 }
 
-function Confirm-HpcStep($Step,$evidence,$stem,$seq,$dep,$JobIds) {
-    $digest=Get-HpcDigest $evidence
+function Confirm-HpcStep($Step,$evidence,$stem,$seq,$dep,$JobIds,$digest) {
     $receipt=Read-HpcJson $evidence
     Assert-HpcReceipt $receipt $Step $seq $dep $JobIds
     if ((Get-HpcDigest $evidence) -cne $digest) { throw 'Evidence changed during read.' }
@@ -160,7 +196,8 @@ function Send-HpcCommand($Path,$Command) {
     try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
 }
 
-function Invoke-HpcDirectStep($Step,$Cluster,$Plan,$Journal,$JobIds,$TimeoutMinutes) {
+function Invoke-HpcDirectStep($Step,$Cluster,$Plan,$Journal,$JobIds,$TimeoutMinutes,$Deadline) {
+    $until=Get-HpcStepDeadline $Plan $TimeoutMinutes $Deadline
     if ($Step.Kind -cne 'Operations' -or $Step.Action -ceq 'Setup') { throw 'Direct operation required.' }
     Assert-HpcPlanTime $Plan
     $stem = [IO.Path]::Combine($Journal,$Step.Id)
@@ -176,23 +213,20 @@ function Invoke-HpcDirectStep($Step,$Cluster,$Plan,$Journal,$JobIds,$TimeoutMinu
         Write-HpcOnce "$stem.command" $command
     }
     Assert-HpcCommand (Read-HpcJson "$stem.command") $Step
-    if (![IO.File]::Exists($evidence)) {
+    $committed=Get-HpcCommittedReceipt $evidence
+    if (!$committed) {
         if ([IO.File]::Exists("$stem.done")) { throw 'Lost direct receipt.' }
-        $until = [datetime]::UtcNow.AddMinutes($TimeoutMinutes)
         Send-HpcCommand ([IO.Path]::Combine($orders,'command.json')) $command
         do {
             Assert-HpcPlanTime $Plan
             if ([datetime]::UtcNow -ge $until) { throw 'Direct command timeout. Resume the same approved plan.' }
-            if ([IO.File]::Exists($evidence)) {
-                # Write-HpcOnce uses FileShare.None. File.Exists alone does
-                # not mean the writer has finished flushing the receipt.
-                try { [IO.File]::OpenRead($evidence).Dispose(); break } catch [IO.IOException] { }
-            }
+            $committed=Get-HpcCommittedReceipt $evidence
+            if ($committed) { break }
             Start-Sleep -Seconds 5
         } while ($true)
     }
     Assert-HpcPlanTime $Plan
-    Confirm-HpcStep $Step $evidence $stem Direct $Step.Id $JobIds
+    Confirm-HpcStep $Step $committed.Path $stem Direct $Step.Id $JobIds $committed.Hash
 }
 
 function Invoke-HpcOperations {
@@ -214,10 +248,13 @@ function Invoke-HpcRollout {
         [Parameter()]$Packages,[Parameter(Mandatory)][string]$PlanPath,
         [Parameter(Mandatory)][string]$PlanSha256,[Parameter(Mandatory)][string]$JournalRoot,
         [ValidateRange(1,100)][int]$Through,[ValidateRange(1,240)][int]$TimeoutMinutes=90,
+        [ValidateSet('Combined','Assignment','Command')][string]$StagePhase='Combined',
         [switch]$RequestPolicy,[switch]$ApproveRetire
     )
     Set-StrictMode -Version Latest
     $ErrorActionPreference='Stop'
+    # A bounded invocation has one shared window including checks of the prefix.
+    $deadline=if ($Through) { [datetime]::UtcNow.AddMinutes($TimeoutMinutes) }
     $plan = Read-HpcApprovedPlan $Cluster $Release $PlanPath $PlanSha256
     if ($plan.Mode -eq 'Retire' -and !$ApproveRetire) { throw 'Retirement needs explicit approval.' }
     $install = $plan.Mode -ceq 'Install'
@@ -228,6 +265,9 @@ function Invoke-HpcRollout {
     }
     if (!$Through) { $Through=$plan.Steps.Count }
     if ($Through -gt $plan.Steps.Count) { throw 'Step outside plan.' }
+    if ($StagePhase -ne 'Combined' -and (!$install -or $plan.Steps[$Through-1].Action -cne 'Stage')) {
+        throw 'Only an installation stage can be split.'
+    }
     if ($install) {
         foreach ($kind in 'Setup','Management','Operations') {
             if ($Release.$kind.Revision -cne $Packages.$kind.Revision) { throw 'Package release changed.' }
@@ -260,14 +300,16 @@ function Invoke-HpcRollout {
                     if ($i -eq 0) {
                         foreach ($target in @($Cluster.Head)+$Cluster.Computes) { Assert-HpcTarget $Site $target }
                     }
-                    Invoke-HpcDispatch $step $Site $Cluster $Packages $plan $journal $ids $RequestPolicy $TimeoutMinutes
+                    $phase=if ($i+1 -eq $Through) { $StagePhase } else { 'Combined' }
+                    Invoke-HpcDispatch $step $Site $Cluster $Packages $plan $journal $ids $RequestPolicy $TimeoutMinutes $deadline $phase
                 } finally { Pop-Location }
             } else {
-                Invoke-HpcDirectStep $step $Cluster $plan $journal $ids $TimeoutMinutes
+                Invoke-HpcDirectStep $step $Cluster $plan $journal $ids $TimeoutMinutes $deadline
             }
         }
         $summary = [pscustomobject]@{
-            Plan=$plan.Id; Hash=$PlanSha256; Mode=$plan.Mode; Confirmed=$Through; Complete=($Through -eq $plan.Steps.Count)
+            Plan=$plan.Id; Hash=$PlanSha256; Mode=$plan.Mode; Confirmed=($Through-[int]($StagePhase -ceq 'Assignment'))
+            Complete=($StagePhase -cne 'Assignment' -and $Through -eq $plan.Steps.Count)
             Generation=$plan.Generation; JobIds=@($ids.Keys | Sort-Object); Checked=[datetime]::UtcNow.ToString('o')
         }
         if ($summary.Complete) {

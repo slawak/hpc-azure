@@ -67,6 +67,7 @@ function Publish-HpcClient {
         [Parameter(Mandatory,ParameterSetName='Deploy')][string]$Journal,
         [Parameter(ParameterSetName='Deploy')][ValidateRange(1,240)][int]$TimeoutMinutes = 90,
         [Parameter(ParameterSetName='Deploy')][switch]$RequestPolicy,
+        [Parameter(ParameterSetName='Deploy')][switch]$VerifyExisting,
         [Parameter(ParameterSetName='Deploy')][switch]$Resume
     )
     Set-StrictMode -Version Latest
@@ -103,7 +104,8 @@ function Publish-HpcClient {
     }
     if ($CheckOnly) { return [pscustomobject]$binding }
     Assert-HpcPublishJournal $Journal
-    if ([IO.File]::Exists($Journal)) { throw 'Client publication already completed.' }
+    if ($VerifyExisting -and (!$Resume -or ![IO.File]::Exists($Journal))) { throw 'Missing completed client journal.' }
+    if (!$VerifyExisting -and [IO.File]::Exists($Journal)) { throw 'Client publication already completed.' }
     $reservation = "$Journal.reserved.json"
     $intentPath = "$Journal.intent.json"
     $assignedPath = "$Journal.assignment.json"
@@ -142,6 +144,7 @@ function Publish-HpcClient {
         Assert-HpcSiteId $Site $sequence
         $null = Test-HpcDistribution $Site $package
         $deployment = Get-HpcAssignment $Site $node $sequence
+        if ($VerifyExisting -and ![IO.File]::Exists($assignedPath)) { throw 'Missing deployment binding.' }
         if (![IO.File]::Exists($assignedPath)) {
             Write-HpcOnce $assignedPath @{DeploymentId=$deployment; SequenceId=$sequence}
         }
@@ -149,13 +152,23 @@ function Publish-HpcClient {
         if ($assigned.DeploymentId -cne $deployment -or $assigned.SequenceId -cne $sequence) {
             throw 'Client deployment changed.'
         }
-        Wait-HpcAssignment $Site $package $node $sequence $deployment $expires -RequestPolicy:$RequestPolicy
+        if ($VerifyExisting) {
+            if (!(Test-HpcAssignment $Site $node $sequence $deployment)) { throw 'Client no longer reports success.' }
+        } else { Wait-HpcAssignment $Site $package $node $sequence $deployment $expires -RequestPolicy:$RequestPolicy }
         # Site success is distinct from client job authorization and acceptance.
         $binding.PackageId = $package.Id
         $binding.SourceVersion = $package.SourceVersion
         $binding.SequenceId = $sequence
         $binding.DeploymentId = $deployment
         $binding.SiteSuccess = $true
+        if ($VerifyExisting) {
+            $saved = Read-HpcJson $Journal
+            if ($saved.SiteSuccess -isnot [bool]) { throw 'Invalid client success flag.' }
+            foreach ($key in $binding.Keys) {
+                if ($saved.$key -cne $binding[$key]) { throw "Completed client publication binding changed: $key." }
+            }
+            return $saved
+        }
         Write-HpcOnce $Journal $binding
         return Read-HpcJson $Journal
     }

@@ -171,6 +171,7 @@ function Start-McmAccess($Record,$Context,$Paths,[switch]$Audit) {
         throw 'Run 10 requires eight hours of initial media coverage before publishing.'
     }
     Assert-McmMedia -Paths $Paths -ExpiresUtc (Get-McmMediaDeadline $Record)
+    if ($Record['run10'] -and $publish) { Assert-Run10Media (Read-OperatorJson $Paths.Media) $Record }
     if ((Get-FileHash -LiteralPath $Paths.Media).Hash -cne $Record.mediaSha256) {
         throw 'Media handoff changed. Reconcile approval.'
     }
@@ -211,6 +212,30 @@ function Start-McmAccess($Record,$Context,$Paths,[switch]$Audit) {
     }
 }
 
+function Remove-Run10Handoff($Record,$Paths) {
+    $module=Join-Path $Paths.Handoff 'Run10.psm1'
+    $approval=Join-Path $Paths.Handoff 'run10.json'
+    if (!(Test-Path -LiteralPath $approval) -and !(Test-Path -LiteralPath $module)) { return }
+    Assert-OperatorPrivate $Paths.Handoff
+    foreach ($file in $module,$approval) {
+        $null=Get-OperatorPath $file -OutsideGit
+        Assert-OperatorPrivate $file
+        if ((Get-Item -Force -LiteralPath $file).PSIsContainer) { throw 'Unexpected Run 10 handoff directory.' }
+    }
+    $a=Read-OperatorJson $approval
+    if (!$Record['run10'] -or $a.runId -cne $Record.runId -or $a.labId -cne $Record.labId -or
+        $a.moduleSha256 -cnotmatch '^[A-F0-9]{64}\z' -or
+        (Get-FileHash -LiteralPath $module).Hash -cne $a.moduleSha256) {
+        throw 'Foreign or modified Run 10 handoff.'
+    }
+    # Keep the reviewed pair together in private operator storage, outside the sandbox.
+    $archive=Join-Path $Paths.Operator "run10-$($Record.runId)"
+    New-OperatorDirectory $archive
+    [IO.File]::Move($module,"$archive/Run10.psm1")
+    try { [IO.File]::Move($approval,"$archive/run10.json") }
+    catch { [IO.File]::Move("$archive/Run10.psm1",$module); throw }
+}
+
 function Stop-McmAccess($Record,$Paths) {
     if ($Record.phase -eq 'Cleaned') { throw 'This lease has been cleaned.' }
     $Record.phase = 'Revoking'
@@ -222,6 +247,10 @@ function Stop-McmAccess($Record,$Paths) {
     catch { $failures += 'role assignment' }
     try { Remove-McmDirectory $Record $Paths }
     catch { $failures += 'Entra application or service principal' }
+    if ($Record['run10']) {
+        try { Remove-Run10Handoff $Record $Paths }
+        catch { $failures += 'Run 10 handoff (review ownership, binding and module hash)' }
+    }
     foreach ($file in $Paths.Manifest,$Paths.Certificate,"$($Paths.Operator)/certificate.pem",$Paths.Media,
         "$($Paths.Operator)/renewal.pem","$($Paths.Operator)/renewal.json") {
         try {

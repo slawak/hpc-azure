@@ -121,6 +121,73 @@ function Invoke-HpcWorker($Cluster,$Order,$Phase,$Content,$Operations,$Root) {
 
 function Get-HpcBoot { (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks }
 
+# Both entry points serialize the final order check and work on this node.
+# Wait only for an active owner. Failed permissions must not be retried.
+function Open-HpcOperationLock([string]$Root,[datetime]$Until) {
+    $path = Join-Path $Root 'active.lock'
+    $stop = [datetime]::UtcNow.AddSeconds(15)
+    if ($Until -lt $stop) { $stop=$Until }
+    while ([datetime]::UtcNow -lt $stop) {
+        try { return [IO.File]::Open($path,'OpenOrCreate','Write','None') }
+        catch [IO.IOException] {
+            if (($_.Exception.GetBaseException().HResult -band 65535) -notin 32,33,11) { throw }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+    throw 'Operation lock timeout.'
+}
+
+# The share deliberately grants no read-data, list or delete access to the
+# machine. Each retry uses a fresh name. The last, fixed-width marker is only
+# written after a full flush. Only the reader can validate the actual bytes.
+function Send-HpcReceipt([string]$LocalPath,[string]$Proof) {
+    $bytes=[IO.File]::ReadAllBytes($LocalPath)
+    if (!$bytes.Length -or $bytes.Length -gt 4MB) { throw 'Invalid local proof size.' }
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try { $hash=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+    $marker=[Text.Encoding]::ASCII.GetBytes(('{0:D8} {1}' -f $bytes.Length,$hash))
+    for ($i=0; $i -lt 8; $i++) {
+        $path=if ($i) { "$Proof.$i" } else { $Proof }
+        $end=[IO.FileInfo]::new("$path.complete")
+        if ($end.Exists -and $end.Length -eq $marker.Length) {
+            if ([IO.FileInfo]::new($path).Length -ne $bytes.Length) { throw 'Committed evidence size changed.' }
+            return
+        }
+        if ($end.Exists -or [IO.File]::Exists($path)) { continue }
+        try {
+            $file=[IO.File]::Open($path,'CreateNew','Write','None')
+            try { $file.Write($bytes,0,$bytes.Length); $file.Flush($true) } finally { $file.Dispose() }
+            $file=[IO.File]::Open($end.FullName,'CreateNew','Write','None')
+            try { $file.Write($marker,0,$marker.Length); $file.Flush($true) } finally { $file.Dispose() }
+            return
+        } catch [IO.IOException] {
+            if ($i -eq 7) { throw }
+            Start-Sleep -Seconds 1
+        }
+    }
+    throw 'Receipt transfer attempts exhausted.'
+}
+
+# An idle one-minute probe must not block setup. Do not execute based on
+# this hint. The locked mailbox reads and checks the current pointer again.
+function Test-HpcPendingMailbox($Cluster,$Root) {
+    $node=$env:COMPUTERNAME
+    if ($node -notin (@($Cluster.Head)+$Cluster.Computes)) { throw 'Unexpected node.' }
+    $path=[IO.Path]::Combine($Cluster.Exchange,'Orders',$node,'command.json')
+    if (![IO.File]::Exists($path)) { return $false }
+    $id=(Read-HpcJson $path).Id
+    if ($id -isnot [string] -or $id -cnotmatch '\A[a-f0-9]{32}\z') { throw 'Invalid mailbox ID.' }
+    if (![IO.File]::Exists((Join-Path $Root "$id.json"))) { return $true }
+    $proof=[IO.Path]::Combine($Cluster.Exchange,'Evidence',$node,"$id.json")
+    for ($i=0; $i -lt 8; $i++) {
+        $file=if ($i) { "$proof.$i" } else { $proof }
+        $marker=[IO.FileInfo]::new("$file.complete")
+        if ($marker.Exists -and $marker.Length -eq 73 -and [IO.File]::Exists($file)) { return $false }
+    }
+    $true
+}
+
 function Invoke-HpcOperation {
     param($Cluster,$Order,$Root,$Content,$Operations,$SequenceId,$DeploymentId,$Phase)
     $id = $Order.Id
@@ -180,7 +247,7 @@ function Invoke-HpcOperation {
         throw 'Unsafe evidence.'
     }
     Write-HpcOnce $localProof $record
-    Write-HpcOnce $proof $record
+    Send-HpcReceipt $localProof $proof
 }
 
 # The only writable pointer lives under the existing operator ACL. It selects
@@ -201,7 +268,7 @@ function Invoke-HpcMailbox($Cluster,$Revision,$Root,$Operations) {
         throw 'Unexpected direct command.'
     }
     $proof = [IO.Path]::Combine($Cluster.Exchange,'Evidence',$node,"$id.json")
-    if ([IO.File]::Exists($proof)) { return }
+    if ([IO.File]::Exists($proof) -and ![IO.File]::Exists((Join-Path $Root "$id.json"))) { throw 'Orphaned remote receipt.' }
     $path = [IO.Path]::Combine($orders,"$id.cms")
     if ((Get-HpcDigest $path) -cne $command.OrderSha256) { throw 'Unexpected CMS command.' }
     $order = Read-HpcOrder $Cluster $id
@@ -215,10 +282,12 @@ function Invoke-HpcMailbox($Cluster,$Revision,$Root,$Operations) {
         # Resume a lost transfer only. Never invoke the worker a second time.
         $result = Read-HpcJson $local
         if ($result.Id -cne $id -or $result.Node -ine $node -or $result.Revision -cne $Revision -or
-            $result.SequenceId -cne 'Direct' -or $result.DeploymentId -cne $id) { throw 'Unexpected local receipt.' }
-        $bytes = [IO.File]::ReadAllBytes($local)
-        $stream = [IO.File]::Open($proof,'CreateNew','Write','None')
-        try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+            $result.SequenceId -cne 'Direct' -or $result.DeploymentId -cne $id -or
+            $result.Action -cne $order.Action -or $result.GenerationId -cne $order.Generation.Id -or
+            $result.LeafSha256 -cne $order.Generation.LeafSha256 -or $result.Thumbprint -cne $order.Generation.Thumbprint) {
+            throw 'Unexpected local receipt.'
+        }
+        Send-HpcReceipt $local $proof
         return
     }
     if ($phase -eq 'Execute') {

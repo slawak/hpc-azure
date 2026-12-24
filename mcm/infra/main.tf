@@ -23,7 +23,7 @@ locals {
   }, var.run10 ? { CL01 = "10.77.0.8", OPS01 = "10.77.0.9" } : {})
   roles = merge({
     DC01  = "domain-controller"
-    CA01  = var.run10 ? "enterprise-ca" : "workgroup-ca"
+    CA01  = "workgroup-ca"
     CM01  = "primary-site"
     SQL01 = "hpc-sql"
     HN01  = "head"
@@ -40,7 +40,7 @@ locals {
     CN02  = "Standard_D4as_v7"
   }, var.run10 ? { CL01 = "Standard_D2s_v5", OPS01 = "Standard_D2s_v5" } : {})
   clients = concat(values(local.hpc_nodes), [local.nodes.SQL01], var.run10 ? [local.nodes.CL01, local.nodes.OPS01] : [])
-  members = concat(local.clients, [local.nodes.CM01], var.run10 ? [local.nodes.CA01] : [])
+  members = concat(local.clients, [local.nodes.CM01])
 }
 
 # The expiry workflow runs outside this state and outside the lab resource group.

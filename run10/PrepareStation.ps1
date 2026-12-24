@@ -9,8 +9,8 @@ function New-Run10Profiles($Policy,[string]$RunId,[long]$Now) {
         $Policy.ApproveRetireA -isnot [bool] -or !$Policy.ApproveRetireA -or
         ($Policy.Expires -isnot [int] -and $Policy.Expires -isnot [long]) -or
         $Policy.Expires -le $Now -or $Policy.Expires -gt $Now+172800 -or
-        $Policy.CA -notmatch '^CA01\.hpc\.test\\[a-z0-9][a-z0-9 ._()-]{0,127}\z' -or
-        $Policy.Template -notmatch '^[a-z0-9][a-z0-9._-]{0,63}\z' -or
+        $Policy.PSObject.Properties['CA'] -or $Policy.PSObject.Properties['Template'] -or
+        $Policy.PSObject.Properties['CsrBridgeSha256'] -or
         $Policy.SourceRoot -notmatch '^\\\\CM01\.hpc\.test\\[a-z][a-z0-9_-]+\$?\z' -or
         $Policy.SourceRoot.Split('\')[-1] -in 'HPC$','ADMIN$','IPC$','SYSVOL','NETLOGON') {
         throw 'Invalid Run 10 station authorization.'
@@ -18,11 +18,14 @@ function New-Run10Profiles($Policy,[string]$RunId,[long]$Now) {
     foreach ($field in 'CodeSigner','OrderSigner','EThumbprint') {
         if ($Policy.$field -isnot [string] -or $Policy.$field -notmatch '^[a-f0-9]{40}\z') { throw "Invalid $field." }
     }
-    foreach ($field in 'CLeaf','ELeaf','CFileSha256','CsrBridgeSha256','OrderSignerSha256') {
+    foreach ($field in 'BLeaf','CLeaf','DLeaf','ELeaf','CFileSha256','OrderSignerSha256') {
         if ($Policy.$field -isnot [string] -or $Policy.$field -cnotmatch '^[a-f0-9]{64}\z') { throw "Invalid $field." }
     }
-    if ($Policy.OrderSigner -eq $Policy.CodeSigner -or $Policy.CLeaf -eq $Policy.ELeaf -or
-        !$Policy.IssuerSha256.Count -or !$Policy.RootSha256.Count) { throw 'Missing CA or separate signing identities.' }
+    if ($Policy.OrderSigner -eq $Policy.CodeSigner -or
+        @($Policy.BLeaf,$Policy.CLeaf,$Policy.DLeaf,$Policy.ELeaf | Sort-Object -Unique).Count -ne 4 -or
+        $Policy.IssuerSha256.Count -ne 1 -or $Policy.RootSha256.Count -ne 1 -or
+        $Policy.RootSha256[0] -ine $Policy.IssuerSha256[0]) { throw 'Expected distinct leaves and one lab root.' }
+    Assert-Run10DeviceIds $Policy.DeviceIds
     $cluster=[pscustomobject][ordered]@{
         Name='HPC8364'; Domain='hpc.test'; NetBios='HPCLAB'; Head='HN01'; Computes=@('CN01','CN02')
         Management='OPS01'; SetupUser='HPCLAB\hpcsetup'; JobUser='HPCLAB\hpcjob'
@@ -42,7 +45,19 @@ function New-Run10Profiles($Policy,[string]$RunId,[long]$Now) {
     [pscustomobject]@{Cluster=$cluster; Client=$client}
 }
 
-function New-Run10SiteInventory([string]$RunId) {
+function Assert-Run10DeviceIds($DeviceIds) {
+    $values=@()
+    foreach ($node in 'HN01','CN01','CN02','OPS01','CL01','SQL01') {
+        $id=$DeviceIds.$node
+        if (($id -isnot [int] -and $id -isnot [long]) -or $id -le 0 -or $id -gt [int]::MaxValue -or $id -in $values) {
+            throw 'Invalid or duplicate validated device ID.'
+        }
+        $values+=$id
+    }
+}
+
+function New-Run10SiteInventory([string]$RunId,$DeviceIds) {
+    Assert-Run10DeviceIds $DeviceIds
     $site=[pscustomobject]@{
         SiteCode='H08'; NetbiosDomain='HPCLAB'; Provider='CM01.hpc.test'; CimProtocol='Dcom'
         DistributionPoint='CM01.hpc.test'; Devices=[pscustomobject]@{}
@@ -65,7 +80,7 @@ function New-Run10SiteInventory([string]$RunId) {
                 Start-Sleep -Seconds 15
             } while ($true)
             $id=[int]$devices[0].ResourceID
-            if ($devices[0].Name -ine $node -or $id -le 0 -or $id -in $ids.Values) { throw 'Invalid device identity.' }
+            if ($devices[0].Name -ine $node -or $id -ne $DeviceIds.$node -or $id -in $ids.Values) { throw 'Invalid device identity.' }
             $ids[$node]=$id
         }
         foreach ($node in $nodes) {
@@ -139,8 +154,7 @@ function Initialize-Run10Station {
         [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}\z')][string]$InputSha256,
         [Parameter(Mandatory)][string]$MediaPath,
         [Parameter(Mandatory)][pscredential]$SetupCredential,
-        [Parameter(Mandatory)][pscredential]$JobCredential,
-        [Parameter(Mandatory)][securestring]$CPassword
+        [Parameter(Mandatory)][pscredential]$JobCredential
     )
     Set-StrictMode -Version Latest
     $ErrorActionPreference='Stop'
@@ -154,7 +168,7 @@ function Initialize-Run10Station {
     if ((Get-HpcDigest $file) -cne $InputSha256) { throw 'Station inputs changed.' }
     $profiles=New-Run10Profiles $p $RunId ([datetimeoffset]::UtcNow.ToUnixTimeSeconds())
     if ($SetupCredential.UserName -ine $profiles.Cluster.SetupUser -or $JobCredential.UserName -ine $profiles.Cluster.JobUser -or
-        !$SetupCredential.Password.Length -or !$JobCredential.Password.Length -or !$CPassword.Length) { throw 'Invalid credentials.' }
+        !$SetupCredential.Password.Length -or !$JobCredential.Password.Length) { throw 'Invalid credentials.' }
     $root="C:\Hpc10\$RunId"
     $share="$($p.SourceRoot)\$RunId"
     Assert-HpcSourceRoot $share
@@ -180,23 +194,21 @@ function Initialize-Run10Station {
         try { if ($device.NotAfter.ToUniversalTime() -le $expiry) { throw "Short-lived recipient key for $node." } }
         finally { $device.Dispose() }
     }
-    [IO.File]::Copy("$InputDirectory\Submit-D.ps1","$root\Submit-D.ps1")
-    [IO.File]::Copy("$InputDirectory\C.pfx","$root\C.pfx")
-    if ((Get-HpcDigest "$root\Submit-D.ps1") -cne $p.CsrBridgeSha256 -or
-        (Get-HpcDigest "$root\C.pfx") -cne $p.CFileSha256) { throw 'Unapproved external inputs.' }
-    $leaf=[Security.Cryptography.X509Certificates.X509Certificate2]::new(
-        "$root\C.pfx",$CPassword,[Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)
-    try {
-        if (!$leaf.HasPrivateKey -or (Get-HpcEnvelopeSha256 $leaf) -ine $p.CLeaf) { throw 'Wrong C certificate.' }
-    } finally { $leaf.Dispose() }
+    # All keys are prepared on OPS01. Only request and response bytes cross the CA boundary.
+    foreach ($fileName in 'B.req','B.req.pk8','B.cer','B.xml','C.pfx','C.xml','D.req','D.req.pk8','D.cer','D.xml') {
+        $source=Get-Item -LiteralPath "$InputDirectory\$fileName" -Force
+        if ($source.Attributes -band [IO.FileAttributes]::ReparsePoint -or !$source.Length -or $source.Length -gt 1MB) {
+            throw 'Invalid lab handoff file.'
+        }
+        [IO.File]::Copy($source.FullName,"$root\$fileName")
+    }
+    foreach ($letter in 'B','D') {
+        $field=$letter+'Leaf'
+        if ((Get-HpcDigest "$root\$letter.cer") -cne $p.$field) { throw 'Wrong lab response.' }
+    }
+    if ((Get-HpcDigest "$root\C.pfx") -cne $p.CFileSha256) { throw 'Unapproved lab PFX.' }
     Export-Clixml -InputObject $SetupCredential -LiteralPath "$root\Setup.xml" -NoClobber
     Export-Clixml -InputObject $JobCredential -LiteralPath "$root\Job.xml" -NoClobber
-    Export-Clixml -InputObject $CPassword -LiteralPath "$root\C.xml" -NoClobber
-    foreach ($letter in 'B','D') {
-        $key=New-Run10KeyPassword
-        try { Export-Clixml -InputObject $key -LiteralPath "$root\$letter.xml" -NoClobber }
-        finally { $key.Dispose() }
-    }
     Write-HpcOnce "$root\Cluster.json" $profiles.Cluster
     Write-HpcOnce "$root\Client.json" $profiles.Client
     $build="$PSScriptRoot\..\sccm\Build.ps1"
@@ -210,17 +222,17 @@ function Initialize-Run10Station {
         (Get-HpcDigest "$root\Cluster.json") -cne (Get-HpcDigest "$share\Server\Management\Cluster.json") -or
         (Get-HpcDigest "$root\Client.json") -cne $client.ProfileSha256) { throw 'Publication differs from station.' }
     $probeHash=New-Run10ProbeBundle $root $share $RunId $client $p.CodeSigner
-    $sites=New-Run10SiteInventory $RunId
-    $hashes=[ordered]@{CsrBridge=$p.CsrBridgeSha256; ClientRelease=$client.ReleaseSha256; UserCheck=$client.UserCheckSha256; ClientApproval=$probeHash}
+    $sites=New-Run10SiteInventory $RunId $p.DeviceIds
+    $hashes=[ordered]@{CFile=$p.CFileSha256; ClientRelease=$client.ReleaseSha256; UserCheck=$client.UserCheckSha256; ClientApproval=$probeHash}
     foreach ($name in 'Site','ClientSite') { Write-HpcOnce "$root\$name.json" $sites.$name }
     foreach ($name in 'Cluster','Site','ClientSite','Release','Client') { $hashes[$name]=Get-HpcDigest "$root\$name.json" }
     Write-HpcOnce "$root\Approved.json" ([ordered]@{
         RunId=$RunId; Expires=$p.Expires; ApproveRetireA=$true; InputSha256=$InputSha256; Hashes=$hashes
         ServerSource=$server.Path; ClientSource=$client.Path; OrderSigner=$p.OrderSigner
-        CA=$p.CA; Template=$p.Template; CLeaf=$p.CLeaf; EThumbprint=$p.EThumbprint; ELeaf=$p.ELeaf
+        BLeaf=$p.BLeaf; CLeaf=$p.CLeaf; DLeaf=$p.DLeaf; EThumbprint=$p.EThumbprint; ELeaf=$p.ELeaf
     })
     [pscustomobject]@{
-        ready=$true; RunId=$RunId; ClusterSha256=$hashes.Cluster; ApprovalSha256=Get-HpcDigest "$root\Approved.json"
+        ready=$true; RunId=$RunId; ReleaseSha256=$hashes.Release; ClusterSha256=$hashes.Cluster; ApprovalSha256=Get-HpcDigest "$root\Approved.json"
         UserCheckSha256=$client.UserCheckSha256; ClientProfileSha256=$client.ProfileSha256; ClientApprovalSha256=$probeHash
     }
 }

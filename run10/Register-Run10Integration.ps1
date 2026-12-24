@@ -2,7 +2,7 @@
 # Trusted operator checkout, after Prepare, before starting the sole agent.
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [Parameter(Mandatory)][string]$ModulePath,
+    [string]$ModulePath,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}\z')][string]$ModuleSha256,
     [Parameter(Mandatory)][string]$ConfirmLab,
     [switch]$RetireSelfSignedA,[switch]$IsolatedFailureTests,[switch]$DestroyOnExit
@@ -21,7 +21,12 @@ $m=Read-OperatorJson $paths.Manifest
 Assert-McmAgentManifest $m
 Assert-Run10Budget $m 10A
 if ($ConfirmLab -cne $m.labId) { throw 'Wrong target.' }
-$file=Get-OperatorPath $ModulePath -OutsideGit
+if ($ModulePath) { $file=Get-OperatorPath $ModulePath -OutsideGit }
+else {
+    $file=Get-OperatorPath "$PSScriptRoot/LabIntegration.ps1"
+    $pins=Get-McmPinSet "$PSScriptRoot/../mcm/agent/sandbox/Mcm.files.json"
+    if ($ModuleSha256 -ine $pins['run10/LabIntegration.ps1']) { throw 'Review the pinned lab integration.' }
+}
 $expected=$ModuleSha256.ToUpperInvariant()
 if ((Get-FileHash -LiteralPath $file).Hash -cne $expected) { throw 'Unexpected site adapter.' }
 $errors=$null

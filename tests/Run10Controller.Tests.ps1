@@ -12,6 +12,10 @@ $now=[datetimeoffset]::UtcNow.ToUnixTimeSeconds()
 $m=@{run10=$true;expiresUnix=$now+172800;expiresUtc=$now+171900;mediaUntil=$now+36000
     estimatedHourlyUsd=2;remainingUsd=110;runId=('c'*32);labId='hpcmcm08-01234567'}
 Assert-Run10Budget $m 10A $now
+foreach ($minutes in 119,120,121,209) {
+    Assert-Blocked { Assert-Run10Budget $m 10E ($m.expiresUtc-$minutes*60) -Step } 'fit'
+}
+Assert-Run10Budget $m 10E ($m.expiresUtc-210*60) -Step
 Assert-Blocked { Assert-Run10Budget $m 10A ($now+5*3600) } 'fit'
 Assert-Blocked { Assert-Run10Budget $m 10D ($now+32*3600) } 'fit'
 Assert-Blocked { Assert-Run10Budget $m 10E ($now+46*3600) -Step } 'fit'
@@ -43,11 +47,21 @@ function Save-TestProof($Path,$Content) {
     Assert-OperatorPrivate $Path
 }
 function Save-McmProgress($Context) { }
+function Read-OperatorJson($Path) {
+    if ($Path -like '*/10A/LabPki.json') {
+        $leaves=@{}
+        foreach ($g in $generations.Keys) { $leaves[$g]=$generations[$g].LeafSha256 }
+        return @{RunId=$m.runId;RootSha256='b'*64;Leaves=$leaves}
+    }
+    Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json -AsHashtable
+}
 function Save-Run10Record($Context,$Name,$Content) { $records[$Name]=$Content }
 function Assert-McmAgentBoundary($Manifest) { $events.Add('Boundary') }
 function Initialize-McmDirectory($Context) { $events.Add('Directory') }
 function Initialize-Run10Databases($Context) { $events.Add('SQL') }
 function Initialize-McmAgentSite($Context) { $events.Add('Site') }
+function Save-Run10PlanArchive($Context,$Record) { $events.Add("Archived-$($Record.Number)") }
+function Wait-Run10Observer($Context,$Name) { $records["Log-$Name"] }
 function Save-Run10Snapshot($Context,$Phase) { $events.Add("Snapshot-$Phase") }
 function Protect-LabPayload($PublicDer,$Values) {
     if ($PublicDer -cne $Values.Node -or $Values.RunId -cne $m.runId -or $Values.Approval -cne ('e'*64)) { throw 'Wrong key.' }
@@ -89,14 +103,18 @@ function Invoke-McmRemote($Context,$Node,$Action,$Payload) {
         $g=$generations[$row.Target]
         $plan=New-HpcPlan $cluster $release $row.Mode $g $old -Hours $row.Hours
         $plans.Add($i,$plan)
-        return @{ready=$true;Id=$plan.Id;Hash=$plan.Id+$plan.Id;Steps=$plan.Steps.Count;Leaf=$g.LeafSha256;Thumbprint=$g.Thumbprint}
+        return @{ready=$true;Id=$plan.Id;Hash=$plan.Id+$plan.Id;Steps=$plan.Steps.Count;Expires=$plan.Expires;Leaf=$g.LeafSha256;Thumbprint=$g.Thumbprint}
     }
     $plan=$plans[$i]
     if ($Payload.PlanSha256 -cne ($plan.Id+$plan.Id)) { throw 'Unapproved hash.' }
+    if ($i -eq 1 -and $Payload.Through -le 3 -and !$Payload['ContinueStage']) {
+        $events.Add("First-$($Payload.Through)")
+        return @{ready=$true;Pending=$true;Confirmed=$Payload.Through-1;Complete=$false;Jobs=@()}
+    }
     $counts.operations++
     $end=$Payload.Through -eq $plan.Steps.Count
     $ids=@(if ($end -and $plan.Mode -ne 'Stage') { 1..5 | ForEach-Object { $counts.job++; $counts.job } })
-    @{ready=$true;Complete=$end;Confirmed=$Payload.Through;Jobs=$ids}
+    @{ready=$true;Pending=$false;Complete=$end;Confirmed=$Payload.Through;Jobs=$ids}
 }
 function Invoke-Run10ClientCheck($Context,$Generation,$Thumbprint) {
     $events.Add("Client-$Generation")
@@ -109,24 +127,25 @@ function Invoke-Run10ClientCheck($Context,$Generation,$Thumbprint) {
         [pscustomobject]@{JobId=$counts.job;Tasks=$rows;Scenario=@('Pinned','Pinned','Automatic','Multi','Sweep')[$i];State='Finished'}
     })
     @{ready=$true;RunId=$m.runId;Generation=$Generation;Thumbprint=$Thumbprint;Client='CL01';Head='HN01'
-        Chain='Online';SqlProbe='Timeout';LeafSha256=$Context.Leaves[$Generation]
+        Chain='Online';Peer=@{Chain='Online';LeafSha256=$Context.Leaves[$Generation];RootSha256='b'*64};SqlProbe='Timeout';LeafSha256=$Context.Leaves[$Generation]
         Account='HPCLAB\hpcsubmit';DeniedAccount='HPCLAB\hpcdenied';Denied=$true;SchedulerCode=-2147220981
         Jobs=5;Tasks=43;Reports=$reports;JobIds=@($reports.JobId)}
 }
 $hooks=@{
-    'Initialize-Run10Dependencies'={param($Context) @{ready=$true;RunId=$m.runId;ApprovalSha256='d'*64;ClusterSha256='a'*64;ClientApprovalSha256='e'*64}}
+    'Initialize-Run10Dependencies'={param($Context) @{ready=$true;RunId=$m.runId;ApprovalSha256='d'*64;ClusterSha256='a'*64;ReleaseSha256='c'*64;ClientApprovalSha256='e'*64}}
     'Invoke-Run10Trial'={param($Context,$Name)
         if ('Snapshot-10D' -notin $events) { throw 'Unsafe fault order.' }
         $events.Add("Trial-$Name")
         $path="$($Context.Results)/Proof-$Name.json"
-        $data=@{RunId=$m.runId;Name=$Name;FixtureId='7'*32;LogSha256='e'*64;Observed=Get-Run10Observation $Name}
+        $data=@{RunId=$m.runId;Name=$Name;FixtureId='7'*32;LogSha256=([guid]::NewGuid().ToString('N')*2);Observed=Get-Run10Observation $Name}
+        $records["Log-$Name"]=$data
         Save-TestProof $path ($data|ConvertTo-Json)
         @{ready=$true;RunId=$m.runId;Isolated=$true;Name=$Name;Outcome=(Get-Run10Trials)[$Name]
             EvidenceSha256=(Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()}
     }
 }
 $ctx=@{Manifest=$m;Integration=$hooks;Results='fake';Record='fake';Credentials=@{hpcsubmit_password='S';hpcdenied_password='D';setup_password='V'}
-    State=@{Done=@();Transport=@{HN01=@{Pin='HN01';Der='HN01'};CL01=@{Pin='CL01';Der='CL01'}}};Leaves=@{};Clients='';ClientTasks=0
+    LabRoot='b'*64;State=@{Finished=@();Done=@();Transport=@{HN01=@{Pin='HN01';Der='HN01'};CL01=@{Pin='CL01';Der='CL01'}}};Leaves=@{};Clients='';ClientTasks=0
     Jobs=[Collections.Generic.HashSet[int]]::new();Plans=[Collections.Generic.List[object]]::new()}
 $ctx.Results=Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
 New-OperatorDirectory $ctx.Results
@@ -144,7 +163,7 @@ try {
     }
 } finally { [IO.Directory]::Delete($ctx.Results,$true) }
 $ctx.Results='fake'
-if ($counts.operations -ne 164 -or $ctx.Jobs.Count -ne 65 -or $ctx.Clients -cne 'BCDE' -or $ctx.ClientTasks -ne 172 -or
+if (($events -like 'Archived-*').Count -ne 13 -or ($events -like 'First-*').Count -ne 3 -or $counts.operations -ne 164 -or $ctx.Jobs.Count -ne 65 -or $ctx.Clients -cne 'BCDE' -or $ctx.ClientTasks -ne 172 -or
     ($events -like 'Snapshot-*').Count -ne 5 -or ($events -like 'Trial-*').Count -ne 13 -or
     $events[-1] -cne 'Snapshot-10E') { throw 'Run 10 counts or ordering.' }
 if (($events -join ',') -cnotlike '*,Share-Open,Share-Seal,Share-Exchange,Probe-CL01,Probe-HN01,Snapshot-10A,*') {
@@ -157,6 +176,8 @@ Assert-Blocked { Invoke-Run10ClientAcceptance $ctx E } 'generation'
 Assert-Blocked { Invoke-Run10Plan $ctx @(Get-Run10Schedule)[0] } 'sequence'
 function Get-Run10Integration($Paths,$Manifest) { @{'Test-Run10Dependencies'={@{ready=$true}}} }
 function Assert-McmMedia { }
+function Assert-Run10Media { }
+function Read-OperatorJson { @{} }
 function New-OperatorDirectory { }
 function Write-LocalHpcFile($Path,$Content) { $records[$Path]=$Content }
 function Invoke-McmTerraform($Paths,$Manifest,$Action) {
@@ -164,10 +185,10 @@ function Invoke-McmTerraform($Paths,$Manifest,$Action) {
     if ($Action -eq 'Apply') { throw 'Interrupted apply.' }
 }
 $events.Clear()
-Assert-Blocked { Invoke-Run10Lab @{Work='fake'} $m } 'Interrupted apply'
+Assert-Blocked { Invoke-Run10Lab @{Work='fake';Media='fake'} $m } 'Interrupted apply'
 if (($events -join ',') -cne 'Plan,Apply,Boundary,Destroy') { throw 'Missing controlled teardown after failure.' }
 $events.Clear()
 function Get-Run10Integration { throw 'Missing approved integration.' }
-Assert-Blocked { Invoke-Run10Lab @{Work='fake'} $m } 'approved integration'
+Assert-Blocked { Invoke-Run10Lab @{Work='fake';Media='fake'} $m } 'approved integration'
 if ($events.Count) { throw 'Terraform started despite missing prerequisites.' }
 'PASS 10A-E, 13 compiled plans, 164 steps, four client gates, 65 jobs, 13 fault gates, budget and teardown.'

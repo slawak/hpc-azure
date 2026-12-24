@@ -32,6 +32,11 @@ function Write-McmPinnedBytes([string]$Path,[byte[]]$Bytes) {
 }
 
 function Test-McmSupportPath([string]$Node,[string]$Name,[switch]$Run10) {
+    if ($Node -ceq 'CA01') {
+        return $Run10 -and $Name -cin 'run10/LabCaEngine.ps1','src/guest/RequestPolicy.ps1'
+    }
+    if ($Run10 -and $Node -cin 'CL01','HN01','CN01','CN02' -and
+        $Name -cin 'sccm/Operations/Envelope.ps1','sccm/Operations/Certificate.ps1') { return $true }
     if ($Name -cmatch '\Amcm/(site|agent/site|common|orchestration|pki|agent/rollout)/[a-zA-Z0-9.-]+\.ps1\z') {
         return $true
     }
@@ -41,7 +46,7 @@ function Test-McmSupportPath([string]$Node,[string]$Name,[switch]$Run10) {
     if ($Run10 -and $Node -cin 'CL01','HN01') { return $Name -ceq 'run10/PrepareClient.ps1' }
     return $Node -ceq 'OPS01' -and (
         $Name -cin 'run10/Station.ps1','run10/Schedule.ps1','run10/Archive.ps1','run10/PrepareStation.ps1',
-            'run10/Client.ps1','run10/ClientTransport.ps1' -or
+            'run10/Client.ps1','run10/ClientTransport.ps1','run10/LabEnrollment.ps1' -or
         $Name -cmatch '\Asccm/((Client|ConfigMgr|Management|Operations|Setup)/)?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?\.ps1\z')
 }
 
@@ -59,10 +64,11 @@ function Install-McmSupport($Request) {
         $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
         Write-McmPinnedBytes $dest ([Convert]::FromBase64String($entry.Value))
     }
+    if ($Request.Node -ceq 'CA01') { return [pscustomobject]@{ready=$true} }
     Set-Service seclogon -StartupType Automatic
     Start-Service seclogon
     $answer=@{ready=$true}
-    if ($Request.Node -in 'CM01','SQL01' -or ($run10 -and $Request.Node -in 'CL01','HN01')) {
+    if ($Request.Node -in 'CM01','SQL01' -or ($run10 -and $Request.Node -in 'CL01','HN01','OPS01')) {
         $answer.der=(Get-GuestTransport @{action='Transport';lab_id=$Request.LabId}).der
     }
     [pscustomobject]$answer
@@ -214,6 +220,12 @@ function Get-McmStationArguments($Request) {
         }
         $options.PlanSha256=$data.PlanSha256
         $options.Through=[int]$data.Through
+        if ($data.PSObject.Properties['ContinueStage']) {
+            if ($data.ContinueStage -isnot [bool] -or !$data.ContinueStage -or $data.Number -ne 1 -or $data.Through -gt 3) {
+                throw 'Invalid station stage continuation.'
+            }
+            $options.ContinueStage=$true
+        }
     }
     foreach ($field in $data.PSObject.Properties.Name) {
         if ($field -ceq 'RunId' -or $field -cnotin $options.Keys) { throw 'Unexpected station argument.' }
@@ -240,7 +252,8 @@ function Invoke-McmGuest($Request) {
     if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
         ![Environment]::Is64BitProcess -or $Request.Node -cne $env:COMPUTERNAME -or
         $Request.RunId -cnotmatch '\A[0-9a-f]{32}\z' -or
-        $Request.Node -notin 'HN01','CN01','CN02','CM01','SQL01','CL01','OPS01' -or
+        ($Request.Node -cnotin 'HN01','CN01','CN02','CM01','SQL01','CL01','OPS01' -and
+            !($Request.Node -ceq 'CA01' -and $Request.Action -cin 'Run10Authority','Run10Tools','Bootstrap' -and $Request.Identity -ceq 'SYSTEM')) -or
         ($Request.Identity -eq 'SYSTEM' -and !$principal.Identity.IsSystem) -or
         ($Request.Identity -ne 'SYSTEM' -and $principal.Identity.Name -ine $Request.Identity)) {
         throw 'Wrong MCM bootstrap target or token.'
@@ -251,6 +264,16 @@ function Invoke-McmGuest($Request) {
     $env:SMS_ADMIN_UI_PATH=[Environment]::GetEnvironmentVariable('SMS_ADMIN_UI_PATH','Machine')
     switch ($Request.Action) {
         { $_ -cin 'Run10SqlInit','Run10SqlMedia' } { Invoke-Run10DatabaseGuest $Request }
+        Run10Authority {
+            if ($Request.Node -cne 'CA01') { throw 'Wrong lab authority.' }
+            Invoke-Run10Authority $Request
+        }
+        Run10Trust { Invoke-Run10Trust $Request }
+        Run10Enrollment { Invoke-Run10Enrollment $Request }
+        Run10Tools { Install-Run10Tools $Request }
+        Run10Signers { New-Run10Signers $Request }
+        Run10Build { Start-Run10Build $Request }
+        Run10Publisher { Install-Run10Publisher $Request }
         Run10Shares {
             if ($Request.Node -cne 'CM01' -or $Request.Identity -cne 'HPCLAB\McmAdmin') { throw 'Wrong share owner.' }
             . 'C:\Program Files\Hpc08Agent\run10\PrepareShares.ps1'

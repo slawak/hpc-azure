@@ -7,6 +7,7 @@
 . "$PSScriptRoot/Archive.ps1"
 . "$PSScriptRoot/Database.ps1"
 . "$PSScriptRoot/Provision.ps1"
+. "$PSScriptRoot/Checkpoint.ps1"
 
 function Assert-Run10Budget($Manifest,[ValidateSet('10A','10B','10C','10D','10E')][string]$Phase,
     [long]$Now=[datetimeoffset]::UtcNow.ToUnixTimeSeconds(),[switch]$Step) {
@@ -17,7 +18,7 @@ function Assert-Run10Budget($Manifest,[ValidateSet('10A','10B','10C','10D','10E'
     $start=[long]$Manifest.expiresUnix-172800
     $hours=([decimal]($Now-$start))/3600
     # 6+8+6+6+8 planned upper estimates. Leave at least two hours to destroy.
-    $remaining=if ($Step) { 0 } else { @{ '10A'=34; '10B'=28; '10C'=20; '10D'=14; '10E'=8 }[$Phase] }
+    $remaining=if ($Step) { 1.5d } else { @{ '10A'=34; '10B'=28; '10C'=20; '10D'=14; '10E'=8 }[$Phase] }
     $forecast=$hours+$remaining+2
     if ($hours -lt 0 -or $forecast -gt 47.75 -or
         ($Phase -eq '10A' -and !$Step -and $Manifest.mediaUntil -lt $Now+6*3600) -or
@@ -66,11 +67,23 @@ function Invoke-Run10Plan($Context,$Rule) {
         $Context.Manifest.expiresUtc -lt [datetimeoffset]::UtcNow.AddHours($Rule.Hours+2).ToUnixTimeSeconds()) {
         throw 'Plan out of sequence or too close to teardown.'
     }
-    $issued=Invoke-Run10Station $Context @{Action='Issue';Number=$number}
-    if ($issued.Hash -cnotmatch '^[a-f0-9]{64}\z' -or $issued.Id -cnotmatch '^[a-f0-9]{32}\z' -or
+    $active=$Context.State['Current']
+    if ($active) {
+        if ($active.Number -ne $number -or $active.Through -lt 1 -or $active.Through -gt $steps) { throw 'Invalid dispatch cursor.' }
+        $issued=$active.Approval
+    } else {
+        $issued=Invoke-Run10Station $Context @{Action='Issue';Number=$number}
+    }
+    if ($issued.Expires -le [datetimeoffset]::UtcNow.ToUnixTimeSeconds()+120 -or
+        $issued.Expires -gt $Context.Manifest.expiresUtc-7200 -or $issued.Hash -cnotmatch '^[a-f0-9]{64}\z' -or $issued.Id -cnotmatch '^[a-f0-9]{32}\z' -or
         $issued.Thumbprint -notmatch '^[a-f0-9]{40}\z' -or $issued.Leaf -cnotmatch '^[a-f0-9]{64}\z' -or $issued.Steps -ne $steps -or
         @($Context.Plans | Where-Object { $_.Id -eq $issued.Id -or $_.Hash -eq $issued.Hash }).Count) {
         throw "Invalid approval for plan $number."
+    }
+    if ($Rule.Target -ne 'A') {
+        $pki=Read-OperatorJson "$($Context.Results)/10A/LabPki.json"
+        if ($pki.RunId -cne $Context.Manifest.runId -or $pki.RootSha256 -ine $Context.LabRoot -or
+            $pki.Leaves[$Rule.Target] -ine $issued.Leaf) { throw 'Certificate outside the accepted lab issuance.' }
     }
     if ($Rule.Source) {
         if ($issued.Leaf -in $Context.Leaves.Values) { throw 'Reused leaf.' }
@@ -78,45 +91,67 @@ function Invoke-Run10Plan($Context,$Rule) {
     }
     if ($issued.Leaf -cne $Context.Leaves[$Rule.Target]) { throw 'Target certificate changed.' }
     $record=[ordered]@{Id=$issued.Id;Hash=$issued.Hash;Leaf=$issued.Leaf;Thumbprint=$issued.Thumbprint;Number=$number}
-    Save-Run10Record $Context "Plan-$number" $record
+    if (!$active) {
+        $active=@{Number=$number;Through=1;Approval=$issued;Continue=$false}
+        $Context.State.Current=$active
+        Save-McmProgress $Context
+    }
     # Execute one new operation per ARM request. Each re-entry checks all
     # previous receipts and the same journal before advancing.
-    for ($i=1;$i -le $steps;$i++) {
+    $Context.Run10PlanEnd=$issued.Expires
+    for ($i=$active.Through;$i -le $steps;$i++) {
         Assert-Run10Budget $Context.Manifest $Rule.Phase -Step
-        $done=Invoke-Run10Station $Context @{Action='Dispatch';Number=$number;PlanSha256=$issued.Hash;Through=$i}
+        if (!$active.Continue) {
+            $done=Invoke-Run10Station $Context @{Action='Dispatch';Number=$number;PlanSha256=$issued.Hash;Through=$i}
+            if ($done.Pending -isnot [bool]) { throw 'Missing stage acknowledgement.' }
+            if ($done.Pending) {
+                if ($number -ne 1 -or $i -gt 3 -or $done.Confirmed -ne $i-1 -or $done.Complete -or @($done.Jobs).Count) {
+                    throw 'Unexpected split dispatch.'
+                }
+                $active.Continue=$true
+                Save-McmProgress $Context
+            }
+        }
+        if ($active.Continue) {
+            Assert-Run10Budget $Context.Manifest $Rule.Phase -Step
+            $done=Invoke-Run10Station $Context @{Action='Dispatch';Number=$number;PlanSha256=$issued.Hash;Through=$i;ContinueStage=$true}
+            if ($done.Pending -isnot [bool] -or $done.Pending) { throw 'Unfinished stage.' }
+        }
         if ($done.Confirmed -ne $i -or $done.Complete -isnot [bool] -or $done.Complete -ne ($i -eq $steps)) {
             throw 'Unexpected plan progress.'
         }
+        if ($i -lt $steps) {
+            $active.Through=$i+1
+            $active.Continue=$false
+            Save-McmProgress $Context
+        }
     }
+    $Context.Remove('Run10PlanEnd')
     $expected=if ($Rule.Mode -eq 'Stage') { 0 } else { 5 }
     if (@($done.Jobs).Count -ne $expected) { throw 'Job count mismatch.' }
     foreach ($id in $done.Jobs) {
         if ($id -notmatch '^[1-9][0-9]*\z' -or !$Context.Jobs.Add([int]$id)) { throw 'Repeated job ID.' }
     }
+    $record.JobIds=@($done.Jobs)
     $Context.Plans.Add($record)
+    Save-Run10PlanArchive $Context $record
+    Save-Run10Record $Context "Plan-$number" $record
+    $Context.State.Remove('Current')
+    Save-Run10Cursor $Context
 }
 
 function Save-Run10Snapshot($Context,$Phase) {
     $target="$($Context.Results)/$Phase"
     New-OperatorDirectory $target
-    if ($Phase -eq '10D') { Export-Run10Archive $Context $target }
+    Copy-Run10PhaseEvidence $Context $Phase $target
     $summary=[ordered]@{
         RunId=$Context.Manifest.runId; Phase=$Phase; Time=[datetime]::UtcNow
-        Devices=$Context.State.Site.Ids; StationApproval=$Context.Approval
+        Devices=$Context.State.Site.Ids; StationApproval=$Context.Approval; Binding=$Context.State.Binding
+        Cluster=$Context.ClusterSha256;Release=$Context.ReleaseSha256;LabRoot=$Context.LabRoot
         Plans=@($Context.Plans.ToArray()); ClientGenerations=$Context.Clients
         Jobs=@($Context.Jobs | Sort-Object); ClientTasks=$Context.ClientTasks
     }
     Write-LocalHpcFile "$target/Summary.json" ($summary|ConvertTo-Json -Depth 8)
-    $files=@(Get-ChildItem -LiteralPath $target -Recurse -File -Force)
-    if (!$files.Count) { throw 'Missing phase evidence.' }
-    $hashes=[ordered]@{}
-    foreach ($file in $files) {
-        $path=Get-OperatorPath $file.FullName
-        if ($file.Extension -cnotin '.json','.command','.intent','.assignment','.done','.csv' -or !$file.Length) {
-            throw 'Only nonempty, sanitized phase evidence may be exported.'
-        }
-        $hashes[[IO.Path]::GetRelativePath($target,$path)]=(Get-FileHash -LiteralPath $path).Hash
-    }
     if ($Phase -eq '10D') {
         $options=@{
             ClusterPath="$target/Cluster.json"; ReleasePath="$target/Release.json"; JournalRoot="$target/State"
@@ -130,14 +165,20 @@ function Save-Run10Snapshot($Context,$Phase) {
             $Context.Jobs.Count -ne 65 -or $Context.ClientTasks -ne 172 -or $Context.Clients -cne 'BCDE') {
             throw 'Regular acceptance incomplete. Fault injection prohibited.'
         }
-        Save-Run10Record $Context Cluster $check
+        Assert-Run10JobSet $Context $check $target
+        Write-LocalHpcFile "$target/ClusterAcceptance.json" ($check|ConvertTo-Json -Depth 10)
     }
-    Save-Run10Record $Context "Accepted-$Phase" @{runId=$Context.Manifest.runId;files=$hashes;utc=[datetime]::UtcNow}
+    $hashes=Get-Run10Files $target
+    Save-Run10Record $Context "Accepted-$Phase" @{runId=$Context.Manifest.runId;phase=$Phase;files=$hashes;utc=[datetime]::UtcNow}
+    $pin=(Get-FileHash -LiteralPath "$($Context.Results)/Accepted-$Phase.json").Hash.ToLowerInvariant()
+    $null=Wait-Run10Observer $Context $Phase $pin
+    $null=Assert-Run10Snapshot $Context.Results $Phase $Context.Manifest.runId $pin
 }
 
 function Invoke-Run10Phases($Context) {
     $schedule=@(Get-Run10Schedule)
     foreach ($phase in '10A','10B','10C','10D','10E') {
+        if ($phase -cin $Context.State.Finished) { continue }
         Assert-Run10Budget $Context.Manifest $phase
         Assert-McmAgentBoundary $Context.Manifest
         Write-Host "Starting $phase"
@@ -150,15 +191,22 @@ function Invoke-Run10Phases($Context) {
                 Initialize-Run10Workstations $Context
             }
             '10B' {
+                if ($Context.State['ServerPublication']) { break }
                 $publication=Invoke-Run10Station $Context @{Action='Publish'}
                 if ($publication.Digest -cnotmatch '^[a-f0-9]{64}\z') { throw 'Missing server publication digest.' }
                 Save-Run10Record $Context ServerPublication @{sha256=$publication.Digest}
+                $Context.State.ServerPublication=$publication.Digest
+                Save-McmProgress $Context
             }
             '10C' {
-                $client=Invoke-Run10Station $Context @{Action='Client'}
-                if ($client.Digest -cnotmatch '^[a-f0-9]{64}\z') { throw 'Missing client publication digest.' }
-                Save-Run10Record $Context ClientPublication @{sha256=$client.Digest}
-                Invoke-Run10ClientAcceptance $Context B
+                if (!$Context.State['ClientPublication']) {
+                    $client=Invoke-Run10Station $Context @{Action='Client'}
+                    if ($client.Digest -cnotmatch '^[a-f0-9]{64}\z') { throw 'Missing client publication digest.' }
+                    Save-Run10Record $Context ClientPublication @{sha256=$client.Digest}
+                    $Context.State.ClientPublication=$client.Digest
+                    Save-McmProgress $Context
+                }
+                if (!$Context.Clients) { Invoke-Run10ClientAcceptance $Context B }
             }
             '10E' {
                 $trials=Get-Run10Trials
@@ -170,40 +218,54 @@ function Invoke-Run10Phases($Context) {
             }
         }
         foreach ($rule in $schedule | Where-Object Phase -eq $phase) {
-            Invoke-Run10Plan $Context $rule
-            if ($rule.Number -in 7,10,12) { Invoke-Run10ClientAcceptance $Context $rule.Target }
+            if ($rule.Number -gt $Context.Plans.Count) { Invoke-Run10Plan $Context $rule }
+            if ($rule.Number -in 7,10,12 -and !$Context.Clients.Contains($rule.Target)) { Invoke-Run10ClientAcceptance $Context $rule.Target }
         }
         Save-Run10Snapshot $Context $phase
+        $Context.State.Finished+=@($phase)
+        Save-Run10Cursor $Context
     }
 }
 
 function Invoke-Run10Lab($Paths,$Manifest) {
-    Assert-Run10Budget $Manifest 10A
+    $results="$($Paths.Work)/results-10"
+    $resume=[IO.Directory]::Exists($results)
+    if ($resume) {
+        Assert-OperatorPrivate $results
+        if ([IO.File]::Exists("$results/destroyed.json") -or ![IO.File]::Exists("$results/Accepted-10A.json")) {
+            throw 'No completed 10A checkpoint or already destroyed. Use controlled cleanup.'
+        }
+        Assert-Run10Budget $Manifest 10B -Step
+    } else { Assert-Run10Budget $Manifest 10A }
     $integration=Get-Run10Integration $Paths $Manifest
-    Assert-McmMedia $Paths (Get-McmMediaDeadline $Manifest)
+    if (!$resume) {
+        Assert-McmMedia $Paths (Get-McmMediaDeadline $Manifest)
+        Assert-Run10Media (Read-OperatorJson $Paths.Media) $Manifest
+    }
     $preflight=& $integration['Test-Run10Dependencies'] -Manifest $Manifest -Paths $Paths
     Assert-McmOk $preflight
-    $results="$($Paths.Work)/results-10"
-    New-OperatorDirectory $results
+    if (!$resume) { New-OperatorDirectory $results }
     $tf=@{Paths=$Paths;Manifest=$Manifest}
-    Invoke-McmTerraform @tf -Action Plan
+    if (!$resume) { Invoke-McmTerraform @tf -Action Plan }
     $ctx=$null
     try {
-        Invoke-McmTerraform @tf -Action Apply
+        if ($resume) { Invoke-McmTerraform @tf -Action Verify }
+        else { Invoke-McmTerraform @tf -Action Apply }
         $inventory=Get-Content -Raw -LiteralPath $Paths.Inventory | ConvertFrom-Json
         $lab=$inventory.lab.value
         Assert-McmInventory $lab -Run10
         if ($lab.subscription_id -ne $Manifest.subscriptionId -or $lab.lab_id -cne $Manifest.labId -or
             !$inventory.credentials.sensitive) { throw 'Wrong Run 10 inventory.' }
         $ctx=@{
-            Manifest=$Manifest; Paths=$Paths; Lab=$lab; Integration=$integration; Results=$results
+            Manifest=$Manifest; Paths=$Paths; Lab=$lab; Integration=$integration; Results=$results; FixtureId=$preflight.FixtureId
             Media=Read-OperatorJson $Paths.Media; Credentials=$inventory.credentials.value
             Record="$($Paths.Work)/workflow.json"; Leaves=@{}; Clients=''; ClientTasks=0
             Jobs=[Collections.Generic.HashSet[int]]::new(); Plans=[Collections.Generic.List[object]]::new()
             State=@{Binding=Get-McmDomainBinding $lab $Manifest.runId;Run10Deadline=$Manifest.expiresUtc
-                Done=@();Transport=@{};SqlOpen=$false;Site=@{};Boot=@{}}
+                Done=@();Transport=@{};SqlOpen=$false;Site=@{};Boot=@{};Finished=@()}
         }
-        Save-McmProgress $ctx
+        if ($resume) { Restore-Run10Cursor $ctx }
+        else { Save-McmProgress $ctx }
         Invoke-Run10Phases $ctx
     } finally {
         try {
@@ -223,7 +285,8 @@ function Invoke-Run10ClientAcceptance($Context,[ValidateSet('B','C','D','E')]$Ge
         $record.Number -ne @{B=5;C=7;D=10;E=12}[$Generation]) { throw 'Wrong active generation for CL01.' }
     $result=Invoke-Run10ClientCheck -Context $Context -Generation $Generation -Thumbprint $record.Thumbprint
     if (!$result -or $result -is [array] -or $result.Chain -cne "Online" -or $result.SqlProbe -cne "Timeout" -or
-        $result.LeafSha256 -ine $record.Leaf -or $result.RunId -cne $Context.Manifest.runId -or
+        $result.Peer.Chain -cne 'Online' -or $result.Peer.LeafSha256 -ine $record.Leaf -or
+        $result.Peer.RootSha256 -ine $Context.LabRoot -or $result.LeafSha256 -ine $record.Leaf -or $result.RunId -cne $Context.Manifest.runId -or
         $result.Client -cne 'CL01' -or $result.Head -cne 'HN01' -or $result.Generation -cne $Generation -or
         $result.Thumbprint -ine $record.Thumbprint -or $result.Denied -isnot [bool] -or !$result.Denied -or
         $result.Account -ine 'HPCLAB\hpcsubmit' -or $result.DeniedAccount -ine 'HPCLAB\hpcdenied' -or
@@ -244,4 +307,5 @@ function Invoke-Run10ClientAcceptance($Context,[ValidateSet('B','C','D','E')]$Ge
     }
     Save-Run10Record $Context "Client-$Generation" $result
     $Context.Clients+=$Generation
+    Save-Run10Cursor $Context
 }

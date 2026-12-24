@@ -70,7 +70,7 @@ function Invoke-McmBootstrap($Context,$Node) {
     if ($run10) { $payload.Run10=$true }
     $answer=Invoke-McmRemote $Context $Node Bootstrap $payload
     Assert-McmOk $answer
-    if ($Node -in 'CM01','SQL01' -or ($run10 -and $Node -in 'CL01','HN01')) {
+    if ($Node -in 'CM01','SQL01' -or ($run10 -and $Node -in 'CL01','HN01','OPS01')) {
         $domain=Get-Content -Raw -LiteralPath "$($Context.Paths.Runtime)/state.json" | ConvertFrom-Json -AsHashtable
         $cert=[Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($answer.der))
         try {
@@ -112,7 +112,7 @@ function Invoke-McmSiteStep($Context,$Node,$Action,$Payload) {
 
 function Get-McmSiteSchedule {
     param([switch]$Run10)
-    if ($Run10) { 'CL01/Bootstrap','OPS01/Bootstrap' }
+    if ($Run10) { 'CL01/Bootstrap','OPS01/Bootstrap','CA01/Bootstrap' }
     foreach ($hostName in 'CM01','SQL01','HN01','CN01','CN02') { "$hostName/Bootstrap" }
     'CM01/Media/Sql','SQL01/Media/Sql','SQL01/Media/SqlModule','CM01/Media/Prerequisites'
     'SQL01/Sql','CM01/Sql','SQL01/SqlTls','HN01/PinSqlTls'
@@ -127,7 +127,7 @@ function Get-McmSiteSchedule {
 function Initialize-McmAgentSite($Context) {
     $media=$Context.Media
     $site=$Context.State.Site
-    $online=$media.Schema -eq 2
+    $online=$media.Schema -eq 2 -or ($media.Schema -eq 3 -and $media.VmEvaluation)
     if ($online -and !$site['Trees']) { $site.Trees=@{} }
     $run10=[bool]$Context.State['Run10Deadline']
     foreach ($key in Get-McmSiteSchedule -Run10:$run10) {
@@ -290,9 +290,39 @@ function Revoke-McmSql($Context) {
             Write-Warning 'SQL grant returned an error. Checking removal now.'
         }
     }
+    if ($Context.Manifest['run10'] -and (Test-McmPending $Context SQL01 Run10SqlInit)) {
+        try {
+            $null=Invoke-McmRemote $Context SQL01 Run10SqlInit @{} -PollOnly
+        } catch {
+            if (Test-McmPending $Context SQL01 Run10SqlInit) { throw }
+            Write-Warning 'SQL initialization returned an error. Checking removal now.'
+        }
+    }
+    # RevokeSqlInit verifies effective membership on SQL01 using a fresh
+    # connection. A pending revoke is polled under its original command ID.
     $null=Invoke-McmSiteStep $Context SQL01 RevokeSqlInit @{}
     $Context.State.SqlOpen=$false
     Save-McmProgress $Context
+}
+
+# Restore just enough context to revoke the fixed grant after a hard crash.
+# Media access may already have expired. Never open a grant or run SQL setup here.
+function Restore-Run10Sql($Paths,$Manifest) {
+    if (!$Manifest['run10']) { throw 'Run 10 recovery only.' }
+    $record=Join-Path $Paths.Work 'workflow.json'
+    $state=Read-OperatorJson $record
+    if ($state.SqlOpen -isnot [bool]) { throw 'Missing grant state.' }
+    if (!$state.SqlOpen) { return }
+    Assert-OperatorPrivate $Paths.Inventory
+    $tf=Get-Content -Raw -LiteralPath $Paths.Inventory | ConvertFrom-Json
+    $lab=$tf.lab.value
+    Assert-McmInventory $lab -Run10
+    if ($lab.subscription_id -ne $Manifest.subscriptionId -or $lab.lab_id -cne $Manifest.labId -or
+        $tf.credentials.sensitive -ne $true -or $state.Binding -cne (Get-McmDomainBinding $lab $Manifest.runId) -or
+        $state.Run10Deadline -ne $Manifest.expiresUtc -or $state.Boot['SQL01/RevokeSqlInit']) {
+        throw 'Unbound Run 10 SQL recovery.'
+    }
+    Revoke-McmSql @{Paths=$Paths;Manifest=$Manifest;Lab=$lab;State=$state;Credentials=$tf.credentials.value;Record=$record}
 }
 
 function Invoke-McmDeployment($Context,[string]$Through) {

@@ -9,7 +9,7 @@ $ErrorActionPreference='Stop'
 
 $files=Get-McmSupportFiles OPS01
 foreach ($required in 'run10/Station.ps1','run10/Schedule.ps1','run10/Archive.ps1','run10/PrepareStation.ps1',
-    'run10/Client.ps1','run10/ClientTransport.ps1','sccm/Operations/Invoke-Command.ps1',
+    'run10/Client.ps1','run10/ClientTransport.ps1','run10/LabEnrollment.ps1','sccm/Operations/Invoke-Command.ps1',
     'sccm/ConfigMgr/Rollout.ps1','sccm/Management/Hpc.Pki.ps1','sccm/Client/Access.ps1','sccm/Build.ps1') {
     if (!$files.Contains($required)) { throw "Missing $required." }
     $bytes=[Convert]::FromBase64String($files[$required])
@@ -21,18 +21,21 @@ foreach ($name in $files.Keys) {
     if (!(Test-McmSupportPath OPS01 $name)) { throw "Rejected prescribed path $name." }
     if ($name -notlike 'mcm/*' -and (Test-McmSupportPath CL01 $name)) { throw 'Scope expansion.' }
 }
+$trustFiles='sccm/Operations/Envelope.ps1','sccm/Operations/Certificate.ps1'
 $support=@{
     CM01=@('run10/PrepareShares.ps1','sccm/Common.ps1','sccm/ConfigMgr/Initialize-Exchange.ps1')
-    CL01=@('run10/PrepareClient.ps1')
-    HN01=@('run10/PrepareClient.ps1')
+    CL01=$trustFiles+'run10/PrepareClient.ps1'
+    HN01=$trustFiles+'run10/PrepareClient.ps1'
     SQL01=@()
-    CN01=@()
+    CN01=$trustFiles
+    CN02=$trustFiles
+    CA01=@('run10/LabCaEngine.ps1','src/guest/RequestPolicy.ps1')
 }
 foreach ($hostName in $support.Keys) {
     $expected=$support[$hostName]
     $staged=Get-McmSupportFiles $hostName -Run10
-    $legacy=Get-McmSupportFiles $hostName
-    foreach ($path in ($support.CM01+$support.CL01+'run10/Station.ps1')) {
+    $legacy=if ($hostName -eq 'CA01') { @{} } else { Get-McmSupportFiles $hostName }
+    foreach ($path in ($support.CM01+$support.CL01+$support.CA01+'run10/Station.ps1')) {
         $allowed=$path -cin $expected
         if ($legacy.Contains($path) -or (Test-McmSupportPath $hostName $path) -or
             ($staged.Contains($path) -ne $allowed) -or ((Test-McmSupportPath $hostName $path -Run10) -ne $allowed)) {
@@ -42,6 +45,15 @@ foreach ($hostName in $support.Keys) {
             (Get-FileHash "$PSScriptRoot/../../$path").Hash) { throw 'Changed support bytes.' }
     }
     $null=[scriptblock]::Create((New-McmGuestSource @{Action='Bootstrap';Payload=@{Files=$staged;Run10=$true}}))
+}
+if ((Get-McmSupportFiles CA01 -Run10).Count -ne 2) { throw 'Unexpected site payload on CA01.' }
+Assert-Blocked { Get-McmSupportFiles CA01 } 'isolated'
+foreach ($action in 'Run10Authority','Run10Tools','Run10Signers','Run10Enrollment','Run10Trust','Run10Publisher','Run10Build') {
+    $null=[scriptblock]::Create((New-McmGuestSource @{Action=$action;Payload=@{}}))
+    $target=if ($action -in 'Run10Authority','Run10Tools') { 'CA01' } else { 'OPS01' }
+    $identity=if ($action -in 'Run10Build','Run10Signers','Run10Enrollment') { 'HPCLAB\McmAdmin' } else { 'SYSTEM' }
+    if ((Get-McmRemoteIdentity $target $action) -cne $identity) { throw 'Wrong lab identity.' }
+    Assert-Blocked { Get-McmRemoteIdentity SQL01 $action } 'authorized'
 }
 foreach ($bad in 'sccm/../evil.ps1','sccm/tests/sample.ps1','sccm/Client/probe.ps1.exe',
     'run10/Agent.ps1','run10/Station.ps1:x','../sccm/Build.ps1') {
@@ -92,7 +104,7 @@ try {
     $ctx=@{Lab=$lab;Paths=@{Work=$work};Credentials=@{mcm_admin_password=[guid]::NewGuid().ToString()}
         Manifest=@{run10=$true;labId=$lab.lab_id;subscriptionId=$lab.subscription_id
             runId=$request.RunId;expiresUtc=[datetimeoffset]::UtcNow.AddHours(12).ToUnixTimeSeconds()}}
-    $state=@{puts=0;deletes=0}
+    $state=@{puts=0;deletes=0;polls=0;missing=$false}
     function Start-Sleep($Seconds) { }
     function Invoke-LabArm {
         param($Method,$Uri,$Subscription,$Body,[switch]$AllowMissing)
@@ -109,6 +121,9 @@ try {
             throw 'Lost station reply'
         }
         if ($Method -eq 'DELETE') { $state.deletes++; return }
+        $state.polls++
+        if ($state.missing -or $state.polls -eq 1) { return }
+        if ($state.polls -eq 2) { throw 'Transient GET fault.' }
         $intent=Get-Content -Raw "$work/pending-OPS01.json" | ConvertFrom-Json
         $data=@{node='OPS01';action='Run10Station';id=$intent.Id;data=@{ready=$true}} | ConvertTo-Json -Compress
         $reply='MCM_RESULT:'+ [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($data))
@@ -116,9 +131,15 @@ try {
             provisioningState='Succeeded';instanceView=[pscustomobject]@{executionState='Succeeded';exitCode=0;output=$reply}
         }}
     }
-    Assert-Blocked { Invoke-McmRemote $ctx OPS01 Run10Station $payload } 'Lost station reply'
-    Assert-Blocked { Invoke-McmRemote $ctx OPS01 Run10Station @{Action='Publish'} } 'pending'
     $result=Invoke-McmRemote $ctx OPS01 Run10Station $payload
-    if (!$result.ready -or $state.puts -ne 1 -or $state.deletes -ne 1) { throw 'Duplicated station call.' }
+    if (!$result.ready -or $state.puts -ne 1 -or $state.deletes -ne 1 -or $state.polls -ne 3) {
+        throw 'Automatic reconciliation duplicated or lost the station call.'
+    }
+    $state.missing=$true
+    Assert-Blocked { Invoke-McmRemote $ctx OPS01 Run10Station $payload } 'missing'
+    Assert-Blocked { Invoke-McmRemote $ctx OPS01 Run10Station @{Action='Publish'} } 'pending'
+    $state.missing=$false
+    $result=Invoke-McmRemote $ctx OPS01 Run10Station $payload
+    if (!$result.ready -or $state.puts -ne 2 -or $state.deletes -ne 2) { throw 'Duplicated station call.' }
 } finally { [IO.Directory]::Delete($work,$true) }
 Write-Host 'PASS Run 10 station pins, target, ACL scope, arguments, VM identity and lost response recovery.'

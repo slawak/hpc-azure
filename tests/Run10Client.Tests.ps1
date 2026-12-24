@@ -32,6 +32,28 @@ function Add-HpcMember($Scheduler,$Name,$Role) {
     if ($Name -cne $script:account -or $Role -cne 'User' -or $Scheduler -cne 'HN01') { throw 'Broad permission.' }
     $script:members+=[pscustomobject]@{Name=$Name;Role=$Role}
 }
+function Get-Run10Sid($Name) { $Name }
+function Get-Run10Groups($Sam,$Sid) { 'Domain Users'; "Nested-$Sam" }
+$script:templatePrincipal='Domain Users'
+function Get-Run10TemplateAcl {
+    @{Owner=@{Value='Administrator'};DiscretionaryAcl=@(
+        @{AceQualifier='AccessAllowed';SecurityIdentifier=@{Value=$script:templatePrincipal}}
+    )}
+}
+Reject { Assert-Run10EffectiveAccess @(@{Name='Nested-hpcdenied';Role='User'}) } '*inherited*'
+Reject { Assert-Run10EffectiveAccess @(@{Name='Nested-hpcsubmit';Role='Administrator'}) } '*inherited*'
+$script:templatePrincipal='Nested-hpcdenied'
+Reject { Assert-Run10EffectiveAccess $members } '*template grant*'
+$script:templatePrincipal='Domain Users'
+$names=[Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+foreach ($node in 'HN01','CN01','CN02') {
+    $names.AddDnsName($node)
+    $names.AddDnsName("$node.hpc.test")
+}
+Assert-Run10PeerNames $names.Build().RawData
+$names.AddDnsName('other.hpc.test')
+Reject { Assert-Run10PeerNames $names.Build().RawData } '*unexpected scheduler name*'
+Reject { Assert-Run10PeerNames ([byte[]](48,0)) } '*missing scheduler DNS names*'
 Initialize-Run10ClientAccount
 Initialize-Run10ClientAccount
 if ($members.Count -ne 2) { throw 'Repeated membership grant.' }
@@ -62,7 +84,8 @@ function Get-HpcClientJobReport($Profile,$Account,$Token,$Scenario,$Computes,$Ta
     if ($row.Scenario -cne $Scenario -or $row.Name -cne "HpcClient-$Token") { throw 'Wrong reference.' }
     $row
 }
-$pair=Compress-Run10ClientResult @{Positive=@{Account=$account;Reports=$reports;SqlProbe='Timeout'};Negative=$negative}
+$peer=@{Host='HN01.hpc.test';Port=443;RootSha256='1'*64;LeafSha256='e'*64;Chain='Online'}
+$pair=Compress-Run10ClientResult @{Positive=@{Peer=$peer;Account=$account;Reports=$reports;SqlProbe='Timeout'};Negative=$negative}
 $restored=Expand-Run10ClientResult $pair
 $positive=$restored.Positive
 $review={ Confirm-Run10ClientJobs $profileData $cases $account $denied $positive $negative }
@@ -89,9 +112,48 @@ function Invoke-McmRemote($Context,$Node,$Action,$Payload) {
         return @{ready=$true;Evidence=Compress-Run10ClientResult @{ready=$true;Generation='B';Account=$script:account;Thumbprint=$script:thumb}}
     }
     if ($Payload.Evidence -cne $script:pair) { throw 'Wrong evidence.' }
-    return @{ready=$true;Evidence=Compress-Run10ClientResult @{Reports=$script:checked;Jobs=5;Tasks=43}}
+    return @{ready=$true;Evidence=Compress-Run10ClientResult @{Reports=$script:checked;Jobs=5;Tasks=43;Peer=$script:peer}}
 }
 function Assert-McmOk($Result) { if (!$Result.ready) { throw 'Unready.' } }
-$result=Invoke-Run10ClientCheck @{} B $thumb
+$result=Invoke-Run10ClientCheck @{Leaves=@{B=$peer.LeafSha256}} B $thumb
 if ($result.Reports.Count -ne 5 -or ($requests -join ',') -ne 'HN01,CL01,HN01') { throw 'Wrong transport.' }
+Reject { Invoke-Run10ClientCheck @{Leaves=@{B='d'*64}} B $thumb } '*approved peer*'
+$peer.RootSha256='f'*64
+Reject { Invoke-Run10ClientCheck @{Leaves=@{B=$peer.LeafSha256}} B $thumb } '*in transit*'
+$dir=[IO.Directory]::CreateTempSubdirectory('probe-')
+try {
+    function Get-HpcClientProbeDirectory { $dir.FullName }
+    function Read-HpcJson($Path) { [IO.File]::ReadAllText($Path) | ConvertFrom-Json }
+    $null=[IO.Directory]::CreateDirectory("$dir/HPC-ClientProbes")
+    $intent="$dir/HPC-ClientProbes/$($cases[0].Token).json"
+    $entry=@{Name="HpcClient-$($cases[0].Token)";Head='HN01';Scenario='Pinned';Target='CN01';Negative=$false}
+    [IO.File]::WriteAllText($intent,($entry | ConvertTo-Json))
+    $modes=@(foreach ($case in $cases[0..4]) { Get-Run10JobMode $case $profileData 'fixture' })
+    if ($modes[0].ContainsKey('Credential') -or ($modes.Mode -join ',') -cne 'ReadJob,Submit,Submit,Submit,Submit') {
+        throw 'Interrupted first submission was not recovered read-only.'
+    }
+    $entry.Name="HpcClient-$($cases[1].Token)"
+    [IO.File]::WriteAllText($intent,($entry | ConvertTo-Json))
+    Reject { Get-Run10JobMode $cases[0] $profileData 'fixture' } '*changed client job intent*'
+    $request=Get-Run10ProbeInput $runId Submit @{Thumbprint=$thumb;Generation='B'}
+    [IO.File]::WriteAllText("$dir/Input.json",$request)
+    $changed=Get-Run10ProbeInput $runId Submit @{Thumbprint=$thumb;Generation='C'}
+    Reject { Get-Run10SavedProbe $dir.FullName $changed } '*changed client task*'
+    if (Get-Run10SavedProbe $dir.FullName $request) { throw 'Interrupted task accepted.' }
+    $script:poll=0
+    function Start-Sleep { param($Seconds) }
+    function Get-ScheduledTask {
+        $script:poll++
+        if ($script:poll -eq 1) { return @{State='Running'} }
+        @{State='Ready'}
+    }
+    function Get-ScheduledTaskInfo {
+        if ($script:poll -lt 2) { throw 'Stale outcome queried.' }
+        @{LastTaskResult=0; LastRunTime=[datetime]::Now}
+    }
+    [IO.File]::WriteAllText("$dir/Result.json",($positive|ConvertTo-Json -Depth 12))
+    $result=Wait-Run10Probe 'test' $dir.FullName ([datetime]::UtcNow.AddSeconds(5))
+    $again=Get-Run10SavedProbe $dir.FullName $request
+    if ($result.Reports.Count -ne 5 -or $again.Reports[0].JobId -ne 100) { throw 'Wrong retained task result.' }
+} finally { $dir.Delete($true) }
 'PASS Run 10 client, typed denial, roles, 5 jobs, 43 tasks, evidence correlation and compressed transport.'

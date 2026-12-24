@@ -281,6 +281,25 @@ $paths=@{Operator="$root/operator";Control="$root/operator/control.json";Auth="$
     Manifest="$root/handoff/agent.json";Certificate="$root/handoff/certificate.pem"}
 try {
     foreach ($dir in $paths.Auth,$paths.Work,$paths.Handoff,$paths.Operator) { New-OperatorDirectory $dir }
+    foreach ($number in 1,2) {
+        $binding=$extended.Clone()
+        $binding.runId=[guid]::NewGuid().ToString('N')
+        $module="$root/handoff/Run10.psm1"
+        $auth="$root/handoff/run10.json"
+        Write-LocalHpcFile $module "# synthetic module $number"
+        $expected=(Get-FileHash $module).Hash
+        $meta=@{labId=$binding.labId;runId=$binding.runId;moduleSha256=$expected}
+        Write-LocalHpcFile $auth ($meta|ConvertTo-Json)
+        Reject-McmAccess { Remove-Run10Handoff $extended $paths } '*Foreign*'
+        Write-LocalHpcFile $module '# changed'
+        Reject-McmAccess { Remove-Run10Handoff $binding $paths } '*modified*'
+        if (!(Test-Path $auth) -or !(Test-Path $module)) { throw 'Removed a foreign handoff.' }
+        Write-LocalHpcFile $module "# synthetic module $number"
+        Remove-Run10Handoff $binding $paths
+        $dest="$root/operator/run10-$($binding.runId)"
+        if ((Test-Path $auth) -or (Test-Path $module) -or (Get-FileHash "$dest/Run10.psm1").Hash -cne $expected -or
+            (Read-OperatorJson "$dest/run10.json").runId -cne $binding.runId) { throw 'Unsafe Run 10 archive.' }
+    }
     Write-LocalHpcFile $paths.Media '{}'
     $plan.mediaSha256=(Get-FileHash $paths.Media).Hash
     $fake.run=$false

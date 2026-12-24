@@ -7,6 +7,16 @@ Set-StrictMode -Version Latest
 . "$PSScriptRoot/Fixtures.ps1"
 . "$PSScriptRoot/../agent/sandbox/Sandbox.ps1"
 . "$PSScriptRoot/../agent/terraform/Terraform.ps1"
+Assert-Blocked { Get-McmTfWaitSeconds @{Deadline=1090} 1000 } 'deadline'
+if ((Get-McmTfWaitSeconds @{Deadline=1200} 1000) -ne 110 -or
+    (Get-McmTfWaitSeconds @{Deadline=18000} 1000) -ne 5400) { throw 'Incorrect Terraform shutdown reserve.' }
+if ($IsLinux) {
+    $proc=[Diagnostics.Process]::Start('/usr/bin/sleep','60')
+    try {
+        Assert-Blocked { Wait-McmTerraform $proc 1 } 'deadline'
+        if (!$proc.HasExited) { throw 'Terraform timeout left a child process.' }
+    } finally { if (!$proc.HasExited) { $proc.Kill() };$proc.Dispose() }
+}
 $tf = New-TestInventory
 $lab = $tf.lab.value
 $time = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()

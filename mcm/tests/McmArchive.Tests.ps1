@@ -31,7 +31,7 @@ $verify= {
         Write-HpcOnce "$source/Approved.json" $approved
         [IO.File]::WriteAllText("$plans/private.cms",'forbidden')
         [IO.File]::WriteAllText("$ledger/private.pfx",'forbidden')
-        $ctx=@{Approval=Get-HpcDigest "$source/Approved.json";Plans=$ref}
+        $ctx=@{Approval=Get-HpcDigest "$source/Approved.json";Plans=$ref;ClusterSha256=$approved.Hashes.Cluster;ReleaseSha256=$approved.Hashes.Release}
         function Invoke-McmRemote($Context,$Node,$Action,$Payload) {
             if ($Node -cne 'OPS01' -or $Action -cne 'Run10Archive') { throw 'Wrong station.' }
             $state.Calls++
@@ -45,6 +45,13 @@ $verify= {
             if ($state.Fault -eq 'changed' -and $part.Offset -gt 0) { $part.Digest='a'*64 }
             $part
         }
+        $early=Join-Path $source 'early'
+        New-OperatorDirectory $early
+        $ctx.Plans=@($ref[0])
+        Export-Run10Archive $ctx $early -Single
+        if (!(Test-Path -LiteralPath "$early/State/$($ref[0].Id)/accepted.json") -or
+            @(Get-ChildItem "$early/Plans").Count -ne 1) { throw 'Early plan checkpoint missing.' }
+        $ctx.Plans=$ref
         $firstId=$ref[0].Id
         $ref[0].Id='../foreign'
         Assert-Blocked { Export-Run10Archive $ctx $dest } 'reference'

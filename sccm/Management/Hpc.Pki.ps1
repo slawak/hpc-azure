@@ -48,10 +48,10 @@ function New-HpcPkiRequest {
     }
     $req.CertificateExtensions.Add([X509EnhancedKeyUsageExtension]::new($eku,$false))
     $san = [SubjectAlternativeNameBuilder]::new()
-    foreach ($server in @($Cluster.Head) + @($Cluster.Computes)) {
-        $san.AddDnsName($server)
-        $san.AddDnsName("$server.$($Cluster.Domain)")
-    }
+    # Match the strict PKCS#10 policy on CA01. Short names first, then lowercase FQDNs.
+    $nodes = @($Cluster.Head) + @($Cluster.Computes)
+    foreach ($server in $nodes) { $san.AddDnsName($server) }
+    foreach ($server in $nodes) { $san.AddDnsName("$server.$($Cluster.Domain)".ToLowerInvariant()) }
     $req.CertificateExtensions.Add($san.Build())
     return $req
 }
@@ -210,6 +210,15 @@ function Assert-HpcInputPfx {
     if ($keys -ne 1) { throw 'Exactly one encrypted key is required.' }
 }
 
+# Lab sources require a direct, explicitly pinned issuer. The chain gate
+# independently verifies that the certificate was issued by this exact root.
+function Assert-HpcLabIssuer($Cluster,$Leaf) {
+    if ($Cluster.RootSha256.Count -ne 1 -or $Cluster.IssuerSha256.Count -ne 1 -or
+        $Cluster.IssuerSha256[0] -ine $Cluster.RootSha256[0] -or
+        $Leaf.Issuer -cnotmatch '^CN=HPC10-[a-f0-9]{32}\z' -or
+        !$Leaf.Extensions['2.5.29.31']) { throw 'Expected a direct lab issuer with revocation information.' }
+}
+
 function Import-HpcExternalCertificate {
     [CmdletBinding()]
     param(
@@ -217,7 +226,8 @@ function Import-HpcExternalCertificate {
         [Parameter(Mandatory)][string]$Path,
         [Parameter(Mandatory)][securestring]$Password,
         [Parameter(Mandatory)][ValidateSet('CA','SelfSigned')][string]$Trust,
-        [Parameter(Mandatory)][ValidatePattern('\A[0-9a-f]{64}\z')][string]$ExpectedLeafSha256
+        [Parameter(Mandatory)][ValidatePattern('\A[0-9a-f]{64}\z')][string]$ExpectedLeafSha256,
+        [ValidateSet('ExternalPfx','LabPfx')][string]$Source='ExternalPfx'
     )
     $ErrorActionPreference = 'Stop'
     Assert-HpcPkiInventory $Cluster
@@ -242,7 +252,11 @@ function Import-HpcExternalCertificate {
         # Extra chain entries are ignored. Provision trusted chains separately.
         $mode = if ($Trust -eq 'CA') { 'CA' } else { 'SelfSigned' }
         $key = [RSACertificateExtensions]::GetRSAPrivateKey($leaves[0])
-        ConvertTo-HpcGeneration $Cluster ExternalPfx $mode $leaves[0] $key $ExpectedLeafSha256
+        if ($Source -eq 'LabPfx') {
+            if ($mode -ne 'CA') { throw 'The lab PFX requires CA trust.' }
+            Assert-HpcLabIssuer $Cluster $leaves[0]
+        }
+        ConvertTo-HpcGeneration $Cluster $Source $mode $leaves[0] $key $ExpectedLeafSha256
     } finally {
         if ($key) { $key.Dispose() }
         foreach ($cert in $certs) { $cert.Dispose() }
@@ -331,7 +345,8 @@ function Complete-HpcCertificateRequest {
         [Parameter(Mandatory)][securestring]$KeyPassword,
         [Parameter(Mandatory)][string]$CertificatePath,
         [Parameter(Mandatory)][ValidatePattern('\A[0-9a-f]{64}\z')][string]$ExpectedLeafSha256,
-        [string]$ChainPath
+        [string]$ChainPath,
+        [ValidateSet('ExternalCSR','LabCA','LabCSR')][string]$Source='ExternalCSR'
     )
     $ErrorActionPreference = 'Stop'
     Assert-HpcAuthorityPins $Cluster
@@ -351,7 +366,8 @@ function Complete-HpcCertificateRequest {
                 }
             }
         }
-        ConvertTo-HpcGeneration $Cluster ExternalCSR CA $leaf $key $ExpectedLeafSha256 -ExtraStore @($chain)
+        if ($Source -ne 'ExternalCSR') { Assert-HpcLabIssuer $Cluster $leaf }
+        ConvertTo-HpcGeneration $Cluster $Source CA $leaf $key $ExpectedLeafSha256 -ExtraStore @($chain)
     } finally {
         if ($leaf) { $leaf.Dispose() }
         foreach ($cert in $chain) { $cert.Dispose() }
