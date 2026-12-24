@@ -65,7 +65,10 @@ function Invoke-ClientCommand($Context,$Node,$Action,$Fields) {
         { $_ -in 'ClientSeal','ClientDisable' } { @{ready=$true;sealed=$true;disabled=$true} }
         'ClientSetup' { $sim.setup++;@{ready=($sim.setup -gt 1);code=3010;boot='639332000000000000';reboot=($sim.setup -eq 1)} }
         'ClientCheck' {
-            @{role='Client';version='6.3.8364.0';boot='639332000000000000';firewall=$true;sql_tcp='timeout';ports=@(5802);validation=2}
+            $files = 'job.exe','ccppsh.dll','Microsoft.Hpc.Scheduler.dll','HpcJobManager.exe',
+                'HpcClientVersion.dll','HpcCommon.dll','Microsoft.Hpc.Scheduler.Session.dll'
+            if ($sim.fault -eq 'partialBuild') { $files = $files[0..3] }
+            @{role='Client';version='6.3.8364.0';verified_files=$files;setup_code=3010;boot='639332000000000000';firewall=$true;sql_tcp='timeout';ports=@(5802);validation=2}
         }
         'ClientTrustDenied' { @{trust='Denied'} }
         'ClientTrustOk' { @{trust='Accepted'} }
@@ -136,6 +139,10 @@ try {
     Step Workloads
     Expect-Stop { Step Workloads } '*both pairs*'
     Expect-Stop { Step Rotate } '*five v1*'
+    $sim.fault='partialBuild'
+    Expect-Stop { Step ClientInstall } '*build evidence*'
+    Assert-Test ('HN01/ClientRole' -notin $sim.calls) 'Granted access before confirming the client build.'
+    $sim.fault=''
     Step ClientInstall
     $sim.fault='lost'
     Expect-Stop { Step ClientTest } '*lost reply*'

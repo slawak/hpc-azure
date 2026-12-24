@@ -10,6 +10,8 @@ Der Test zeigt, ob der Cluster nach einem Zertifikatswechsel weiter Jobs ausfüh
 
 **[Lauf 09 mit eigenem HPC-Client](docs/Run09.md)** ergänzt den direkten PowerShell-Aufbau aus 07B um eine sechste VM. Ein Domänenbenutzer sendet Jobs von CL01 an den Head. Der Test prüft Berechtigungen, Zertifikatsvertrauen, SQL-Sitzungen und Ergebnisse vor und nach der Rotation. Die Anleitung beschreibt die separate Freigabe und den Abbau im lokalen Agentenprofil.
 
+Die MSI-Version des Servers und des Clients bleibt bei [Build 8363 und 8364](research/versions-8363-8364.md) auf `6.3.8328.0`. Lauf 09 prüft die Dateien jeder Rolle und schreibt die Ergebnisse in `versions.csv`. Die Dienst-EXE aus [Kapitel 28 des Betriebshandbuchs](docs/on-premises/HPC8364-Betriebshandbuch-OnPremises.md#k28) ist ein Zusatzcheck für eine Vollinstallation. Bei einem Update per KB5134825 kann sie auf dem alten Stand bleiben.
+
 ## Installation im eigenen Rechenzentrum
 
 Das [Betriebshandbuch](docs/on-premises/HPC8364-Betriebshandbuch-OnPremises.md) beschreibt den Aufbau mit einem Head, acht Rechenknoten, einem eigenen SQL Server und einer Unternehmens-CA. Die [Firewall-Freigaben](docs/on-premises/HPC8364-Betriebshandbuch-OnPremises.md#k53) sind nach Quelle, Ziel und Dienst gegliedert. Gleiche die Regeln vor dem Domänenbeitritt mit dem Netzwerkteam ab und prüfe sie nach der Installation und jedem Zertifikatswechsel.

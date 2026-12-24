@@ -49,17 +49,6 @@ function Assert-ClientSettings {
     }
 }
 
-# Digests measured in the full 8364 setup\HpcClient_x64.msi payload.
-# https://www.microsoft.com/en-us/download/details.aspx?id=108895
-function Get-ClientBinaryHashes {
-    @{
-        'job.exe'                     = '1dcb568173e0c043bbfb7d43727629957e1b17b1a62b2f4559ecedce22ed36a8'
-        'ccppsh.dll'                  = '89bc954dae67031c5ec4f5edddb6ef262d12090e34660e160debf28e584873db'
-        'Microsoft.Hpc.Scheduler.dll' = '40070f4f969978d963a9955576c779f1ceffe6b9d9205d1f316879a8aecbd850'
-        'HpcJobManager.exe'           = '397a458147c36c9ced78e87702bc21f1c69bbc270066499f6781e7adec0c4378'
-    }
-}
-
 function Get-ClientHome([string]$ProgramFiles,[string]$MachinePath) {
     # Program.Main in the chainer and the MSI Directory table use different
     # display names. Accept only these two exact roots under 64-bit Program Files.
@@ -91,24 +80,11 @@ function Get-ClientBin {
 
 # Safe to run without elevation. Recheck inside every process before an HPC call.
 function Assert-ClientUtilities {
+    param([switch]$PassThru)
     if ($env:COMPUTERNAME -ne 'CL01' -or ![Environment]::Is64BitProcess) { throw 'Expected x64 CL01.' }
     Assert-ClientSettings
     $bin = Get-ClientBin
-    $hashes = Get-ClientBinaryHashes
-    foreach ($name in $hashes.Keys) {
-        $path = Join-Path $bin $name
-        $file = Get-Item -LiteralPath $path -Force -ErrorAction Stop
-        $v = $file.VersionInfo
-        $version = '{0}.{1}.{2}.{3}' -f $v.FileMajorPart,$v.FileMinorPart,$v.FileBuildPart,$v.FilePrivatePart
-        if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $version -ne '6.3.8364.0' -or
-            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $hashes[$name]) {
-            throw "Unexpected client binary $name."
-        }
-        $signature = Get-AuthenticodeSignature -FilePath $path
-        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(,|$)') {
-            throw "Client Authenticode failed for $name."
-        }
-    }
+    $build = Confirm-HpcFullInstall -Role Client -Bin $bin
     $module = Join-Path $bin 'ccppsh.dll'
     Import-Module -Name $module -Global -ErrorAction Stop
     foreach ($name in 'New-HpcJob','Add-HpcTask','Submit-HpcJob','Get-HpcJob','Get-HpcTask') {
@@ -117,6 +93,7 @@ function Assert-ClientUtilities {
             throw "Unexpected implementation of $name."
         }
     }
+    if ($PassThru) { return $build }
 }
 
 function Assert-ClientServices {
@@ -191,11 +168,12 @@ function Install-ClientUtilities($Config) {
         throw 'Review the client installation receipt and setup logs.'
     }
     $pending = $prior.code -eq 3010 -and $prior.boot -eq $boot
+    $build = $null
     if (!$pending) {
         Assert-ClientServices
-        Assert-ClientUtilities
+        $build = Assert-ClientUtilities -PassThru
     }
-    [pscustomobject]@{ready=(!$pending);code=[int]$prior.code;reboot=$pending;boot=$prior.boot}
+    [pscustomobject]@{ready=(!$pending);code=[int]$prior.code;reboot=$pending;boot=$prior.boot;build=$build}
 }
 
 # Probe only the candidate ports in infra/security.tf. A reachable listener
@@ -279,7 +257,8 @@ function Invoke-ClientSetup($Config) {
     if (!$ports.Count) { throw 'No reachable client endpoint on HN01.' }
     $sql = Test-GuestSqlIsolation $Config.sql_private_ip
     [pscustomobject]@{
-        ready=$true;role='Client';version='6.3.8364.0';validation=2;firewall=$true;ports=$ports;sql_tcp=$sql
-        boot=$install.boot
+        ready=$true;role='Client';version=$install.build.version;verified_files=$install.build.files
+        validation=2;firewall=$true;ports=$ports;sql_tcp=$sql
+        boot=$install.boot;setup_code=$install.code
     }
 }

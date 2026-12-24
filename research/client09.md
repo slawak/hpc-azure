@@ -32,7 +32,9 @@ Der in Lauf 08 ausgelassene Paketbau lässt sich separat mit `./mcm/tests/Run.ps
 
 Das [Microsoft-Vollmedium](https://www.microsoft.com/en-us/download/details.aspx?id=108895) enthält Setup, Chainer und Client-MSI. Die [ZIP-Datei für Build 8364](https://download.microsoft.com/download/382cfed8-60e9-49d3-b98f-56e7d7da7dca/HPCPack2019Update3-Full-v8364.zip) hat 372 Einträge. [Media.Tests.ps1](../tests/Media.Tests.ps1) prüft die SHA-256-Werte und die eingebettete Hilfe. Der Chainer kennt `-Client` und `-CertificateValidation:CheckCACN`. Die Argumentvorlage für das Clientpaket enthält `INSTALLLEVEL=100` und `CERTSECOPTION`. Die MSI-Tabelle ServiceInstall fehlt im x64-Clientpaket. Das passt zur gewünschten Rolle ohne Serverdienste.
 
-Die MSI-Produktversion allein reicht zur Unterscheidung des Builds nicht aus. [ClientSetup.ps1](../src/guest/ClientSetup.ps1) prüft die Dateien `job.exe`, `ccppsh.dll`, `Microsoft.Hpc.Scheduler.dll` und `HpcJobManager.exe` aus dem x64-Paket. Die Prüfsummen stehen direkt in `Get-ClientBinaryHashes`. Die Chainer-Hilfe beschreibt die Schnittstelle, der Gast muss zusätzlich Signaturen, installierte Version, Rolle, Registrierung und wirksame Konfiguration prüfen. Beachte die [Konfigurationsvariablen im HPC-Änderungsprotokoll](https://github.com/Azure/hpcpack/blob/25374c26eadcbc6a206c5db89bee4aa3271a596b/CHANGELOG.md#L61).
+Die [MSI- und Patchanalyse](versions-8363-8364.md) trennt den Buildnachweis von der Erkennung einer Vollinstallation. [ClientSetup.ps1](../src/guest/ClientSetup.ps1) prüft `HpcClientVersion.dll`, `HpcCommon.dll` und `Microsoft.Hpc.Scheduler.Session.dll`. Für die Vollinstallation kommen `job.exe`, `ccppsh.dll`, `Microsoft.Hpc.Scheduler.dll` und `HpcJobManager.exe` hinzu. [Main.ps1](../src/guest/Main.ps1) enthält die SHA-256-Werte je Rolle in `Get-HpcBuildHashes` und `Get-HpcFullInstallHashes`.
+
+Die Chainer-Hilfe beschreibt die Schnittstelle, der Gast muss zusätzlich Signaturen, installierte Version, Rolle, Registrierung und wirksame Konfiguration prüfen. Beachte die [Konfigurationsvariablen im HPC-Änderungsprotokoll](https://github.com/Azure/hpcpack/blob/25374c26eadcbc6a206c5db89bee4aa3271a596b/CHANGELOG.md#L61).
 
 ```powershell
 # Im Repository. Die externen Dateien bleiben außerhalb des Git-Verzeichnisses.
@@ -42,7 +44,7 @@ Die MSI-Produktversion allein reicht zur Unterscheidung des Builds nicht aus. [C
 ./tests/Media.Tests.ps1 -Path $zip -CheckAuthenticode
 ```
 
-`$zip` bezeichnet das unveränderte Vollmedium. Für `$bin` entpacke `setup/HpcClient_x64.msi` aus dem geprüften ZIP, extrahiere es in ein neues Verzeichnis und gib den Pfad zum Unterordner mit den vier Originaldateien an. Unter Linux eignet sich `msiextract -C <Ziel> <MSI>` aus msitools. Dieser Schritt führt das Setup nicht aus.
+`$zip` bezeichnet das unveränderte Vollmedium. Für `$bin` entpacke `setup/HpcClient_x64.msi` aus dem geprüften ZIP, extrahiere es in ein neues Verzeichnis und gib den Pfad zum Unterordner mit den sieben Originaldateien an. Unter Linux eignet sich `msiextract -C <Ziel> <MSI>` aus msitools. Dieser Schritt führt das Setup nicht aus.
 
 ## Welche Annahmen der erste Azure-Lauf prüfen muss
 

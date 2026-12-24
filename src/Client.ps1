@@ -95,7 +95,8 @@ function Initialize-ClientDomain($Context) {
 function Confirm-ClientInstallation($Context) {
     $client = $Context.Journal.client
     $health = Invoke-ClientCommand $Context CL01 ClientCheck
-    if ($health.role -cne 'Client' -or $health.version -cne '6.3.8364.0' -or $health.validation -ne 2 -or
+    $null = Get-Run09BuildFiles CL01 $health
+    if ($health.validation -ne 2 -or $health.setup_code -ne $client.setupCode -or
         $health.boot -cne $client.installBoot -or $health.firewall -isnot [bool] -or !$health.firewall -or
         $health.sql_tcp -cnotin 'timeout','refused-or-timeout' -or !@($health.ports).Count -or
         @($health.ports | Where-Object { $_ -notin 443,5800,5801,5802,5969,5999 }).Count) {
@@ -114,7 +115,8 @@ function Confirm-ClientInstallation($Context) {
 function Install-LabClient($Context) {
     $state = $Context.Journal
     $client = $state.client
-    if (!$client['install']) {
+    # A rejected health report must only retry ClientCheck after a completed setup.
+    if (!$client['installBoot']) {
         if ($state.restart['CL01']) { Complete-ClientRestart $Context CL01 ClientSetup }
         $setup = Invoke-ClientCommand $Context CL01 ClientSetup
         if ($setup.reboot -isnot [bool] -or !$setup.boot) { throw 'Invalid restart receipt.' }
@@ -128,6 +130,7 @@ function Install-LabClient($Context) {
         if (!$setup.ready -or $setup.reboot -or $setup.code -notin 0,3010 -or !$setup.boot) { throw 'Client setup incomplete.' }
         $client.installBoot = $setup.boot
         $client.setupCode = $setup.code
+        Save-LabJournal $Context
     }
     Confirm-ClientInstallation $Context
     $client.roleStarted = $true
