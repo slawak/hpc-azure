@@ -20,8 +20,8 @@ function Get-Run10Schedule {
         $phase,$mode,$target,$prior,$source,$hours=$row -split '\s+'
         [pscustomobject]@{
             Number=(++$i); Phase="10$phase"; Mode=$mode; Target=$target
-            Previous=if ($prior -ne '-') { $prior }
-            Source=if ($source -ne '-') { $source }
+            Previous=$(if ($prior -ne '-') { $prior })
+            Source=$(if ($source -ne '-') { $source })
             Hours=[int]$hours
         }
     }

@@ -39,8 +39,8 @@ if ($Action -in 'Publish','Client') {
     $file=if ($isClient) { "$root\ClientSite.json" } else { "$root\Site.json" }
     $options=@{
         Site=Read-HpcJson $file
-        SourceRoot=if ($isClient) { $a.ClientSource } else { $a.ServerSource }
-        ReleaseSha256=if ($isClient) { $a.Hashes.ClientRelease } else { $a.Hashes.Release }
+        SourceRoot=$(if ($isClient) { $a.ClientSource } else { $a.ServerSource })
+        ReleaseSha256=$(if ($isClient) { $a.Hashes.ClientRelease } else { $a.Hashes.Release })
         Journal="$root\$Action.json"; RequestPolicy=$true; TimeoutMinutes=75
     }
     if (![IO.File]::Exists($options.Journal)) {
