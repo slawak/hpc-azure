@@ -1,30 +1,4 @@
 # Windows PowerShell x64, SYSTEM inside a native task sequence.
-function Assert-HpcClientReady {
-    param([switch]$AfterRestart)
-    if ($AfterRestart) {
-        # A native TS can resume before the delayed client and Netlogon.
-        try {
-            (Get-Service -Name CcmExec -ErrorAction Stop).WaitForStatus('Running',[timespan]::FromMinutes(5))
-        } catch {
-            # PowerShell can wrap WaitForStatus in a MethodInvocationException.
-            $cause = $_.Exception.GetBaseException()
-            if ($cause -is [System.ServiceProcess.TimeoutException] -or $cause -is [System.TimeoutException]) {
-                throw 'CcmExecTimeout'
-            }
-            throw 'CcmExecUnavailable'
-        }
-        for ($i=1; $i -le 24; $i++) {
-            try { if (Test-ComputerSecureChannel -ErrorAction Stop) { break } } catch { }
-            if ($i -eq 24) { throw 'DomainChannelTimeout' }
-            Start-Sleep -Seconds 5
-        }
-    }
-    # Query the live status again after waiting for the domain.
-    try { $client = Get-Service -Name CcmExec -ErrorAction Stop }
-    catch { throw 'CcmExecUnavailable' }
-    if ($client.Status -ne 'Running') { throw 'CcmExecUnavailable' }
-}
-
 function Assert-HpcOrder {
     param($Cluster,$Order,[string]$OperationId,[string]$Revision,[string]$Kind,[string]$Phase)
     foreach ($field in 'Id','Node','Action','Revision','Cluster','SetupPassword','Pfx','PfxPassword','JobPassword') {

@@ -1,0 +1,13 @@
+{
+  "Name": "HPC8364",
+  "Domain": "hpc.test",
+  "NetBios": "HPCLAB",
+  "Client": "CL01",
+  "ClientAddress": "10.77.0.20",
+  "Head": "HN01",
+  "HeadAddress": "10.77.0.10",
+  "SqlServer": "SQL01.hpc.test",
+  "SqlAddress": "10.77.0.7",
+  "SqlPort": 1433,
+  "RootSha256": ["cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"]
+}

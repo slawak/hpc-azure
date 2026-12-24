@@ -85,13 +85,16 @@ function Confirm-HpcContent([string]$Root,[string]$Revision) {
     $file = Join-Path $Root 'Manifest.json'
     if ($Revision -cnotmatch '\A[a-f0-9]{64}\z' -or (Get-HpcDigest $file) -cne $Revision) { throw 'Unexpected release.' }
     $manifest = Read-HpcJson $file
-    if ($manifest.Kind -cnotin 'Setup','Operations','Management' -or
+    if ($manifest.Kind -cnotin 'Setup','Operations','Management','Client','UserCheck' -or
         $manifest.Id -cnotmatch '\A[0-9a-f]{32}\z') { throw 'Invalid manifest.' }
     $queue = [Collections.Generic.Queue[string]]::new()
     $queue.Enqueue('')
     $paths = @('Manifest.json')
     foreach ($entry in $manifest.Files) {
-        if ($entry.Path -cnotmatch '\A(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:ps1|zip|json)\z' -or
+        # A file stem such as Hpc.Pki is valid. Never allow empty path
+        # segments, dot directories or traversal components.
+        if ($entry.Path -isnot [string] -or $entry.Hash -isnot [string] -or
+            $entry.Path -cnotmatch '\A(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.(?:ps1|zip|json)\z' -or
             $entry.Path -in $paths -or $entry.Hash -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Bad manifest entry.' }
         $paths += $entry.Path
     }
@@ -139,4 +142,31 @@ function Initialize-HpcPrivateDirectory([string]$Path) {
         if ($rule.AccessControlType -ne 'Allow' -or $rule.FileSystemRights -ne 'FullControl' -or
             [int]$rule.InheritanceFlags -ne 3 -or [int]$rule.PropagationFlags -ne 0) { throw 'Unsafe rule.' }
     }
+}
+
+# Windows PowerShell x64, SYSTEM inside a native task sequence.
+function Assert-HpcClientReady {
+    param([switch]$AfterRestart)
+    if ($AfterRestart) {
+        # A native TS can resume before the delayed client and Netlogon.
+        try {
+            (Get-Service -Name CcmExec -ErrorAction Stop).WaitForStatus('Running',[timespan]::FromMinutes(5))
+        } catch {
+            # PowerShell can wrap WaitForStatus in a MethodInvocationException.
+            $cause = $_.Exception.GetBaseException()
+            if ($cause -is [System.ServiceProcess.TimeoutException] -or $cause -is [System.TimeoutException]) {
+                throw 'CcmExecTimeout'
+            }
+            throw 'CcmExecUnavailable'
+        }
+        for ($i=1; $i -le 24; $i++) {
+            try { if (Test-ComputerSecureChannel -ErrorAction Stop) { break } } catch { }
+            if ($i -eq 24) { throw 'DomainChannelTimeout' }
+            Start-Sleep -Seconds 5
+        }
+    }
+    # Query the live status again after waiting for the domain.
+    try { $client = Get-Service -Name CcmExec -ErrorAction Stop }
+    catch { throw 'CcmExecUnavailable' }
+    if ($client.Status -ne 'Running') { throw 'CcmExecUnavailable' }
 }

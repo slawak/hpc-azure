@@ -163,7 +163,7 @@ function Assert-HpcSourceRoot {
 
 # https://learn.microsoft.com/powershell/module/configurationmanager/new-cmpackage
 function Publish-HpcPackages {
-    param($Site, [string]$SourceRoot, $Release)
+    param($Site, [string]$SourceRoot, $Release, [switch]$ClientOnly)
     $ErrorActionPreference = 'Stop'
     Assert-HpcSiteDrive $Site
     $SourceRoot = $SourceRoot.TrimEnd('\')
@@ -172,7 +172,8 @@ function Publish-HpcPackages {
     $packages = [ordered]@{}
     $names = @{}
     # Preflight the entire publication before writing anything to the site.
-    foreach ($kind in 'Operations','Setup','Management') {
+    $kinds = if ($ClientOnly) { 'Client' } else { 'Operations','Setup','Management' }
+    foreach ($kind in $kinds) {
         $path = "$SourceRoot\$kind"
         $revision = $Release.$kind.Revision
         Assert-HpcSourceRevision $path $revision
@@ -209,6 +210,7 @@ function Assert-HpcSequenceSteps {
         foreach ($step in $Steps) {
             if ($step.Name -cnotmatch '^[A-Za-z0-9][A-Za-z0-9 _-]{0,49}\z') { throw 'Invalid step name.' }
             if ($step.Kind -ceq 'Reboot') { 'Restart'; continue }
+            if ($step.Kind -ceq 'ClientReboot') { 'ClientRestart'; continue }
             if ($step.Kind -cne 'Script') { throw 'Unexpected task sequence step type.' }
             Assert-HpcSiteId $Site $step.PackageId
             if ($step.ScriptName -ceq 'Install-Tools.ps1' -and
@@ -217,15 +219,18 @@ function Assert-HpcSequenceSteps {
             } elseif ($step.ScriptName -ceq 'Invoke-Step.ps1' -and
                 $step.Arguments -cmatch '^-Revision [0-9a-f]{64} -OperationId [0-9a-f]{32} -Phase (Execute|Verify)\z') {
                 $Matches[1]
+            } elseif ($step.ScriptName -ceq 'Invoke-Client.ps1' -and
+                $step.Arguments -cmatch '^-Revision [0-9a-f]{64} -Phase (Execute|Verify)\z') {
+                'Client' + $Matches[1]
             } else {
                 throw 'Unapproved script or arguments.'
             }
         }
     )
     $pattern = $phases -join ' '
-    # Only the management bootstrap and the shapes emitted by Get-HpcSequenceSteps.
+    # Keep the optional Client sequence separate from all cluster sequences.
     # A new stand-alone Verify assignment could not own the original boot marker.
-    $allowed = 'Install','Execute','Install Execute','Execute Restart Verify'
+    $allowed = 'Install','Execute','Install Execute','Execute Restart Verify','ClientExecute ClientRestart ClientVerify'
     if ($pattern -cnotin $allowed -or
         @($Steps.Name | Sort-Object -Unique).Count -ne $Steps.Count) {
         throw 'Invalid task sequence order or duplicate step name.'
@@ -235,7 +240,7 @@ function Assert-HpcSequenceSteps {
         throw 'Staging and tool installation must use the same package and revision.'
     }
     # Reboot must end in verification of exactly the same package and operation.
-    if ($pattern.EndsWith('Restart Verify') -and ($Steps[-3].PackageId -cne $Steps[-1].PackageId -or
+    if ($Steps.Count -eq 3 -and ($Steps[-3].PackageId -cne $Steps[-1].PackageId -or
         ($Steps[-3].Arguments -creplace ' Execute\z',' Verify') -cne $Steps[-1].Arguments)) {
         throw 'Verification and execution do not match.'
     }
@@ -254,6 +259,14 @@ function New-HpcSequence {
         foreach ($step in $Steps) {
             if ($step.Kind -ceq 'Reboot') {
                 New-CMTSStepReboot -Name $step.Name -RunAfterRestart HardDisk
+            } elseif ($step.Kind -ceq 'ClientReboot') {
+                # Only a client installer return code of 3010 requests a native reboot.
+                # https://learn.microsoft.com/powershell/module/configurationmanager/new-cmtsstepconditionvariable
+                # https://learn.microsoft.com/powershell/module/configurationmanager/new-cmtsstepreboot
+                $condition = New-CMTSStepConditionVariable -ConditionVariableName 'HpcClientReboot' `
+                    -OperatorType Equals -ConditionVariableValue 'Yes'
+                if (!$condition -or $condition -is [array]) { throw 'Missing or ambiguous client reboot condition.' }
+                New-CMTSStepReboot -Name $step.Name -RunAfterRestart HardDisk -Condition $condition
             } else {
                 $options = @{
                     Name = $step.Name

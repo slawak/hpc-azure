@@ -15,6 +15,9 @@ try {
 } finally { $cert.Dispose() }
 $sample = (Resolve-Path "$PSScriptRoot/../examples/Cluster.json").Path
 $null = & "$PSScriptRoot/../Build.ps1" -ClusterPath $sample -CheckOnly
+$client = & "$PSScriptRoot/../Build.ps1" -ClientPath "$PSScriptRoot/../examples/Client.json" -CheckOnly
+if (($client.Packages -join ',') -cne 'Client') { throw 'Wrong client package list.' }
+'PASS Windows PowerShell 5.1 standalone client preflight.'
 $c = Read-HpcJson $sample
 $r = [pscustomobject]@{
     Id='a'*32; Cluster=$c.Name; Build='6.3.8364.0'

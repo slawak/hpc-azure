@@ -262,11 +262,61 @@ function Assert-HpcComputeIsolation {
     } finally { $client.Dispose() }
 }
 
+# Fingerprints of the 8364 full install. A patch can leave the service EXE unchanged.
+# https://github.com/slawak/hpc-azure/blob/fdf0097f2dd1716642852295bc6e8ed489f76986/src/guest/Main.ps1#L197-L258
+function Get-HpcServerBuildHashes {
+    param([Parameter(Mandatory)][ValidateSet('HN','CN')][string]$Role)
+    if ($Role -eq 'HN') {
+        return @{
+            'HpcSchedulerCore.dll' = '4816be2ec8cba6934b7af784fc21fe31952b48126ee2c482fe80a355a0e8fda2'
+            'HpcSessionCore.dll'   = 'd1d1c82c03e014ba83af79c75c53bed0dc555bee9d0d288f2a0a9359a5b7dea2'
+            'HpcScheduler.exe'     = 'e64795ce4d6ff1d2573b3d62602b6d79f634c0c5173d84eda9b6ddae3da08df9'
+        }
+    }
+    return @{
+        'HpcServerVersion.dll'  = '2170148312d51e08a28e208f16d82bd7707fb76b37011e2b81ab5e18c12aa982'
+        'HpcManagementCore.dll' = 'ba339483a2c486bac7ff48d60c95a3bcfd1947d06dd991f824f300151d315f05'
+        'HpcNodeManager.exe'    = '2cd0b032783e3fe54ce8ae33b225777f1a5069281cfe7dc6e3694b9c9e743778'
+    }
+}
+
+function Get-HpcServerBin {
+    $dir = [Environment]::GetEnvironmentVariable('CCP_HOME','Machine')
+    if ($dir -notmatch '^[a-z]:\\') { throw 'Expected a local HPC installation.' }
+    $bin = Join-Path $dir 'Bin'
+    foreach ($path in $dir,$bin) {
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Invalid HPC server directory.'
+        }
+    }
+    return $bin
+}
+
 function Get-HpcBinaryBuild {
-    param([string]$Service)
-    $bin = Join-Path ([Environment]::GetEnvironmentVariable('CCP_HOME','Machine')) "Bin\$Service.exe"
-    $v = (Get-Item -LiteralPath $bin -ErrorAction Stop).VersionInfo
-    '{0}.{1}.{2}.{3}' -f $v.FileMajorPart,$v.FileMinorPart,$v.FileBuildPart,$v.FilePrivatePart
+    param([Parameter(Mandatory)][ValidateSet('HpcScheduler','HpcNodeManager')][string]$Service)
+    $role = if ($Service -eq 'HpcScheduler') { 'HN' } else { 'CN' }
+    $hashes = Get-HpcServerBuildHashes $role
+    $bin = Get-HpcServerBin
+    foreach ($name in $hashes.Keys) {
+        $path = Join-Path $bin $name
+        $file = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Invalid HPC binary path for $name."
+        }
+        $v = $file.VersionInfo
+        $version = '{0}.{1}.{2}.{3}' -f $v.FileMajorPart,$v.FileMinorPart,$v.FileBuildPart,$v.FilePrivatePart
+        if ($version -cne '6.3.8364.0' -or
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash -ne $hashes[$name]) {
+            throw "Unexpected full-install build or hash for $name."
+        }
+        $signature = Get-AuthenticodeSignature -LiteralPath $path -ErrorAction Stop
+        if ($signature.Status -ne 'Valid' -or
+            $signature.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(,|$)') {
+            throw "Invalid Microsoft signature for $name."
+        }
+    }
+    return $version
 }
 
 function Invoke-HpcHealth {
@@ -283,7 +333,7 @@ function Invoke-HpcHealth {
         $hpc.SSLThumbprint -notmatch '\A[a-f0-9]{40}\z') { throw 'Unexpected HPC role or binding.' }
     if ($role -eq 'CN' -and $hpc.ClusterConnectionString -ne $Cluster.Head) { throw 'Wrong HPC head.' }
     $service = if ($role -eq 'HN') { 'HpcScheduler' } else { 'HpcNodeManager' }
-    # MSI ProductVersion can still be 6.3.8328.0. Check the actual role executable.
+    # MSI ProductVersion can still be 6.3.8328.0. Check both DLLs and the service EXE.
     $version = Get-HpcBinaryBuild $service
     if ($version -ne '6.3.8364.0') { throw 'Wrong HPC binary version.' }
     if (Get-Service -Name 'MSSQL$COMPUTECLUSTER' -ErrorAction SilentlyContinue) { throw 'Unexpected local SQL instance.' }

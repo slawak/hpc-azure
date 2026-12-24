@@ -18,7 +18,7 @@ function Read-HpcPublication {
     $clusterHash = $null
     $entryPoints = @{
         Operations = @('Install-Tools.ps1','Invoke-Step.ps1')
-        Setup = @('Invoke-Step.ps1','v8364.zip')
+        Setup = @('Invoke-Step.ps1','Media.ps1','v8364.zip')
         Management = @('Install-Tools.ps1','ConfigMgr/Provider.ps1','ConfigMgr/Rollout.ps1')
     }
     foreach ($kind in 'Operations','Setup','Management') {
