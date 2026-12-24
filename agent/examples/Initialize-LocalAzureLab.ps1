@@ -12,6 +12,10 @@
 .PARAMETER ResourceGroupName
     Exact deployment group to create during Prepare. Omit for a generated name.
     The authorization probe uses the separate, existing BoundaryResourceGroup.
+.PARAMETER Client09
+    Prepare a fresh Run 09 with CA01 and the additional submit-only VM CL01.
+.PARAMETER ClientVmSize
+    Pin CL01 to one SKU for this lease. Only valid with Prepare -Client09.
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
@@ -22,6 +26,9 @@ param(
     [ValidatePattern('\A[a-z][a-z0-9]{1,14}\z')][string]$Prefix = 'hpcwsl',
     [ValidatePattern('\A[a-z][a-z0-9]{2,28}\z')][string]$Location = 'swedencentral',
     [ValidatePattern('\AStandard_[A-Za-z0-9_]{2,48}\z')][string]$VmSize = 'Standard_D4s_v5',
+    [switch]$Client09,
+    [ValidateSet('Standard_D2as_v7','Standard_D2s_v5','Standard_D4s_v5', IgnoreCase=$false)]
+    [string]$ClientVmSize = 'Standard_D2as_v7',
     [ValidateRange(60,480)][int]$LifetimeMinutes = 360,
     [ValidatePattern('\Arg-[a-z0-9][a-z0-9-]{0,86}\z')][string]$ResourceGroupName,
     [ValidatePattern('\A[a-z0-9][a-z0-9-]{0,89}\z')][string]$BoundaryResourceGroup = 'rg-hpc-test',
@@ -47,6 +54,9 @@ if (($Action -eq 'Prepare') -ne [bool]$AcceptHpcLicense) {
 if ($Action -ne 'Prepare' -and $PSBoundParameters.ContainsKey('ResourceGroupName')) {
     throw 'ResourceGroupName is only used with Prepare. Other actions use the group from the operator record.'
 }
+if (($Action -ne 'Prepare' -and $Client09) -or (!$Client09 -and $PSBoundParameters.ContainsKey('ClientVmSize'))) {
+    throw 'Select the client only with Prepare -Client09 [-ClientVmSize ...].'
+}
 $local = Get-LocalHpcPaths
 $null = Get-OperatorPath $local.Operator -OutsideGit
 Assert-OperatorPrivate $local.Operator
@@ -64,6 +74,20 @@ function Invoke-SetupAz([string[]]$Arguments) {
 
 function Save-LocalControl {
     Write-LocalHpcFile $local.Control ($record | ConvertTo-Json -Depth 20)
+}
+
+function Get-LocalAgentManifest {
+    $manifest = [ordered]@{
+        authentication=$record.authentication; profile=$record.profile; labId=$record.labId; prefix=$record.prefix
+        tenantId=$record.tenantId; subscriptionId=$record.subscriptionId; location=$record.location; vmSizes=@($record.vmSizes)
+        clientId=$record.clientId; principalId=$record.principalId; resourceGroup=$deploymentGroup
+        boundaryResourceGroup=$record.boundaryResourceGroup; hpcLicenseAccepted=$record.hpcLicenseAccepted
+        accessResourceIds=@($azure.Guard, $azure.Assignments.Group.id)
+        sqlServer="sql-$($record.labId)"; identityName="id-agent-$($record.labId)"
+        caNode='CA01'; localExpiresUtc=$record.expiresUtc; localLease=$record.lease
+    }
+    if (Test-Client09 $record) { $manifest.clientVmSize = $record.clientVmSize }
+    return $manifest
 }
 
 function Find-LocalApplication {
@@ -183,6 +207,7 @@ try {
         if ($record.applicationId) { Assert-AccessGuid $record.applicationId; Assert-AccessGuid $record.clientId }
         if ($Action -eq 'Prepare') {
             if ($record.phase -notin 'Preparing','Granting','Active' -or $record.prefix -cne $Prefix -or
+                (Test-Client09 $record) -ne [bool]$Client09 -or ($Client09 -and $record.clientVmSize -cne $ClientVmSize) -or
                 $record.location -cne $Location -or $record.vmSizes[0] -cne $VmSize -or $record.lifetimeMinutes -ne $LifetimeMinutes -or
                 $record['boundaryResourceGroup'] -cne $BoundaryResourceGroup -or $record['hpcLicenseAccepted'] -ne $true -or
                 ($ResourceGroupName -and $ResourceGroupName -cne (Get-AccessResourceGroupName $record))) {
@@ -206,6 +231,11 @@ try {
             grants=@{Group=[guid]::NewGuid().ToString()}; hashes=@{}
             applicationId=''; clientId=''; principalId=''
         }
+        if ($Client09) {
+            $record.caNode = 'CA01'
+            $record.clientVmSize = $ClientVmSize
+            if ($ClientVmSize -cne $VmSize) { $record.vmSizes += $ClientVmSize }
+        }
         if ($ResourceGroupName) { $record.resourceGroup = $ResourceGroupName }
         $record.hashes = Get-DefinitionHashes $record
     } else { throw 'No local lab operator record. Start with Prepare.' }
@@ -216,6 +246,7 @@ try {
     $operatorPem = Join-Path $local.Operator 'certificate.pem'
     $agentPem = Join-Path $local.Auth 'certificate.pem'
     if ($Action -in 'Prepare','Audit') {
+        $null = Test-Client09 $record
         $probeGroup = $record['boundaryResourceGroup']
         if ($probeGroup -cnotmatch '\A[a-z0-9][a-z0-9-]{0,89}\z' -or $probeGroup -eq $deploymentGroup) {
             throw 'Supply a distinct existing group for the read-only authorization probe.'
@@ -283,15 +314,7 @@ try {
         }
         Confirm-LocalCertificate $operatorPem -Publish
         Write-LocalHpcFile $agentPem ([IO.File]::ReadAllText((Get-OperatorPath $operatorPem)))
-        $manifest = [ordered]@{
-            authentication=$record.authentication; profile=$record.profile; labId=$record.labId; prefix=$record.prefix
-            tenantId=$record.tenantId; subscriptionId=$record.subscriptionId; location=$record.location; vmSizes=@($record.vmSizes)
-            clientId=$record.clientId; principalId=$record.principalId; resourceGroup=$deploymentGroup
-            boundaryResourceGroup=$record.boundaryResourceGroup; hpcLicenseAccepted=$record.hpcLicenseAccepted
-            accessResourceIds=@($azure.Guard, $azure.Assignments.Group.id)
-            sqlServer="sql-$($record.labId)"; identityName="id-agent-$($record.labId)"
-            caNode='CA01'; localExpiresUtc=$record.expiresUtc; localLease=$record.lease
-        }
+        $manifest = Get-LocalAgentManifest
         Write-LocalHpcFile $local.Manifest ($manifest | ConvertTo-Json -Depth 8)
         $record.phase = 'Active'
         Save-LocalControl
@@ -303,6 +326,9 @@ try {
         Assert-ExistingAssignments $record $azure -Enabled
         if (!(Find-LocalApplication) -or !(Find-LocalPrincipal $record.clientId)) { throw 'The local identity is unavailable.' }
         Confirm-LocalCertificate $operatorPem
+        if (Test-Client09 $record) {
+            Assert-MatchingObject (Read-OperatorJson $local.Manifest) (Get-LocalAgentManifest) 'Run 09 agent handoff'
+        }
     } elseif ($Action -eq 'Revoke') {
         if ($record.phase -eq 'Cleaned') { throw 'This lab has already been cleaned up.' }
         $record.phase = 'Revoking'
@@ -354,8 +380,10 @@ try {
         } $local.Operator
     }
 
-    [pscustomobject]@{
+    $result = [ordered]@{
         LabId=$record.labId; Phase=$record.phase; SubscriptionId=$record.subscriptionId; Group=$deploymentGroup
         Location=$record.location; VmSize=$record.vmSizes[0]; ExpiresUtc=$record.expiresUtc; OperatorRecord=$local.Control
     }
+    if ($record['clientVmSize']) { $result.ClientVmSize = $record.clientVmSize }
+    [pscustomobject]$result
 } finally { $lock.Dispose() }

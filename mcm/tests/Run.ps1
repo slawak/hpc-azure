@@ -68,6 +68,6 @@ if ($LoopbackProviders) {
         }
         $test = 'profile.tftest.hcl'
         Copy-Item -LiteralPath "$source/tests/$test" -Destination "$module/tests/$test"
-        Test-LoopbackModule $loop $module $test 5
+        Test-LoopbackModule $loop $module $test 7
     } finally { Remove-Item -Recurse -Force -LiteralPath $root }
 }

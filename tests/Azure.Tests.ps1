@@ -61,6 +61,10 @@ function Invoke-WebRequest {
         }
         if ($sim.mode -eq 'bad') { $view.output='no output' }
         if ($sim.mode -eq 'exit') { $view.exitCode=1; $view.output=$sentinel }
+        if ($sim.mode -eq 'readiness') {
+            $view.executionState='Failed'
+            $view.output="LAB_ERROR:ClientCheck line=1 type=TestException hresult=-3 readiness=seclogon`n$sentinel"
+        }
         if ($sim.mode -eq 'failure') {
             $view.executionState='Failed'
             $view.output="LAB_ERROR:Health line=1 type=TestException hresult=-3`n$sentinel"
@@ -90,19 +94,35 @@ try {
         Expect-Failure { Invoke-GuestCommand $ctx $wrong @{action=$action;node=$wrong} } '*Wrong VM*'
         $null = Invoke-GuestCommand $ctx $sim.node @{action=$action;node=$sim.node}
     }
+    # A pending client join may never block DC-only revocation. No other parallel commands.
+    $pending = Join-Path $dir pending.json
+    $sim.node = 'DC01'; $sim.action = 'ClientSeal'
+    $seal = @{action='ClientSeal';node='DC01'}
+    $props = @{asyncExecution=$true;source=@{script='test'}}
+    foreach ($node in 'CL01','DC01') {
+        @{node=$node;action='ClientJoin'} | ConvertTo-Json | Set-Content -LiteralPath $pending
+        Expect-Failure { Invoke-LabRunCommand $ctx DC01 @{action='ClientDisable'} $props } '*Unresolved*'
+        if ($node -eq 'CL01') {
+            $null = Invoke-LabRunCommand $ctx DC01 $seal $props
+            if ((Get-Content $pending -Raw | ConvertFrom-Json).node -ne 'CL01' -or
+                (Test-Path "$dir/pending-seal.json")) { throw 'Lost original client receipt.' }
+        } else { Expect-Failure { Invoke-LabRunCommand $ctx DC01 $seal $props } '*Unresolved*' }
+        Remove-Item -LiteralPath $pending
+    }
     Expect-Failure { Invoke-GuestCommand $ctx DC01 @{action='CaIssue';node='DC01'} @{pfx=$sentinel} } '*public data*'
     foreach ($mode in 'ok','missing','wrapped') {
         $sim.mode=$mode
         $data = Invoke-GuestCommand $ctx HN01 $cfg
         if (!$data.ok -or $sim.poll -lt 4) { throw 'Incomplete poll.' }
     }
-    foreach ($mode in 'wrong','bad','exit','failure') {
+    foreach ($mode in 'wrong','bad','exit','failure','readiness') {
         $sim.mode=$mode
         $pattern = switch ($mode) {
             'wrong' {'*mismatch*'}
             'bad' {'*Missing or truncated*'}
             'exit' {'*failed*'}
             'failure' {'*hresult=-3*'}
+            'readiness' {'*readiness=seclogon*'}
         }
         Expect-Failure { Invoke-GuestCommand $ctx HN01 $cfg } $pattern
     }
@@ -117,7 +137,27 @@ try {
     Expect-Failure { Invoke-GuestCommand $ctx DC01 @{action='Seal'} } '*parallel CA preparation*'
     Expect-Failure { Invoke-GuestCommand $ctx CA01 @{action='CaRevoke'} } '*parallel CA preparation*'
     $ctx.Remove('PreparingCa')
-    if ($sim.deleted -ne 17) { throw 'Missing ARM cleanup.' }
+    if ($sim.deleted -ne 19) { throw 'Missing ARM cleanup.' }
+    $before=$sim.calls
+    Expect-Failure { Invoke-LabArm GET https://management.azure.com/subscriptions/a/test a -DeadlineUtc 1 } '*deadline*'
+    if ($before -ne $sim.calls) { throw 'Expired work issued an ARM command.' }
+    $sim.mode='system'; $sim.node='DC01'; $sim.action='Seal'
+    $ctx.Run10Deadline=[datetimeoffset]::UtcNow.AddHours(40).ToUnixTimeSeconds()
+    $pending=Join-Path $dir 'pending.json'
+    $emergency=@{action='Seal';node='DC01';Emergency=$true}
+    foreach ($node in 'CM01','SQL01','OPS01','CL01','DC01','CA01') {
+        @{node=$node;action='DomainJoin'} | ConvertTo-Json | Set-Content -LiteralPath $pending
+        Expect-Failure { Invoke-LabRunCommand $ctx DC01 @{action='Seal'} $props } '*Unresolved*'
+        if ($node -in 'DC01','CA01') {
+            Expect-Failure { Invoke-LabRunCommand $ctx DC01 $emergency $props } '*Unresolved*'
+        } else {
+            $null=Invoke-LabRunCommand $ctx DC01 $emergency $props
+            if ((Get-Content $pending -Raw | ConvertFrom-Json).node -ne $node -or
+                (Test-Path "$dir/pending-seal.json")) { throw 'Lost original join evidence.' }
+        }
+        Remove-Item -LiteralPath $pending
+    }
+    $ctx.Remove('Run10Deadline')
     foreach ($mode in 'denied','lost','timeout') {
         $sim.mode=$mode
         $pattern = switch ($mode) {

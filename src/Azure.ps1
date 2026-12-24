@@ -10,11 +10,14 @@ function Get-OperatorToken {
 }
 
 function Invoke-LabArm {
-    param([string]$Method, [string]$Uri, [string]$Subscription, [object]$Body, [switch]$AllowMissing)
+    param([string]$Method, [string]$Uri, [string]$Subscription, [object]$Body, [switch]$AllowMissing, [long]$DeadlineUtc=0)
     $target = [uri]$Uri
     if ($target.Scheme -ne 'https' -or $target.Authority -ne 'management.azure.com' -or
         !$target.AbsolutePath.StartsWith("/subscriptions/$Subscription/", [StringComparison]::OrdinalIgnoreCase)) {
         throw 'Unexpected ARM target.'
+    }
+    if ($DeadlineUtc -and $DeadlineUtc -le [datetimeoffset]::UtcNow.ToUnixTimeSeconds()+1) {
+        throw 'ARM request deadline reached.'
     }
     $request = @{
         Method = $Method; Uri = $Uri; MaximumRedirection = 0; TimeoutSec = 120
@@ -27,12 +30,21 @@ function Invoke-LabArm {
     }
     # Repeating updates or a restart without knowing their state is unsafe.
     for ($i = 0; $i -lt 5; $i++) {
+        if ($DeadlineUtc) {
+            $remaining=$DeadlineUtc-[datetimeoffset]::UtcNow.ToUnixTimeSeconds()
+            if ($remaining -le 1) { throw 'ARM request deadline reached.' }
+            $request.TimeoutSec=[math]::Min([long]120,($remaining-1))
+        }
         try { $response = Invoke-WebRequest @request }
         catch { throw "ARM $Method transport failure. Inspect resource state before resuming." }
         $status = [int]$response.StatusCode
         if ($status -eq 404 -and $AllowMissing) { return $null }
         if ($status -eq 429 -or ($Method -eq 'GET' -and $status -in 500,502,503,504)) {
-            Start-Sleep -Seconds ([math]::Pow(2,$i+1))
+            $delay=[math]::Pow(2,$i+1)
+            if ($DeadlineUtc -and $DeadlineUtc -le [datetimeoffset]::UtcNow.AddSeconds($delay+1).ToUnixTimeSeconds()) {
+                throw 'No time for another ARM request.'
+            }
+            Start-Sleep -Seconds $delay
             continue
         }
         if ($status -lt 200 -or $status -ge 300) {
@@ -51,7 +63,7 @@ function Invoke-LabArm {
 }
 
 function Get-LabVmUri {
-    param($Lab, [ValidateSet('HN01','CN01','CN02','DC01','CA01')][string]$Node)
+    param($Lab, [ValidateSet('HN01','CN01','CN02','DC01','CA01','CL01')][string]$Node)
     $vm = $Lab.vm_names.$Node
     if ($vm -notmatch '^[a-zA-Z0-9-]{1,64}$' -or $Lab.resource_group -notmatch '^[a-zA-Z0-9._-]{1,90}$') {
         throw 'Unexpected VM or resource group name.'
@@ -62,17 +74,46 @@ function Get-LabVmUri {
 # https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/get?view=rest-compute-2025-04-01
 # A name may refer to a replacement VM after a portal operation. Compare platform IDs.
 function Assert-LabAzureInventory {
-    param($Lab)
+    param($Lab,[long]$ExpiresUnix=0)
     $nodes = @('DC01','HN01','CN01','CN02')
-    if ($Lab.vm_names.PSObject.Properties['CA01']) { $nodes += 'CA01' }
-    foreach ($node in $nodes) {
-        $endpoint = (Get-LabVmUri -Lab $Lab -Node $node) + '?api-version=2025-04-01'
-        $resource = Invoke-LabArm -Method GET -Uri $endpoint -Subscription $Lab.subscription_id
-        if ($resource.properties.vmId -ne $Lab.vm_ids.$node -or
-            $resource.properties.osProfile.computerName -ne $node -or
-            $resource.properties.provisioningState -ne 'Succeeded') {
-            throw "VM $node is not the ready Terraform machine. Reconcile inventory."
+    foreach ($optional in 'CA01','CL01') {
+        if ($Lab.vm_names.PSObject.Properties[$optional] -or
+            ($Lab.vm_names -is [Collections.IDictionary] -and $Lab.vm_names.Contains($optional))) {
+            $nodes += $optional
         }
+    }
+    foreach ($node in $nodes) { Assert-LabVmIdentity $Lab $node $ExpiresUnix }
+}
+
+# The local controller gets the original absolute expiry, never a new duration.
+# Keep collecting results of pending commands. Reserve the last minutes for
+# revocation rather than starting an operation whose outcome could be lost.
+function Assert-LabAccessTime([long]$ExpiresUnix,[int]$ReserveSeconds=180) {
+    if ($ExpiresUnix -and $ExpiresUnix -le [datetimeoffset]::UtcNow.ToUnixTimeSeconds()+$ReserveSeconds) {
+        throw 'Insufficient Run 09 access time. Stop new work and verify cleanup.'
+    }
+}
+
+function Assert-LabVmIdentity($Lab,[string]$Node,[long]$ExpiresUnix=0,[int]$ReserveSeconds=180) {
+    $endpoint = (Get-LabVmUri -Lab $Lab -Node $node) + '?api-version=2025-04-01'
+    # Run 08, 11:23 UTC. Removing a completed Run Command can briefly leave
+    # its VM Updating. Only repeat this GET. A changed identity always fails.
+    $deadline = [datetimeoffset]::UtcNow.AddMinutes(4)
+    for ($attempt=0; ; $attempt++) {
+        Assert-LabAccessTime $ExpiresUnix $ReserveSeconds
+        $resource = Invoke-LabArm -Method GET -Uri $endpoint -Subscription $Lab.subscription_id
+        if (!$Lab.vm_ids.$Node -or $resource.properties.vmId -ne $Lab.vm_ids.$Node -or
+            $resource.properties.osProfile.computerName -ne $Node) {
+            throw "VM $Node is not the expected Terraform machine. Reconcile inventory."
+        }
+        Assert-LabAccessTime $ExpiresUnix $ReserveSeconds
+        if ($resource.properties.provisioningState -eq 'Succeeded') { return }
+        if ($resource.properties.provisioningState -ne 'Updating' -or
+            $attempt -ge 30 -or [datetimeoffset]::UtcNow -ge $deadline) {
+            throw "VM $Node is not the ready Terraform machine. Reconcile inventory."
+        }
+        Assert-LabAccessTime $ExpiresUnix ($ReserveSeconds+8)
+        Start-Sleep -Seconds 8
     }
 }
 
@@ -98,7 +139,9 @@ function Protect-LabPayload {
 function New-GuestSource {
     param([hashtable]$Config,[switch]$HasEnvelope)
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($Config | ConvertTo-Json -Depth 6 -Compress)))
+    $client = $Config.action -clike 'Client*'
     $modules = switch ($Config.action) {
+        { $client } { 'ClientRuntime'; (Get-ClientRoute $Config.action).modules }
         { $_ -in 'Promote','Directory','Seal','DirectoryCheck' } { 'Forest' }
         { $_ -in 'DomainJoin','Member' } { 'Member' }
         { $_ -in 'SqlSessions','SqlProbe','Prepare','Verify','Setup' } { 'Database' }
@@ -124,22 +167,27 @@ function New-GuestSource {
         foreach ($module in @($modules) + 'Main') {
             if ($module) { Get-Content -Raw -Encoding utf8 -LiteralPath "$PSScriptRoot/guest/$module.ps1" }
         }
-        if ($HasEnvelope) { 'Start-GuestRequest -Config $config -Envelope $Envelope' }
-        else { 'Start-GuestRequest -Config $config' }
+        $entry = if ($client) { 'Start-ClientRequest' } else { 'Start-GuestRequest' }
+        if ($HasEnvelope) { "$entry -Config " + '$config -Envelope $Envelope' }
+        else { "$entry -Config " + '$config' }
     )
     $parts -join [Environment]::NewLine
 }
 
 function Invoke-GuestCommand {
     param($Context, [string]$Node, [hashtable]$Config, [hashtable]$Values = @{})
+    if ($Config.action -like 'Client*' -or ($Node -eq 'CL01' -and $Config.action -notin 'Transport','Boot')) {
+        throw 'Use the dedicated client dispatcher.'
+    }
     if ($Context['PreparingCa'] -and !(($Node -eq 'DC01' -and $Config.action -eq 'PkiAudit') -or
         ($Node -eq 'CA01' -and $Config.action -in 'CaInstall','CaCheck','CaIssue'))) {
         throw 'Unexpected parallel CA preparation command.'
     }
     $lab = $Context.Lab
-    $vmUri = Get-LabVmUri $lab $Node
-    $command = 'hpc-' + $Config.action.ToLowerInvariant() + '-' + [guid]::NewGuid().ToString('N').Substring(0,12)
-    $endpoint = "$vmUri/runCommands/$command" + '?api-version=2025-04-01'
+    if ($Context['Run09']) {
+        $reserve = if ($Config.action -eq 'Seal') { 0 } else { 180 }
+        Assert-LabVmIdentity $lab $Node $Context['ClientExpiresUnix'] $reserve
+    }
     $properties = @{
         source = @{script = New-GuestSource $Config -HasEnvelope:($Values.Count -gt 0)}
         asyncExecution = $true
@@ -168,12 +216,39 @@ function Invoke-GuestCommand {
         if (!$public) { throw "No transport certificate for $Node." }
         $properties.protectedParameters = @(@{name='Envelope'; value=(Protect-LabPayload $public $Values)})
     }
+    Invoke-LabRunCommand $Context $Node $Config $properties
+}
+
+function Invoke-LabRunCommand($Context,$Node,$Config,$Properties) {
+    $lab = $Context.Lab
+    $vmUri = Get-LabVmUri $lab $Node
+    $command = 'hpc-' + $Config.action.ToLowerInvariant() + '-' + [guid]::NewGuid().ToString('N').Substring(0,12)
+    $endpoint = "$vmUri/runCommands/$command" + '?api-version=2025-04-01'
     $payload = @{location=$lab.location; properties=$properties}
     $arm = @{ Subscription=$lab.subscription_id }
     # A lost PUT response does not imply the VM stopped. Never start overlapping work.
     $pending = Join-Path $Context.Directory 'pending.json'
+    # Allow only the specific DC seal while a member join is unresolved.
+    # Preserve both ARM receipts and never overlap two commands on the DC.
+    $seal = Join-Path $Context.Directory 'pending-seal.json'
+    if (Test-Path -LiteralPath $seal) { throw 'Unresolved DC command. Reconcile pending-seal.json first.' }
+    if ($Node -ceq 'DC01' -and $Config.action -ceq 'ClientSeal' -and (Test-Path -LiteralPath $pending)) {
+        $other = Get-Content -Raw -LiteralPath $pending | ConvertFrom-Json
+        if ($other.node -ceq 'CL01' -and $other.action -cin 'Transport','ClientJoin') { $pending = $seal }
+    }
+    if ($Node -ceq 'DC01' -and $Config.action -ceq 'Seal' -and $Context['Run10Deadline'] -and
+        $Config['Emergency'] -and (Test-Path -LiteralPath $pending)) {
+        $other=Get-Content -Raw -LiteralPath $pending | ConvertFrom-Json
+        if ($other.node -cin 'CM01','SQL01','OPS01','CL01' -and
+            $other.action -cin 'Transport','DomainJoin','Member','Boot') { $pending=$seal }
+    }
     if (Test-Path -LiteralPath $pending) {
         throw 'Unresolved previous Run Command. Reconcile pending.json as described in README.md.'
+    }
+    if ($Context['ClientExpiresUnix']) {
+        $closing = $Config.action -in 'ClientCaptureEnd','ClientDisable','ClientRemove','ClientSeal','Seal'
+        $reserve = if ($closing) { 0 } else { 180 }
+        Assert-LabAccessTime $Context.ClientExpiresUnix $reserve
     }
     $entry = @{ node=$Node; action=$Config.action; command=$command; endpoint=$endpoint }
     [IO.File]::WriteAllText($pending,($entry | ConvertTo-Json))
@@ -198,7 +273,7 @@ function Invoke-GuestCommand {
             if (!$terminal) { throw "Unexpected execution state for $command." }
             $output = [string]$view.PSObject.Properties['output']?.Value
             if ($view.executionState -ne 'Succeeded' -or $view.exitCode -ne 0) {
-                $reason = [regex]::Match($output,'(?m)^LAB_ERROR:[A-Za-z]+ line=\d+ type=\w+ hresult=-?\d+( setup=-?\d+| leaf=(pin|issuer|subject|privatekey|missingBC|constraints|publickey|receipt|database)| publication=(baseline|feature|setup|policy|restart|crl|check)\.\d+| sql=HPC\w+\.\w+\.(-?\d+|no-result))?\s*$').Value
+                $reason = [regex]::Match($output,'(?m)^LAB_ERROR:[A-Za-z]+ line=\d+ type=\w+ hresult=-?\d+( setup=-?\d+| readiness=seclogon| leaf=(pin|issuer|subject|privatekey|missingBC|constraints|publickey|receipt|database)| publication=(baseline|feature|setup|policy|restart|crl|check)\.\d+| sql=HPC\w+\.\w+\.(-?\d+|no-result))?\s*$').Value
                 throw "Run Command $command failed on $Node. $reason See protected guest logs."
             }
             # RunAs can insert a line break after column 256. Decode all

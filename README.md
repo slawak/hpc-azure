@@ -1,12 +1,21 @@
 # HPC Pack 2019 auf Azure testen
 
-**[Quellarchive herunterladen](docs/Releases.md)** und vor dem Entpacken die Commit-ID und Prüfsummen kontrollieren.
+[Quellarchive und Release Candidates](docs/Releases.md) · [Lauf 10A–10E, Labor-CA und unabhängige Abnahme](run10/README.md)
 
-**Für die Installation über Microsoft Configuration Manager** beginne bei [Lauf 08 mit McmStandard24](mcm/README.md). Dieser eigenständige Weg nutzt eine isolierte Site, Tasksequenzen und einen eigenen SQL Server für HPC. Die folgende Anleitung beschreibt den direkten PowerShell-Weg mit Azure SQL.
+Für **Microsoft Configuration Manager (MCM)** stehen zwei Einstiege bereit.
+
+- [HPC für eine bestehende Site paketieren](sccm/README.md). Für den Cluster gibt es Setup, Management und Betrieb. Das [separate Clientpaket](sccm/docs/Betrieb-Client.md) installiert ausschließlich die Client Utilities. Die [Abnahme der signierten Pakete](sccm/docs/Run10.md) am Standort steht noch aus.
+- [Ein eigenes Labor mit Site und SQL Server aufbauen](mcm/README.md). Im [abgeschlossenen MCM-Versuch](docs/experiment-logs/20261221-08/README.md) liefen vor und nach dem Wechsel des CA-Zertifikats insgesamt 14 Jobs mit 90 erfolgreichen Tasks. Während des Aufbaus waren Eingriffe nötig.
+
+Die folgende Anleitung beschreibt den direkten PowerShell-Weg mit Azure SQL.
 
 Mit diesem Labor installierst du **HPC Pack 2019 Update 3 (6.3.8364.0)** auf Windows Server 2025. Der Cluster besteht aus einem Head Node und zwei Compute-Knoten. Er nutzt eine eigene Active-Directory-Domäne und Azure SQL Database.
 
 Der Test zeigt, ob der Cluster nach einem Zertifikatswechsel weiter Jobs ausführt. Vor und nach dem Wechsel muss auf jedem Compute-Knoten ein Job unter `HPCLAB\hpcjob` mit Exitcode 0 enden. Mit einer eigenen Zertifizierungsstelle kannst du zusätzlich die Sperrung des alten Zertifikats prüfen.
+
+**[Lauf 09 mit eigenem HPC-Client](docs/Run09.md)** ergänzt den direkten PowerShell-Aufbau aus 07B um eine sechste VM. Ein Domänenbenutzer sendet Jobs von CL01 an den Head. Der Test prüft Berechtigungen, Zertifikatsvertrauen, SQL-Sitzungen und Ergebnisse vor und nach der Rotation. Die Anleitung beschreibt die separate Freigabe und den Abbau im lokalen Agentenprofil.
+
+Die MSI-Version des Servers und des Clients bleibt bei [Build 8363 und 8364](research/versions-8363-8364.md) auf `6.3.8328.0`. Lauf 09 prüft die Dateien jeder Rolle und schreibt die Ergebnisse in `versions.csv`. Die Dienst-EXE aus [Kapitel 28 des Betriebshandbuchs](docs/on-premises/HPC8364-Betriebshandbuch-OnPremises.md#k28) ist ein Zusatzcheck für eine Vollinstallation. Bei einem Update per KB5134825 kann sie auf dem alten Stand bleiben.
 
 ## Installation im eigenen Rechenzentrum
 
@@ -66,12 +75,12 @@ Arbeite in einer PowerShell-Sitzung und stoppe beim ersten Fehler.
 
 - Nutze ein isoliertes Testabonnement in Azure Public Cloud. Halte es von produktiven Netzen und bestehenden Domänen getrennt. Lege ein Budget und einen Löschtermin fest. Beachte das [Supportende von HPC Pack 2019](https://learn.microsoft.com/en-us/powershell/high-performance-computing/hpc-pack-2019-retirement-migration-guide?view=hpc19-ps).
 - Installiere Git, [PowerShell ab 7.4](https://learn.microsoft.com/powershell/scripting/install/installing-powershell), [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) und [Terraform](https://developer.hashicorp.com/terraform/install) ab 1.11.4 und unter 2.0. Die [Provider-Versionen](infra/versions.tf) sind festgelegt.
-- Beginne in einem neuen, privaten Verzeichnis auf einem verschlüsselten Laufwerk. **Der Terraform-State enthält neun Kennwörter, im lokalen WSL-Profil zehn.** Schütze auch Pläne, Sicherungen und das Verzeichnis `.lab` mit den privaten Schlüsseln. Deaktiviere Debug-Protokolle und PowerShell-Transkripte.
+- Beginne in einem neuen, privaten Verzeichnis auf einem verschlüsselten Laufwerk. **Der Terraform-State enthält neun Kennwörter, mit CA01 zehn und mit CA01 und CL01 vierzehn.** Schütze auch Pläne, Sicherungen und das Verzeichnis `.lab` mit den privaten Schlüsseln. Deaktiviere Debug-Protokolle und PowerShell-Transkripte.
 
-Wenn du noch keine Arbeitskopie hast, klone das Repository im geschützten Verzeichnis.
+Wenn du noch keine Arbeitskopie hast, entpacke ein [geprüftes Quellarchiv](docs/Releases.md) im geschützten Verzeichnis. Alternativ genügt der aktuelle Stand des Standardbranches.
 
 ```powershell
-git clone https://github.com/slawak/hpc-azure.git
+git clone --depth 1 --single-branch https://github.com/slawak/hpc-azure.git
 Set-Location ./hpc-azure
 ```
 

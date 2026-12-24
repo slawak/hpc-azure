@@ -1,0 +1,14 @@
+{
+  "generation": "v1",
+  "issuer": "CA01",
+  "initial_untrusted_root_denied": true,
+  "proof": "PeerChain",
+  "probe_before": "Issued",
+  "crl_before": 3,
+  "probe_after": "Revoked",
+  "crl_after": 4,
+  "active_leaf": "Issued",
+  "trusted_query": true,
+  "unauthorized_submission_denied": null,
+  "rotation_tested": false
+}

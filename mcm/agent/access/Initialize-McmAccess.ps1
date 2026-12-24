@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory)][string]$TenantId,
     [Parameter(Mandatory)][Alias('LabKey')][string]$LeaseId,
     [switch]$ManualCleanup,
+    [switch]$Run10,
     [ValidateRange(60,600)][int]$LifetimeMinutes=480,
     [string]$ConfirmLab
 )
@@ -20,6 +21,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 . "$PSScriptRoot/Guard.ps1"
 . "$PSScriptRoot/Lifecycle.ps1"
 
+if ($Run10 -and $ManualCleanup) { throw 'Run 10 requires agent cleanup without renewal.' }
 if (!$IsLinux) { throw 'Use the trusted WSL operator terminal.' }
 foreach ($id in $SubscriptionId,$TenantId,$LeaseId) { Assert-AccessGuid $id }
 $paths = Get-McmSandboxPaths
@@ -56,10 +58,12 @@ try {
         } else {
             $group = Invoke-AdminArm GET "/subscriptions/$SubscriptionId/resourceGroups/rg-$labId" '2022-09-01'
             if ($group.tags.hpcLease -cne $LeaseId) { throw 'Lease differs from the lab marker.' }
-            $record = New-McmAccessRecord $TenantId $SubscriptionId $LeaseId $group.tags.hpcExpiry $group.tags.hpcGrant $hash
+            $tags = if ($Run10) { $group.tags }
+            $record = New-McmAccessRecord $TenantId $SubscriptionId $LeaseId $group.tags.hpcExpiry $group.tags['hpcGrant'] $hash -Run10Tags $tags
         }
     } else { throw 'Missing operator journal. Check the original WSL operator account.' }
     Assert-McmAccessRecord $record $TenantId $SubscriptionId $LeaseId
+    if ([bool]$record['run10'] -ne [bool]$Run10) { throw 'Run profile differs from the operator journal.' }
     if ([bool]$record['manualCleanup'] -ne [bool]$ManualCleanup) { throw 'Cleanup mode differs from the operator journal.' }
     if ($ManualCleanup) {
         $context = Get-McmManualContext $record
@@ -68,7 +72,7 @@ try {
             throw 'Invalid or insufficient remaining access time.'
         }
     } else {
-        $context = Get-McmLease $SubscriptionId $TenantId $LeaseId $record.expiresUnix $record.timerGrant -Cleanup:($Action -ne 'Prepare')
+        $context = Get-McmLease $SubscriptionId $TenantId $LeaseId $record.expiresUnix $record.timerGrant -Cleanup:($Action -ne 'Prepare') -Run10:$Run10 -ImageVersion $record['imageVersion']
     }
     switch ($Action) {
         { $_ -in 'Prepare','Audit' } {
@@ -103,7 +107,7 @@ try {
         LabId=$labId; Phase=$record.phase; Group=$record.resourceGroupName; RunId=$record.runId
         AccessExpiresUtc=[datetimeoffset]::FromUnixTimeSeconds($record.accessEpoch)
         ManualCleanup=[bool]$ManualCleanup
-        DeleteAfterUtc=if (!$ManualCleanup) { [datetimeoffset]::FromUnixTimeSeconds($record.expiresUnix) }
+        DeleteAfterUtc=if (!$ManualCleanup -and !$Run10) { [datetimeoffset]::FromUnixTimeSeconds($record.expiresUnix) }
     }
 } finally {
     if ($lock) { $lock.Dispose() }

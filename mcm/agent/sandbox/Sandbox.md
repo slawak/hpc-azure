@@ -30,7 +30,7 @@ codex sandbox -C $agentRepo -P hpc-mcm -- /usr/bin/test '!' -r "$HOME/.azure/azu
 codex sandbox -C $agentRepo -P hpc-mcm -- /usr/bin/test '!' -r "$HOME/.local/state/hpc-azure-lab/handoff/agent.json"
 ```
 
-Erwartet werden eine positive Prüfung der Werkzeuge und des privaten Unix-Sockets sowie fünf erfolgreiche Terraform-Tests. Das veröffentlichte Skript prüft das Arbeitsverzeichnis, die schreibgeschützte Veröffentlichung und die Trennung von Betreiber und Agent. Der Offline-Test [McmSandbox.Tests.ps1](../../tests/McmSandbox.Tests.ps1) prüft zusätzlich Manipulationen der Laufzeit und der Pfade. Nur die obigen Befehle auf dem Zielgerät prüfen die tatsächlich wirksame Codex-Konfiguration.
+Erwartet werden eine positive Prüfung der Werkzeuge und des privaten Unix-Sockets sowie sieben erfolgreiche Terraform-Tests. Das veröffentlichte Skript prüft das Arbeitsverzeichnis, die schreibgeschützte Veröffentlichung und die Trennung von Betreiber und Agent. Der Offline-Test [McmSandbox.Tests.ps1](../../tests/McmSandbox.Tests.ps1) prüft zusätzlich Manipulationen der Laufzeit und der Pfade. Nur die obigen Befehle auf dem Zielgerät prüfen die tatsächlich wirksame Codex-Konfiguration.
 
 ## 3. Berechtigungen und Sitzung
 

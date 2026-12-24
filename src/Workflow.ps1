@@ -5,7 +5,7 @@ function Save-LabJournal {
     param($Context)
     $tmp = Join-Path $Context.Directory 'state.new'
     $file = Join-Path $Context.Directory 'state.json'
-    [IO.File]::WriteAllText($tmp,($Context.Journal | ConvertTo-Json -Depth 8))
+    [IO.File]::WriteAllText($tmp,($Context.Journal | ConvertTo-Json -Depth 14))
     [IO.File]::Move($tmp,$file,$true)
 }
 
@@ -72,7 +72,7 @@ function Get-PhaseConfig {
 function Connect-LabGuest {
     param($Context,[string]$Node,[hashtable]$Config)
     # Provisioning secrets and HPC data are encrypted to separate machine keys.
-    $kind = if ($Config.action -in 'Promote','Directory','DomainJoin') { 'Transport' } else { 'HpcTransport' }
+    $kind = if ($Config.action -in 'Promote','Directory','DomainJoin','ClientDirectory','ClientJoin') { 'Transport' } else { 'HpcTransport' }
     $slot = "$Node/$kind"
     if (!$Context.Transport[$slot]) {
         $request = $Config.Clone()
@@ -123,6 +123,10 @@ function Invoke-LabStep {
             'Job' { $values.job_password = $Context.Credentials.job_password }
         }
     }
+    if ($Action -eq 'Job' -and $Context.Journal['client']) {
+        $Context.Journal.client.controlPending = "$Generation-Pins"
+        Save-LabJournal $Context
+    }
     $result = Invoke-GuestCommand $Context $Node $config $values
     if ($Action -in 'Promote','DomainJoin') {
         if ($result.reboot -isnot [bool] -or !$result.boot) { throw 'Inconclusive AD deployment result.' }
@@ -141,7 +145,8 @@ function Invoke-LabStep {
     }
     if ($Action -eq 'Seal' -and $result.sealed -ne $true) { throw 'Temporary join access still open.' }
     if ($Action -eq 'Setup') {
-        if ($result.code -notin 0,3010) { throw 'Setup did not complete.' }
+        if (($result.code -isnot [int] -and $result.code -isnot [long]) -or $result.code -notin 0,3010 -or
+            ($result.code -eq 3010 -and !$result.boot)) { throw 'Setup did not complete.' }
         if ($result.code -eq 3010) {
             $Context.Journal.restart[$Node] = $result.boot
             Save-LabJournal $Context
@@ -151,6 +156,9 @@ function Invoke-LabStep {
         if (!$result.boot) { throw 'No boot timestamp before rotation restart.' }
         $Context.Journal.restart[$Node] = $result.boot
         Save-LabJournal $Context
+    }
+    if ($Action -eq 'Health' -and $Context.Journal['client']) {
+        $null = Get-Run09BuildFiles $Node $result
     }
     if ($Action -in 'Boot','Health' -and $Context.Journal.restart[$Node]) {
         if (!$result.boot -or $result.boot -eq $Context.Journal.restart[$Node]) { throw "No reboot observed on $Node." }
@@ -173,9 +181,19 @@ function Invoke-LabStep {
         }
         if (!$Context.Journal['jobIds']) { $Context.Journal.jobIds = @() }
         $Context.Journal.jobIds += $ids
-        Save-LabJournal $Context
         Write-LabEvent $Context $Node $Action @{generation=$Generation; jobs=$result.jobs}
+        if ($Context.Journal['client']) { $Context.Journal.client.Remove('controlPending') }
+        Save-LabJournal $Context
         foreach ($job in $result.jobs) { Write-Host "  $Generation job $($job.job_id) on $($job.target) succeeded." }
+    } elseif ($Action -eq 'SqlSessions' -and $Context.Journal['client']) {
+        $verified = Get-VerifiedSessionCount $result
+        Write-LabEvent $Context $Node $Action $result
+        $round = $Context.Journal.client.rounds[$Generation]
+        if ($round -and $round['complete']) {
+            $round.sqlVerified = $verified
+            Save-LabJournal $Context
+        }
+        Write-Host "Verified $verified active HN01 SQL sessions for $Generation."
     } else { Write-LabEvent $Context $Node $Action $result }
     if ($Once) {
         $Context.Journal.done += $id
@@ -201,6 +219,7 @@ function Test-LabDeployment {
 function Complete-DomainRestart {
     param($Context,[string]$Node)
     if ($Context.Journal.restart[$Node]) {
+        if ($Context.Journal['client']) { Complete-ClientRestart $Context $Node Domain; return }
         Restart-LabVM $Context $Node
         Invoke-LabStep $Context $Node Boot ad
     }
@@ -239,7 +258,10 @@ function Install-LabNodes {
         Invoke-LabStep $Context $node Stage v1 -Once
         if ($node -eq 'HN01') { Invoke-LabStep $Context HN01 Prepare v1 -Once }
         Invoke-LabStep $Context $node Setup v1 -Once
-        if ($Context.Journal.restart[$node]) { Restart-LabVM $Context $node }
+        if ($Context.Journal.restart[$node]) {
+            if ($Context.Journal['client']) { Complete-ClientRestart $Context $node Setup }
+            else { Restart-LabVM $Context $node }
+        }
         Confirm-LabNode $Context $node v1
         if ($node -eq 'HN01') {
             Invoke-LabStep $Context HN01 Verify v1
@@ -269,6 +291,10 @@ function Switch-LabGeneration {
         $id = "$node/reboot/$Target"
         if ($id -notin $Context.Journal.done) {
             Invoke-LabStep $Context $node Switch $Target $Previous -Once
+            if ($Context.Journal['client']) {
+                Complete-ClientRestart $Context $node Switch
+                continue
+            }
             Restart-LabVM $Context $node
             Invoke-LabStep $Context $node Boot $Target
             $Context.Journal.done += $id
@@ -296,10 +322,16 @@ function Invoke-LabWorkflow {
     if ($Action -eq 'Workloads') {
         if ($state.phase -notin 'v1','v2','v3') { throw 'Workloads requires a stable installation.' }
         foreach ($mode in 'Automatic','Multi','Sweep') {
+            $slot = "$($state.phase)-$mode"
+            if ($state['client'] -and $state.client.controls[$slot]) { continue }
             $config = Get-PhaseConfig $Context HN01 Job $state.phase
             $config.workload = $mode
             Write-Host "[$($state.phase)] HN01/Workloads/$mode"
             Connect-LabGuest $Context HN01 $config
+            if ($state['client']) {
+                $state.client.controlPending = $slot
+                Save-LabJournal $Context
+            }
             $result = Invoke-GuestCommand $Context HN01 $config @{job_password=$Context.Credentials.job_password}
             $count = @{Automatic=1; Multi=8; Sweep=32}[$mode]
             if ($result.mode -ne $mode -or $result.scheduler -ne 'HN01' -or
@@ -308,8 +340,12 @@ function Invoke-LabWorkflow {
                 throw 'Invalid workload evidence.'
             }
             $state.jobIds += [long]$result.job_id
-            Save-LabJournal $Context
+            if ($state['client']) {
+                $state.client.controls[$slot] = [long]$result.job_id
+                $state.client.Remove('controlPending')
+            }
             Write-LabEvent $Context HN01 Workloads $result
+            Save-LabJournal $Context
             Write-Host "$mode job $($result.job_id) passed with $count results."
         }
         return

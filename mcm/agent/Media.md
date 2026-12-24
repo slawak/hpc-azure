@@ -1,4 +1,19 @@
-# Installationsmedien für Lauf 08 freigeben
+# Installationsmedien für Lauf 08 und Lauf 10
+
+## Freigabe für Lauf 10
+
+Der [Betreiberprozess für Lauf 10](../../run10/README.md) nimmt ein privates Verzeichnis als Quelle. Dieses darf auf einer eingebundenen Freigabe liegen. Die MCM-Tasksequenz benötigt weder Download noch Zugriff auf den Blobcontainer.
+
+1. Die vier Verzeichnisse aus Variante B mit den für das isolierte Labor freigegebenen Medien für **SQL Server 2022 Evaluation** und **Configuration Manager 2509 Evaluation** vorbereiten. Die Versions- und Lizenzbedingungen vorab klären. Der Verweis auf SQL Standard im Abschnitt zu Lauf 08 gilt dort für das ältere Profil.
+2. Mit [New-McmArchives.ps1](New-McmArchives.ps1) die Archive und die Datei `blobs.json` ohne URLs erzeugen. Ihre SHA-256-Prüfsumme unabhängig festhalten. Keine extern signierten Skripte und keine Schlüssel hinzufügen.
+3. Das [HPC-Originalmedium](../../research/medium.md) als `Hpc.zip` und die [Microsoft-MSI für PowerShell 7.4.13 x64](https://github.com/PowerShell/PowerShell/releases/tag/v7.4.13) als `Tools.msi` neben die vier ZIPs legen. Beide Prüfsummen sind vorgegeben.
+4. Im WSL-Betreiberterminal die [Vorprüfung](../../run10/README.md#vorprüfung-und-separater-start) ausführen. Für die spätere Bereitstellung einen privaten Container mit den in Variante B beschriebenen Betreiberrechten verwenden. CM01, SQL01, OPS01 und CA01 benötigen HTTPS zum Blob-Endpunkt.
+
+[Media.ps1 im Betreiberbereich](../../run10/operator/Media.ps1) lädt die sechs geprüften Dateien beim Start unter einem neuen Präfix hoch. Die befristeten Lese-URLs gelten für je ein Objekt. Der Agent übergibt sie ausschließlich verschlüsselt an die Ziel-VM. 10A prüft den ZIP- und Baumhash der vier Site-Archive. SQL01 und OPS01 kontrollieren das unveränderte HPC-Archiv. CA01 und OPS01 kontrollieren bei Bedarf Hash und Herstellersignatur des PowerShell-Installers. Ein direkter Download vom Hersteller während der Tasksequenz ist ausgeschlossen.
+
+Die Quelle bleibt nach Abschluss unverändert. Die Bereinigung löscht nur selbst hochgeladene Objekte mit passendem ETag. Gelöschte oder aufbewahrte Versionen unterliegen den Richtlinien des Speicherkontos. Das Ablaufdatum der SAS bleibt unabhängig vom Laufende.
+
+Die folgenden Abschnitte beschreiben den bisherigen Lauf 08 und die gemeinsamen Schritte für den Medienaufbau.
 
 ## Variante A · Evaluierung direkt auf den Labor-VMs
 

@@ -3,8 +3,11 @@
 [CmdletBinding(DefaultParameterSetName='Signed')]
 param(
     [Parameter(Mandatory,ParameterSetName='Signed')]
+    [Parameter(Mandatory,ParameterSetName='Run10Blob')]
     [Parameter(Mandatory,ParameterSetName='Lab')][string]$BlobsPath,
     [Parameter(Mandatory,ParameterSetName='Evaluation')][switch]$VmEvaluation,
+    [Parameter(Mandatory,ParameterSetName='Run10Blob')][switch]$Run10,
+    [Parameter(Mandatory,ParameterSetName='Run10Blob')][switch]$ApproveOps01Signer,
     [Parameter(Mandatory,ParameterSetName='Evaluation')][switch]$ApproveCm01Signer,
     [Parameter(Mandatory,ParameterSetName='Signed')][string]$SignedScriptsPath,
     [Parameter(Mandatory,ParameterSetName='Signed')][ValidatePattern('^[a-f0-9]{64}\z')][string]$SignedScriptsSha256,
@@ -34,7 +37,12 @@ if ($PSCmdlet.ParameterSetName -eq 'Signed') {
     $bundle=[Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json -AsHashtable
 }
 try {
-    if ($PSCmdlet.ParameterSetName -eq 'Evaluation') {
+    if ($PSCmdlet.ParameterSetName -eq 'Run10Blob') {
+        if (!$Run10 -or !$ApproveOps01Signer) { throw 'Require explicit OPS01 signing approval.' }
+        $media=@{Schema=3;VmEvaluation=$VmEvaluation.IsPresent;ApproveOps01Signer=$true
+            AcceptLicenseTerms=$true;ApproveTemporarySqlAdmin=$true}
+        $media.Blobs=[IO.File]::ReadAllText($inputFile) | ConvertFrom-Json -AsHashtable
+    } elseif ($PSCmdlet.ParameterSetName -eq 'Evaluation') {
         if (!$VmEvaluation -or !$ApproveCm01Signer) { throw 'Explicit VM download and signer approval required.' }
         $media=@{
             Schema=2;VmEvaluation=$true;TrustLabSigner=$true;AllowUnsignedLabScripts=$false

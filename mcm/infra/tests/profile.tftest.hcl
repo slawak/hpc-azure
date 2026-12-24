@@ -203,3 +203,57 @@ run "reject_expired" {
   }
   expect_failures = [data.azurerm_resource_group.lab]
 }
+
+run "run10" {
+  command = apply
+  variables {
+    run10         = true
+    image_version = "26100.1234.250101"
+  }
+  override_data {
+    target = data.azurerm_resource_group.lab
+    values = {
+      location = "swedencentral"
+      tags = {
+        hpcLab          = "hpcmcm08-1234abcd"
+        purpose         = "McmStandard24"
+        hpcLease        = "1234abcd-1111-2222-3333-444444444444"
+        hpcCleanup      = "Agent"
+        hpcImageVersion = "26100.1234.250101"
+        hpcRun          = "10"
+        hpcExpiry       = "2208988800"
+      }
+    }
+  }
+  override_resource {
+    target = azurerm_network_interface.node["OPS01"]
+    values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcmcm08-1234abcd/providers/Microsoft.Network/networkInterfaces/nic-ops01" }
+  }
+  override_resource {
+    target = azurerm_network_interface.node["CL01"]
+    values = { id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-hpcmcm08-1234abcd/providers/Microsoft.Network/networkInterfaces/nic-cl01" }
+  }
+  assert {
+    condition = (
+      alltrue([for vm in azurerm_windows_virtual_machine.node : vm.source_image_reference[0].version == "26100.1234.250101"]) &&
+      length(output.lab.vm_names) == 9 && length(random_password.lab) == 18 &&
+      output.lab.private_ips.CL01 == "10.77.0.8" && output.lab.private_ips.OPS01 == "10.77.0.9" &&
+      length(azurerm_network_interface.node["CA01"].dns_servers) == 0 &&
+      local.roles.CA01 == "workgroup-ca" && !contains(local.members, local.nodes.CA01) &&
+      alltrue([for r in azurerm_network_security_group.nodes.security_rule :
+        !startswith(r.name, "AllowOperationsRpc") || r.destination_address_prefix == local.nodes.CM01
+      ]) &&
+      length(azurerm_network_security_group.nodes.security_rule) == 23 &&
+      alltrue([for r in azurerm_network_security_group.nodes.security_rule :
+        r.destination_port_range != "1433" || r.source_address_prefix == "10.77.0.10"
+      ])
+    )
+    error_message = "Check the nine-node inventory, workgroup CA, SQL isolation and Run 10 rules."
+  }
+}
+
+run "reject_run10_on_standard_lease" {
+  command = plan
+  variables { run10 = true }
+  expect_failures = [data.azurerm_resource_group.lab]
+}

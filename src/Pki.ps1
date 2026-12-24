@@ -93,7 +93,7 @@ function Initialize-LabCertificateMode {
 }
 
 function Sync-LabTrust {
-    param($Context)
+    param($Context,[switch]$PassThru)
     $pki = $Context.Journal.pki
     $crl = Invoke-GuestCommand $Context $Context.CaNode (Get-PhaseConfig $Context $Context.CaNode CaCrl ad)
     Confirm-LabPkiDirectory $Context
@@ -112,8 +112,13 @@ function Sync-LabTrust {
         $number = [long]$result.crl_number
         Write-LabEvent $Context $node TrustCa @{issuer=$pki.pin; crl_number=$result.crl_number}
     }
+    if ($PassThru -and $pki.Contains('crlNumber') -and $number -lt $pki.crlNumber) {
+        throw 'Cluster CRL number regressed.'
+    }
     $pki.crlNumber = $number
     Save-LabJournal $Context
+    # Run 09 sends the identical signed bytes to CL01 outside the HPC node loop.
+    if ($PassThru) { return $crl.der }
 }
 
 # Offline controller verifies key, signature and path to this exact private root.
@@ -158,10 +163,23 @@ namespace HpcLab {
 '@
 }
 
-function Get-AdcsLabGeneration {
-    param($Context,[ValidateSet('probe','v1','v2','v3')]$Generation,[switch]$Create)
+function Assert-LabClientGeneration($Context,[string]$Stage) {
     $state = $Context.Journal
     $pki = $state.pki
+    if ($state.phase -cne 'v1' -or $state.certificate_mode -cne 'Adcs' -or
+        $Context.CaNode -cne 'CA01' -or $Context.Lab.private_ips.CL01 -cne '10.77.0.20' -or
+        $Context['LocalCrl'] -isnot [bool] -or !$Context.LocalCrl -or
+        $pki.probeState -cne 'complete' -or !$pki.issued['probe'] -or !$pki.issued.probe.revoked -or
+        $pki['clientProbeState'] -cne $Stage -or $state.certs['clientprobe']) {
+        throw 'The separate client probe requires a completed 07B probe and active v1 on run 09.'
+    }
+}
+
+function Get-AdcsLabGeneration {
+    param($Context,[ValidateSet('probe','clientprobe','v1','v2','v3')]$Generation,[switch]$Create)
+    $state = $Context.Journal
+    $pki = $state.pki
+    if ($Generation -eq 'clientprobe') { Assert-LabClientGeneration $Context started }
     if ($Generation -eq 'v3' -and (!$Context['SeparateCa'] -or $pki.probeState -ne 'complete' -or
         !$pki.issued['probe'] -or $pki.issued.probe.revoked -ne $true)) {
         throw 'CA rotation requires a verified revoked probe.'
@@ -172,7 +190,7 @@ function Get-AdcsLabGeneration {
     $issuer = $Context.Issuer
     $known = $pki.issued[$Generation]
     if ($known) {
-        if ($Generation -ne 'probe' -and ($state.certs[$Generation] -ne $known.thumbprint -or
+        if ($Generation -notin 'probe','clientprobe' -and ($state.certs[$Generation] -ne $known.thumbprint -or
             (Get-LabCertificateThumbprint -Path $file -Password $password -Issuer $issuer -LocalCrl:([bool]$Context['LocalCrl'])) -ne $known.thumbprint)) {
             throw 'Issued PFX and saved certificate do not match.'
         }
@@ -210,7 +228,7 @@ function Get-AdcsLabGeneration {
         foreach ($other in $pki.issued.Values) {
             if ($other.request_id -eq $reply.request_id -or $other.thumbprint -eq $leaf.Thumbprint) { throw 'Duplicate CA receipt.' }
         }
-        if ($Generation -ne 'probe') {
+        if ($Generation -notin 'probe','clientprobe') {
             if (!(Test-Path -LiteralPath $file)) {
                 Write-LabKeyFile -Destination $file -Bytes (Export-LabPfx $leaf $rsa $password)
             }
@@ -256,8 +274,9 @@ function Confirm-LabPublicLeaf {
 }
 
 function Revoke-LabGeneration {
-    param($Context,[ValidateSet('probe','v1')]$Generation)
+    param($Context,[ValidateSet('probe','clientprobe','v1')]$Generation)
     $state = $Context.Journal
+    if ($Generation -eq 'clientprobe') { Assert-LabClientGeneration $Context revoking }
     if (($Generation -eq 'v1' -and $state.phase -ne 'retiring') -or
         ($Generation -eq 'probe' -and $state.pki.probeState -ne 'revoking')) { throw 'Unsafe revocation phase.' }
     $record = $state.pki.issued[$Generation]
@@ -272,6 +291,8 @@ function Revoke-LabGeneration {
         Save-LabJournal $Context
         Write-LabEvent $Context $Context.CaNode CaRevoke @{generation=$Generation; request_id=$record.request_id; thumbprint=$record.thumbprint}
     }
+    # The client workflow updates all four trust stores from a single CaCrl result.
+    if ($Generation -eq 'clientprobe') { return }
     Sync-LabTrust $Context
     Confirm-LabPublicLeaf $Context $Generation -Revoked
 }

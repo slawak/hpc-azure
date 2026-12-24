@@ -1,0 +1,19 @@
+# Use a private working directory OUTSIDE this tree.
+*.cer
+*.crt
+*.csr
+*.der
+*.pfx
+*.p12
+*.key
+*.pem
+*.p7b
+*.cms
+*.request
+*.zip
+*.log
+*.json
+!examples/*.json
+build/
+private/
+__pycache__/

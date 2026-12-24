@@ -2,11 +2,30 @@
 
 [Zum Ablauf](README.md) · [Referenzstand 07B](https://github.com/slawak/hpc-azure/tree/c7855baff1f7520eedcc756150d1f3a45716c516) · [CI für diesen Branch](https://github.com/slawak/hpc-azure/actions/workflows/validate.yml?query=branch%3Acodex%2Flocal-lab-run-08-mcm)
 
-**Ergebnis der statischen Prüfung**. Der Ablauf lässt sich offline zusammenstellen, simulieren und auswerten. Es liegt noch kein Nachweis vor, dass H08 die Tasksequenzen auf realen Windows-Clients ausgeführt hat. Die vorliegenden Messwerte aus [Lauf 07](../docs/experiment-logs/20261220-07/README.md) gelten nur für das dort beschriebene Labor. Für Lauf 08 sind die Jobzahlen Sollwerte.
+**Installation und Rotation sind im Labor nachgewiesen.** Auf der Site H08 schloss der Betreiber am 21. Dezember 2026 alle 39 Schritte einschließlich der zweiten Jobprüfung ab. Der Export folgte danach. Die 64 bestätigten Gerätezuweisungen zählen die abgenommenen Ergebnisse. Fehlgeschlagene oder ersetzte Zuweisungen sind im [Versuchsprotokoll](../docs/experiment-logs/20261221-08/README.md) gesondert dokumentiert.
+
+| Messwert | CA-Zertifikat v1 | CA-Zertifikat v2 |
+|---|---:|---:|
+| Jobs mit vollständigem Ergebnis | 7 | 7 |
+| Tasks auf CN01 / CN02 | 27 / 18 | 25 / 20 |
+| Tasks mit Exitcode 0 | 45 | 45 |
+| Neustarts | 3 nach Setup | 3 nach Wechsel |
+
+Die [Jobdaten](../docs/experiment-logs/20261221-08/jobs.csv) belegen pro Generation zwei Runden gezielter Jobs, eine automatische Zuteilung, acht parallele Tasks und einen Parameterlauf mit 32 Tasks. Die [Neustarts](../docs/experiment-logs/20261221-08/reboots.csv) zeigen den Wechsel zuerst auf CN01 und CN02 und zuletzt auf HN01. Die [Kontrollpunkte](../docs/experiment-logs/20261221-08/checkpoints.md) belegen anschließend die Zertifikatsbindungen, die SQL-Prüfungen einschließlich des Head-Computerkontos und die Wiederaufnahme des Betriebs.
+
+Im vollständigen Checkout prüft `pwsh -NoProfile -File ./tests/Sccm.Run08.Tests.ps1` die öffentlichen Daten gegen die [Task- und Jobprüfungen der Pakete](../tests/Sccm.Run08.Tests.ps1). Der Test vergleicht auch die Neustartreihenfolge mit den Plänen für `Install` und `Rotate`. Die Identität im Export ist anonymisiert. Aus den veröffentlichten Daten allein lassen sich weder das Windows-Token noch der private MCM-Beleg oder eine neue Paketfreigabe ableiten.
+
+### Welche Nachweise noch fehlen
+
+Der Lauf erforderte Eingriffe. Die NSG wurde nach einer Policy-Ablehnung importiert, Paketrichtlinien kamen verspätet an, für SQL waren signierte Korrekturen und ein konsistenter Neuaufbau nötig. Die erste Prüfung des Heads lief vor dem Start von `CcmExec`. Eine separate Verifikation diente der Laborreparatur. Diese Eingriffe sind keine freigegebenen Schritte für den Regelbetrieb.
+
+- Für die Wiederholung eine freigegebene Revision durchgängig einsetzen. Keine manuellen Zeitplanstarts, Journaländerungen oder separaten Verifikationsaufträge. Die [Kriterien für den Neuaufbau](../docs/experiment-logs/20261221-08/README.md#abnahmekriterien-für-lauf-09) getrennt prüfen.
+- Der Betreiber entfernte die Infrastruktur manuell. Der Entzug der temporären SQL-Rechte wurde kontrolliert. Der Entzug des Azure-Zugangs und die automatische Löschung bleiben getrennte Prüfungen.
+- Die [Zusammenfassung](../docs/experiment-logs/20261221-08/summary.json) weist weder Rückwechsel noch Stilllegung aus. Die [drei eigenständigen Pakete](../sccm/README.md) haben einen eigenen [Abnahmeplan](../sccm/docs/Run10.md). Die Prüfung der veröffentlichten Ergebnisdaten ersetzt keine Abnahme dieser Pakete.
 
 ## Abnahme des WSL-Agenten
 
-[Der Ablauf mit hpc-mcm](agent/README.md) erweitert den Prüfstand um sieben Testsuiten. Die folgenden Ergebnisse stammen aus lokalen Prüfungen. Die Spalte rechts nennt die Nachweise für den ersten Einsatz im Testabo.
+[Der Ablauf mit hpc-mcm](agent/README.md) erweitert den Prüfstand um sieben Testsuiten. Die folgenden Ergebnisse stammen aus lokalen Prüfungen. Die rechte Spalte nennt die je Versuch erforderlichen Kontrollen. Die oben beschriebenen Messwerte beziehen sich auf den abgeschlossenen Versuch.
 
 | Bereich | Offline geprüft | Im Labor nachweisen |
 |---|---|---|
@@ -32,7 +51,7 @@ Die Terraform-Profiltests liefen lokal mit den optionalen Loopback-Providern. Di
 
 Der [Abschluss von 07B](../docs/experiment-logs/20261220-07/B/events.csv) belegt sieben Jobs mit 45 Tasks je Zertifikatsgeneration. Die [Referenzprüfung](../docs/experiment-logs/20261220-07/verify.py) für beide 07-Läufe bestand. Der [Vergleichstest](tests/Evidence.Tests.ps1) prüft die Reihenfolge der HPC-Aktionen und vergleicht die 90 simulierten Aufgaben zeilenweise mit [07B](../docs/experiment-logs/20261220-07/B/jobs.csv). Zeitstempel und die freie Rechnerwahl des Schedulers dürfen abweichen. Im Standardplan werden sechs Neustarts erwartet, einschließlich der drei zusätzlichen, bewusst erzwungenen Neustarts nach dem Setup.
 
-## Was bereits geprüft wurde
+## Separate Offline-Prüfungen
 
 | Bereich | Umfang und Ergebnis |
 |---|---|
@@ -73,9 +92,9 @@ pwsh -NoProfile -File ./tests/Run.ps1 -MediaPath $media -ScriptDomDll $parser
 
 Bei eingeschränkter lokaler Kommunikation kann der MCM-Test mit `-LoopbackProviders` das [bestehende Testverfahren](../tests/Loopback.ps1) verwenden. Ein bereits bezogenes Archiv mit `-LoopbackArchive` übergeben. So liefen Terraform-Validierung und Tests in der lokalen Sandbox. Die CI verwendet die gesperrten offiziellen Provider. Die Loopback-Builds ausschließlich in der temporären Testkopie verwenden.
 
-## Was der erste Live-Lauf nachweisen muss
+## Prüfliste für die Wiederholung im Labor
 
-1. **Vor der Bereitstellung** die aktuellen Preise, die SKU-Freigaben, das Windows-Image mit MANA-Netzwerk- und NVMe-Speichertreibern sowie die erste erfolgreiche Timer-Ausführung prüfen. Der Zeitbedarf der Site und der Verteilung ist noch unbekannt. Die Laufzeitreserve muss auch für Sicherung der Ergebnisse und Abbau reichen.
+1. **Vor der Bereitstellung** die aktuellen Preise, die SKU-Freigaben, das Windows-Image mit MANA-Netzwerk- und NVMe-Speichertreibern sowie die erste erfolgreiche Timer-Ausführung prüfen. Zeitbedarf für die Site und die Verteilung mit der neuen Revision erneut messen. Die Laufzeitreserve muss auch für Sicherung der Ergebnisse und Abbau reichen.
 2. **Nach dem Domänenaufbau** die beiden OUs, deaktivierte Beitrittskonten, lokale Administratoren, DNS und geschützte Übergabepfade prüfen. Kontrollieren, dass weder DC01 noch CA01 zu den Zielsammlungen der Site gehören.
 3. **Vor den HPC-Schritten** die konkrete MCM-Baseline, ADK, SQL-Updates und die Lizenzbedingungen freigeben. Die Site, Enhanced HTTP, vier genehmigte Clients, SMB-Verschlüsselung und effektiven NTFS-Zugriff prüfen. SQL01 muss ein gültiges TLS-Zertifikat liefern. Aus dem Netz darf nur HN01 die HPC-Instanz erreichen.
 4. **Bei `01-preflight` anhalten.** Im echten Cache die Paketstruktur, Authenticode, `AllSigned`, x64-SYSTEM, Taskplaner, das erhöhte Setupkonto und den Zugriff auf die jeweiligen Übergaben prüfen. Den Rückgabestatus des [SMS Providers](https://learn.microsoft.com/en-us/intune/configmgr/develop/reference/core/servers/configure/sms_classicdeploymentassetdetails-server-wmi-class) mit Konsole, `smsts.log` und den vier Belegen auf CM01 abgleichen. Erst nach Übereinstimmung die Probe ausstellen.

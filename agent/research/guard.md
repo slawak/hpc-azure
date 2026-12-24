@@ -17,6 +17,18 @@ Die [Bindungen](../access/Access.Model.ps1) verwenden `All` und `Default`. Die R
 | Datenbanken | Feste Zuordnung nach [sql.tf](../../infra/sql.tf). S3 für HPCScheduler. S1 für HPCManagement, HPCReporting und HPCMonitoring. S0 für HPCDiagnostics, HPCHAStorage und HPCHAWitness. Systemdatenbank `master` ausgenommen. Keine benutzerzugewiesene Datenbankidentität. |
 | Freigabeprobe | Zugelassen sind die NSG-Namen `nsg-<labId>-nodes` und `nsg-<labId>-sql`. Eine NSG mit dem reservierten Namen `deny-probe-<labId>` muss gerade wegen dieser Zuweisung abgewiesen werden. Ein allgemeines HTTP 403 oder eine andere Richtlinie genügt nicht. |
 
+## Lokales Profil für Lauf 09
+
+Die [Übergabe des Betreibers](../examples/Initialize-LocalAzureLab.ps1) legt mit `-Client09` in einer frischen Laborgruppe sechs VM-Namen fest. Ohne den Schalter bleibt die lokale Freigabe auf fünf VMs einschließlich CA01 beschränkt. Die [Ergänzung der Deny-Regel](../access/Client09.Guard.ps1) bindet CL01 an die angegebene Größe. Die anderen fünf VMs behalten `Standard_D4s_v5`. Für jede VM gelten genau ein Computername, eine OS-Platte und eine NIC mit fester privater Adresse. CL01 erhält weder eine verwaltete Identität noch eine zusätzliche Datenplatte. Der Zugriff auf andere Ressourcengruppen und die Rechte auf Abonnementebene bleiben unverändert.
+
+Der [lokale Test](../tests/Client09Guard.Tests.ps1) prüft 46 Fälle für Lauf 07 und 09 einschließlich vertauschter Größen und Adressen. Der geprüfte Regelbaum für 09 entspricht dem [Microsoft-Schema](https://schema.management.azure.com/schemas/2020-10-01/policyDefinition.json). Die 52 verwendeten Provider-Aliase fanden sich im [öffentlichen Aliasverzeichnis](https://github.com/maciejporebski/azure-policy-aliases). Dies ist eine Sekundärquelle. Prüfe die verfügbaren Aliase und API-Versionen vor dem ersten Aufbau über das Betreiberkonto.
+
+```powershell
+./agent/tests/Client09Guard.Tests.ps1 -CheckAliasesInSubscription $subscriptionId
+```
+
+Die Live-Auswertung in Azure bleibt zu testen. Die Richtlinie begrenzt die Namen der NSGs. Der Agent kann ihre Regeln weiterhin ändern. Der [Launcher](../access/LocalHpc.Verification.ps1) liest die effektiven Regeln an allen sechs NICs vor den Clienttests aus. Das ist eine Momentaufnahme. Ein abweichender Zugriff über direkte ARM-Aufrufe oder zwischen zwei Prüfungen bleibt möglich. Die Gastberechtigungen des Testbenutzers begrenzen den Azure-Agenten nicht. Siehe [Betriebsablauf für Lauf 09](../../docs/Run09.md).
+
 ## Validierung vor Betrieb
 
 1. Die Rollen und die Parametrisierung mit den Terraform-Deklarationen abgleichen. Nur benötigte VM-Größen angeben. Die Verweise auf VNet, PIP, AD-Disk und SQL-Server sind feste vollständige Ressourcen-IDs.

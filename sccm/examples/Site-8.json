@@ -1,0 +1,48 @@
+{
+  "SiteCode": "H10",
+  "NetbiosDomain": "HPCLAB",
+  "Provider": "CM01.hpc.test",
+  "DistributionPoint": "CM01.hpc.test",
+  "Devices": {
+    "HN01": {
+      "ResourceId": 16777501,
+      "CollectionId": "H1010001"
+    },
+    "CN01": {
+      "ResourceId": 16777502,
+      "CollectionId": "H1010002"
+    },
+    "CN02": {
+      "ResourceId": 16777503,
+      "CollectionId": "H1010003"
+    },
+    "CN03": {
+      "ResourceId": 16777504,
+      "CollectionId": "H1010004"
+    },
+    "CN04": {
+      "ResourceId": 16777505,
+      "CollectionId": "H1010005"
+    },
+    "CN05": {
+      "ResourceId": 16777506,
+      "CollectionId": "H1010006"
+    },
+    "CN06": {
+      "ResourceId": 16777507,
+      "CollectionId": "H1010007"
+    },
+    "CN07": {
+      "ResourceId": 16777508,
+      "CollectionId": "H1010008"
+    },
+    "CN08": {
+      "ResourceId": 16777509,
+      "CollectionId": "H1010009"
+    },
+    "OPS01": {
+      "ResourceId": 16777510,
+      "CollectionId": "H1010010"
+    }
+  }
+}

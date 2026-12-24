@@ -62,7 +62,7 @@ jobs:
           grep -Eq '^run "lab_contract" *\{' "infra/$suite"
           log="$RUNNER_TEMP/terraform-mocks.log"
           terraform -chdir=infra test -filter="$suite" -no-color | tee "$log"
-          grep -Fxq 'Success! 5 passed, 0 failed.' "$log"
+          grep -Fxq 'Success! 9 passed, 0 failed.' "$log"
 
       - name: Validate the separate McmStandard24 Terraform profile with mocks
         shell: bash
@@ -76,13 +76,13 @@ jobs:
           done
           log="$RUNNER_TEMP/mcm-mocks.log"
           terraform -chdir=mcm/infra test -filter="$suite" -no-color | tee "$log"
-          grep -Fxq 'Success! 5 passed, 0 failed.' "$log"
+          grep -Fxq 'Success! 7 passed, 0 failed.' "$log"
 
-      - name: Check the Run 08 agent against Terraform's mock plan
+      - name: Check the Run 08 and Run 10 agents against Terraform's mock plan
         shell: bash
         run: |
           # Reuse the profile's two mock providers, overrides and variables.
-          # A fresh plan-only test emits resource_changes, unlike the five profile tests.
+          # A fresh plan-only test emits resource_changes, independent of the profile tests.
           suite=tests/agent-plan.tftest.hcl
           plan="$RUNNER_TEMP/mcm-mock-plan.json"
           trap 'rm -f -- "mcm/infra/$suite" "$plan"' EXIT
@@ -94,6 +94,13 @@ jobs:
             jq -es '[.[] | select(.type == "test_plan" and .["@testrun"] == "agent_plan") | .test_plan] |
               if length == 1 then .[0] | {resource_changes} else error("Expected one agent plan") end' > "$plan"
           pwsh -NoLogo -NoProfile -File ./mcm/tests/McmTerraform.Tests.ps1 -MockPlanPath "$plan"
+          sed '/^run "standard24" {/,$d' "$source" > "mcm/infra/$suite"
+          sed -n '/^run "run10" {/,/^  assert {/p' "$source" | sed '$d; s/command = apply/command = plan/' >> "mcm/infra/$suite"
+          echo '}' >> "mcm/infra/$suite"
+          terraform -chdir=mcm/infra test -filter="$suite" -json -verbose -no-color |
+            jq -es '[.[] | select(.type == "test_plan" and .["@testrun"] == "run10") | .test_plan] |
+              if length == 1 then .[0] | {resource_changes} else error("Expected one Run 10 plan") end' > "$plan"
+          pwsh -NoLogo -NoProfile -File ./mcm/tests/McmTerraform.Tests.ps1 -MockPlanPath "$plan" -Run10Mock
 
   powershell:
     strategy:
@@ -101,7 +108,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       POWERSHELL_TELEMETRY_OPTOUT: "1"
     steps:
@@ -119,6 +126,9 @@ jobs:
           $files += @(Get-ChildItem -LiteralPath $paths -Filter '*.ps1' -File | Where-Object Name -NotMatch 'Tests?\.')
           $files += @(Get-Item ./mcm/Invoke-Step.ps1, ./mcm/Invoke-Worker.ps1, ./mcm/bootstrap/Join.ps1, ./mcm/pki/Import-CertDrop.ps1)
           $files += @(Get-Item ./mcm/agent/Guest.ps1, ./mcm/agent/rollout/Rollout.ps1, ./mcm/agent/site/Site.ps1)
+          $files += @(Get-ChildItem -LiteralPath ./run10 -Filter '*.ps1' -File | Where-Object {
+            $_.BaseName -notin 'Register-Run10Integration','Controller','TrialEvidence'
+          })
           if (!$files.Count) { throw 'No guest scripts found' }
           foreach ($file in $files) {
             $tokens = $errors = $null

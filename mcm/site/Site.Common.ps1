@@ -1,6 +1,6 @@
 # Pure plan functions also run on the offline test runner.
 function Assert-SiteTarget {
-    param([string]$Phase,[string]$Computer,[string]$Identity)
+    param([string]$Phase,[string]$Computer,[string]$Identity,[switch]$Run10)
     $allowed = switch ($Phase) {
         'Prerequisites' { 'CM01' }
         'Sql'           { 'CM01','SQL01' }
@@ -8,7 +8,7 @@ function Assert-SiteTarget {
         'PinSqlTls'     { 'HN01' }
         'Site'          { 'CM01' }
         'Boundary'      { 'CM01' }
-        'Client'        { 'SQL01','HN01','CN01','CN02' }
+        'Client'        { 'SQL01','HN01','CN01','CN02'; if ($Run10) { 'CL01','OPS01' } }
         'Validate'      { 'CM01' }
         'EnableSqlInit' { 'SQL01' }
         'RevokeSqlInit' { 'SQL01' }
@@ -24,18 +24,29 @@ function Assert-SiteTarget {
 # Read the effective rule and filters, including GPO overrides. A matching name
 # in the persistent policy alone is insufficient. Do not repair drift silently.
 function Assert-SiteFirewall {
-    param([ValidateSet('H08-MCM','H08-SQL')][string]$Name)
-    if ($Name -eq 'H08-SQL') {
+    param([ValidateSet('H08-MCM','H08-SQL','H10-RPCSS','H10-WMI')][string]$Name,[switch]$Run10)
+    $service=$null
+    if ($Name -in 'H10-RPCSS','H10-WMI') {
+        if (!$Run10) { throw 'The SMS Provider firewall exceptions require Run 10.' }
+        $clients=@('10.77.0.9')
+        $service=if ($Name -eq 'H10-RPCSS') { 'RpcSs' } else { 'Winmgmt' }
+        $ports=if ($Name -eq 'H10-RPCSS') { '135' } else { '49152-65535' }
+    } elseif ($Name -eq 'H08-SQL') {
         $ports = @('1433')
         $clients = @('10.77.0.10')
     } else {
         $ports = @('80','443','445','10123')
         $clients = @('10.77.0.7','10.77.0.10','10.77.0.11','10.77.0.12')
+        if ($Run10) { $clients+=@('10.77.0.8','10.77.0.9') }
     }
     $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Name $Name -ErrorAction Stop)
     if ($rules.Count -ne 1 -or [string]$rules[0].Enabled -ne 'True' -or
         $rules[0].Direction -ne 'Inbound' -or $rules[0].Profile -ne 'Domain' -or
         $rules[0].Action -ne 'Allow') { throw "Invalid active firewall rule $Name." }
+    if ($service) {
+        $filter=@(Get-NetFirewallServiceFilter -AssociatedNetFirewallRule $rules[0] -ErrorAction Stop)
+        if ($filter.Count -ne 1 -or $filter[0].Service -ine $service) { throw "Unexpected service on firewall rule $Name." }
+    }
     $port = @(Get-NetFirewallPortFilter -AssociatedNetFirewallRule $rules[0] -ErrorAction Stop)
     $address = @(Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $rules[0] -ErrorAction Stop)
     if ($port.Count -ne 1 -or $address.Count -ne 1 -or $port[0].Protocol -notin 'TCP','6' -or

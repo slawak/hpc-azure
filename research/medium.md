@@ -56,9 +56,9 @@ Die Auswertung umfasste lesenden Zugriff auf PE-Versionsfelder, eingebettete UTF
 | Fundstelle im Medium oder in der MSI-Nutzlast | Befund | Konsequenz für die Abnahme |
 |---|---|---|
 | `setup.exe` | `FileVersion 6.3.8364.0` | Vor dem Start prüfen. |
-| `setup/HpcServer_x64.msi` und `setup/HpcClient_x64.msi`, Tabelle `Property` | `ProductVersion 6.3.8328.0` | Eine alleinige Prüfung der MSI-Version würde den Build falsch einordnen. |
+| `setup/HpcServer_x64.msi` sowie `setup/HpcClient_x64.msi` und `setup/HpcWebComponents.msi`, Tabelle `Property` | `ProductVersion 6.3.8328.0` | Eine alleinige Prüfung der MSI-Version würde den Build falsch einordnen. |
 | `setup/HpcCompute_x64.msi`, Tabelle `Property` | Compact ComputeNode, `6.3.8364.0` | Die reguläre Compute-Rolle ist auch als Feature `ComputeNode` des Server-MSI sichtbar. |
-| `Bin/HpcScheduler.exe`, `Bin/HpcNodeManager.exe`, `HpcServerVersion.dll`, `HpcClientVersion.dll`, `CCPPSH.dll` | Dateiversion `6.3.8364.0` | Rollenabhängig Dateien und laufende Dienste nach dem Reboot prüfen. |
+| `Bin/HpcScheduler.exe`, `Bin/HpcNodeManager.exe`, `HpcServerVersion.dll`, `HpcClientVersion.dll`, `CCPPSH.dll` | Dateiversion `6.3.8364.0` | Für die Vollinstallation auch die [rollenbezogenen DLLs](versions-8363-8364.md) und die laufenden Dienste prüfen. Dienst-EXEs allein belegen keinen Patchstand. |
 | `PowerShell/Microsoft.Hpc/Microsoft.Hpc.psd1` | Modulversion `6.0.0.0`, RootModule `CCPPSH.dll` | Für Build-Checks die Binärdatei verwenden. Lokale Cmdlet-Hilfe liegt in `Bin/CCPPSH.dll-Help.xml`. |
 
 Der eingebettete Einzel-Head-Hilfetext in `setup/HpcSetupChainer.exe` beschreibt `-Unattend -HeadNode` mit `-SSLThumbprint` und den folgenden Verbindungen. Die Compute-Variante verwendet `-ComputeNode:<head>` und `-SSLThumbprint`. Den privaten Schlüssel daher bereits vor Setup geschützt in den passenden Computerspeicher importieren. PFX-Kennwörter in der Prozessbefehlszeile vermeiden.

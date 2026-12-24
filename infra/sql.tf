@@ -66,11 +66,13 @@ resource "azurerm_private_dns_zone_virtual_network_link" "sql" {
 }
 
 resource "azurerm_private_endpoint" "sql" {
-  name                = "pe-${local.lab_id}-sql"
-  resource_group_name = azurerm_resource_group.lab.name
-  location            = azurerm_resource_group.lab.location
-  subnet_id           = azurerm_subnet.sql.id
-  tags                = local.tags
+  name = "pe-${local.lab_id}-sql"
+  # The Run 09 sandbox allows only explicitly named network interfaces.
+  custom_network_interface_name = var.client_enabled ? "nic-${local.lab_id}-sql" : null
+  resource_group_name           = azurerm_resource_group.lab.name
+  location                      = azurerm_resource_group.lab.location
+  subnet_id                     = azurerm_subnet.sql.id
+  tags                          = local.tags
 
   private_service_connection {
     name                           = "sql"

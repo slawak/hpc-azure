@@ -10,6 +10,19 @@ Dieses Terraform-Modul stellt die sieben Windows-Server für [Lauf 08](../README
 
 Alle VMs verwenden Windows Server 2025 Datacenter Gen2, Secure Boot, vTPM und beschleunigte Netzwerke. Auf DC01 bleibt die separate 32-GiB-Datenplatte an SCSI-LUN 0 mit deaktiviertem Hostcache für [Forest.ps1](../../src/guest/Forest.ps1). CM01 erhält eine 256-GiB-Systemplatte. Freien Platz und Partitionsgröße vor dem Kopieren der Medien prüfen. Die drei HPC-VMs brauchen ein [NVMe- und MANA-fähiges Image](https://learn.microsoft.com/azure/virtual-machines/sizes/lifecycle/sizes-v6-v7-modernization-plan). Für reproduzierbare Läufe die in der Region verfügbare Image-Version in `TF_VAR_image_version` als `x.y.z` festlegen. Die Voreinstellung ist `latest`.
 
+## Abweichungen für den kombinierten Lauf 10
+
+Für [Lauf 10](../../sccm/docs/Run10.md) gilt der eigene [Zugriffsablauf](../agent/access/Access.md#lauf-10). Die übrigen Beispiele hier zeigen Lauf 08. Die einzige neu angelegte Gruppe erhält `hpcRun=10`, `hpcCleanup=Agent` und `hpcImageVersion`. Die Vorprüfung ermittelt die verfügbare Version des [Windows-Images in der Region](https://learn.microsoft.com/rest/api/compute/virtual-machine-images/list). Die Lease, Azure Policy und der Terraform-Plan binden diese Version für alle neun VMs. Bestehende Belegung in Sweden Central und neue 28 vCPUs dürfen bei der Vorprüfung zusammen 30 vCPUs nicht überschreiten. Der Test reserviert keine Kapazität für parallele Änderungen am Abonnement.
+
+Die Lease von 48 Stunden begrenzt den Zugang. Sie löst keine Löschung aus. Bei einem fehlgeschlagenen Agentenabbau muss die Aufsicht den [manuellen Notabbau](../agent/access/Access.md#manueller-notabbau) übernehmen. Kosten werden nur geschätzt und dokumentiert. Eine Guthabenabfrage oder Änderung des Ausgabenlimits findet in Lauf 10 nicht statt.
+
+| Zusätzliche Maschine | Adresse | Größe | Aufgabe |
+|---|---|---|---|
+| CL01 | 10.77.0.8 | Standard_D2s_v5 | Aufträge als normale Domänenbenutzer |
+| OPS01 | 10.77.0.9 | Standard_D2s_v5 | Paketverwaltung, Zertifikatsaufträge und direkte Befehle |
+
+Neun VMs benötigen insgesamt 28 freie vCPUs, davon 16 DSv5 und 12 Dasv7. CA01 bleibt als isolierte Labor-CA in der Arbeitsgruppe. Die sechs weiteren NSG-Regeln erlauben in beiden Richtungen die Scheduler-Verbindung von CL01 zum Head, RPC und SMB von OPS01 zu CM01 sowie den HTTP-Abruf der Sperrliste von CA01 durch OPS01, CL01 und die drei Clusterknoten. Nur HN01 erreicht SQL01 auf TCP 1433. Bastion bleibt aus. Der Terraform-Plan umfasst 28 Azure-Objekte und 18 Kennwörter. Die beiden neuen Testkonten haben getrennte Anmeldedaten.
+
 ## 1. Ablauf, Kosten und Rechte prüfen
 
 Der Betreiber braucht PowerShell 7.4+, Azure CLI mit interaktiv angemeldetem Benutzer im richtigen Mandanten und Terraform 1.11.4. Er benötigt Leserechte für SKUs und Kontingente, Rechte zum Anlegen zweier Gruppen, der Logic App, einer benutzerdefinierten RBAC-Rolle und der Rollenzuweisung sowie zur Bereitstellung der Ressourcen. Die Ressourcenanbieter Microsoft.Compute, Microsoft.Network und Microsoft.Logic müssen registriert sein. Keine produktiven Netze koppeln. Den Administratorzugriff, die Azure-CLI-Sitzung, die private Betreiberkopie und den State keinem Agenten überlassen.

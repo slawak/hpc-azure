@@ -5,9 +5,22 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/../access/Operator.Common.ps1"
 . "$PSScriptRoot/../access/Lab.Source.ps1"
+. "$PSScriptRoot/../access/LocalHpc.Common.ps1"
 $repo = (Resolve-Path "$PSScriptRoot/../..").Path
+$mock = Read-LocalHpcMockSuite "$repo/infra/tests/lab.tftest.hcl"
+if ([regex]::Matches($mock,'(?m)^run ').Count -ne 9) { throw 'Expected nine reviewed Terraform tests.' }
+try {
+    $null = Read-LocalHpcMockSuite "$repo/infra/main.tf"
+    throw 'Accepted different Terraform content as a mock suite.'
+} catch { if ($_.Exception.Message -notmatch 'Review the complete Terraform mock') { throw } }
 $files = Read-LabSource $repo
-if ($files.Count -ne 26) { throw 'Unexpected inventory size.' }
+$required = @('.gitignore','Invoke-Lab.ps1','infra/.terraform.lock.hcl')
+$sources = @(Get-ChildItem "$repo/src" -Filter '*.ps1' -Recurse -File)
+$sources += Get-ChildItem "$repo/infra" -Filter '*.tf' -File
+foreach ($file in $sources) {
+    $required += [IO.Path]::GetRelativePath($repo,$file.FullName).Replace('\','/')
+}
+if (Compare-Object $required @($files.Keys) -CaseSensitive) { throw 'Incomplete or unexpected runtime inventory.' }
 foreach ($path in '.gitignore','Invoke-Lab.ps1','src/Workflow.ps1','src/Azure.ps1','src/guest/Main.ps1',
     'infra/main.tf','infra/versions.tf','infra/outputs.tf','infra/.terraform.lock.hcl') {
     if (!$files[$path]) { throw "Missing $path" }
@@ -23,7 +36,7 @@ if ($LabZip) {
     foreach ($path in $files.Keys) {
         if ($files[$path] -cne $fromArchive[$path]) { throw "Original source mismatch at $path" }
     }
-    Write-Host 'PASS verified original ZIP plus pinned Windows and AzureRM updates match all 26 runtime files.'
+    Write-Host "PASS verified original ZIP plus pinned Windows and AzureRM updates match all $($files.Count) runtime files."
 }
 
 # Match the VM operations used by src/Azure.ps1. The instanceView endpoint

@@ -1,0 +1,42 @@
+{
+  "generation": "v1",
+  "sessions": 11,
+  "identity": "HN01",
+  "catalogs": [
+    {
+      "catalog": "HPCManagement",
+      "sessions": 2,
+      "sid_matches": 2
+    },
+    {
+      "catalog": "HPCScheduler",
+      "sessions": 4,
+      "sid_matches": 4
+    },
+    {
+      "catalog": "HPCReporting",
+      "sessions": 0,
+      "sid_matches": 0
+    },
+    {
+      "catalog": "HPCDiagnostics",
+      "sessions": 1,
+      "sid_matches": 1
+    },
+    {
+      "catalog": "HPCMonitoring",
+      "sessions": 1,
+      "sid_matches": 1
+    },
+    {
+      "catalog": "HPCHAStorage",
+      "sessions": 3,
+      "sid_matches": 3
+    },
+    {
+      "catalog": "HPCHAWitness",
+      "sessions": 0,
+      "sid_matches": 0
+    }
+  ]
+}

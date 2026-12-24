@@ -9,7 +9,8 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [Parameter(Mandatory)][ValidateSet('Probe','TestProviders','Check','Initialize','Plan','Apply','Domain','CaTest','CaTestFirst',
-        'Install','InstallWithCaPrep','Test','Workloads','SqlSessions','Rotate','Rollback','RotateCa','RollbackCa','Retire','All','Destroy','Full')][string]$Action
+        'Install','InstallWithCaPrep','Test','Workloads','SqlSessions','Rotate','Rollback','RotateCa','RollbackCa','Retire','All','Destroy','Full',
+        'ClientInstall','ClientTest','ClientCleanup','ClientExport')][string]$Action
 )
 
 Set-StrictMode -Version Latest
@@ -87,7 +88,8 @@ if ($Action -eq 'TestProviders') {
         foreach ($path in $sources.Keys | Where-Object { $_ -clike 'infra/*' }) {
             [IO.File]::WriteAllText("$directory/$path", $sources[$path])
         }
-        Copy-Item -LiteralPath "$workspace/infra/tests/lab.tftest.hcl" -Destination "$directory/infra/tests/lab.tftest.hcl"
+        $fixture = Read-LocalHpcMockSuite "$workspace/infra/tests/lab.tftest.hcl"
+        [IO.File]::WriteAllText("$directory/infra/tests/lab.tftest.hcl", $fixture)
         & $terraform "-chdir=$directory/infra" init -backend=false -input=false -lockfile=readonly -no-color
         & $terraform "-chdir=$directory/infra" test '-filter=tests/lab.tftest.hcl' -no-color
     } finally { Remove-Item -LiteralPath $directory -Recurse -Force }
@@ -106,15 +108,27 @@ if ($manifest.authentication -cne 'LocalCertificate' -or $manifest.profile -cne 
     throw 'Expected an operator-issued local lab manifest.'
 }
 if ($Action -notin 'Check','Destroy' -and $manifest['caNode'] -cne 'CA01') {
-    throw 'The operator must prepare the five-VM workgroup CA allocation first.'
+    throw 'The operator must prepare the workgroup CA allocation first.'
 }
-if ([datetimeoffset]$manifest.localExpiresUtc -le [datetimeoffset]::UtcNow) { throw 'Local lab access expired.' }
+$client = Test-Client09 $manifest
+if (!$client -and $Action -like 'Client*') { throw 'Client actions require Prepare -Client09.' }
+if ($client -and $Action -in 'Full','InstallWithCaPrep','RotateCa','RollbackCa') {
+    throw 'Run 09 requires the explicit CA-first workflow. See docs/Run09.md.'
+}
+if ($Action -ne 'ClientExport' -and [datetimeoffset]$manifest.localExpiresUtc -le [datetimeoffset]::UtcNow) {
+    throw 'Local lab access expired.'
+}
 if (!$PSCmdlet.ShouldProcess($manifest.labId, "Run local HPC $Action")) { return }
 
 $lock = Enter-LocalHpcLock $paths.Work
 try {
     if ($Action -eq 'Initialize') {
         & "$PSScriptRoot/Initialize-AgentWorkspace.ps1" -Manifest $paths.Manifest -Destination $paths.Runtime
+        return
+    }
+    if ($Action -eq 'ClientExport') {
+        # Offline, including after Destroy. Do not log in or read Terraform state.
+        Invoke-LocalHpcController $manifest (Get-OperatorPath $paths.Runtime -OutsideGit) $Action
         return
     }
 
@@ -175,8 +189,11 @@ try {
     $module = Get-OperatorPath "$runtime/infra" -OutsideGit
     if ($Action -ne 'Destroy') {
         $runtimeVars = Read-OperatorJson (Join-Path $module 'agent.auto.tfvars.json')
-        if ($runtimeVars['workgroup_ca'] -ne $true -or $runtimeVars.prefix -cne $manifest.prefix) {
-            throw 'Expected a fresh five-VM runtime for this allocation.'
+        if ($runtimeVars['workgroup_ca'] -ne $true -or $runtimeVars.prefix -cne $manifest.prefix -or
+            [bool]$runtimeVars['client_enabled'] -ne $client -or
+            ($client -and ($runtimeVars['client_enabled'] -isnot [bool] -or
+                $runtimeVars['client_vm_size'] -cne $manifest.clientVmSize -or $runtimeVars.vm_size -cne 'Standard_D4s_v5'))) {
+            throw 'Expected the operator-approved CA, client and VM size settings in this runtime.'
         }
     }
     $plan = Join-Path $module 'lab.tfplan'
@@ -220,7 +237,7 @@ try {
         Invoke-LabTerraform @('validate','-no-color')
     }
 
-    function Get-LabPlanChanges([string]$PlanPath, [switch]$Destroy) {
+    function Get-LabPlanChanges([string]$PlanPath, [switch]$Destroy, [switch]$ForApply) {
         $projection = Invoke-LabTerraform @('show','-json',$PlanPath) -ReadJson
         if ($projection['errored'] -or ($projection.Contains('complete') -and !$projection.complete)) {
             throw 'Expected a complete Terraform plan.'
@@ -253,6 +270,7 @@ try {
             }
             [pscustomobject]@{Resource=$entry.address; Action=$operation}
         }
+        if ($client -and $ForApply) { Assert-Client09PlanTime $projection }
     }
 
     function New-LabPlan {
@@ -276,11 +294,16 @@ try {
     function Invoke-LabApply {
         $review = Read-OperatorJson "$($paths.Work)/plan-review.json"
         $null = Get-OperatorPath $plan
-        $null = Get-LabPlanChanges $plan
+        # Check both sides of show -json so the age comes from the reviewed bytes.
+        if ($client -and (Get-FileHash -LiteralPath $plan -Algorithm SHA256).Hash -cne $review.planSha256) {
+            throw 'The saved plan differs from the validated local plan.'
+        }
+        $null = Get-LabPlanChanges $plan -ForApply
         if ($review.labId -cne $manifest.labId -or $review.manifestSha256 -cne $manifestHash -or
             (Get-FileHash -LiteralPath $plan -Algorithm SHA256).Hash -cne $review.planSha256) {
             throw 'The saved plan differs from the validated local plan.'
         }
+        Assert-Client09Window $manifest Apply
         try { Invoke-LabTerraform @('apply','-input=false','-no-color',$plan) }
         finally { [IO.File]::Delete($plan) }
         Write-Output "Apply completed for $($manifest.labId)."
@@ -288,7 +311,7 @@ try {
 
     function Remove-LabDeployment {
         [IO.File]::Delete($plan)
-        foreach ($pending in 'pending.json','ca/pending.json') {
+        foreach ($pending in 'pending.json','ca/pending.json','pending-seal.json') {
             if (Test-Path -LiteralPath "$runtime/.lab/$($manifest.labId)/$pending") {
                 throw "Reconcile $pending before destroying the deployment."
             }
@@ -320,7 +343,11 @@ try {
     function Invoke-LabGuestStage([string]$Stage) {
         $lab = Invoke-LabTerraform @('output','-json','lab') -ReadJson
         if ($lab.subscription_id -ne $manifest.subscriptionId -or $lab.resource_group -cne $manifest.resourceGroup -or
-            $lab.lab_id -cne $manifest.labId) { throw 'Terraform state belongs to another lab.' }
+            $lab.lab_id -cne $manifest.labId -or $lab.vm_names.Contains('CL01') -ne $client -or
+            ($client -and ($lab.vm_names.CL01 -cne "$($manifest.labId)-cl01" -or $lab.private_ips.CL01 -cne '10.77.0.20'))) {
+            throw 'Terraform state belongs to another lab or client allocation.'
+        }
+        Assert-Client09Window $manifest $Stage
         Invoke-LocalHpcController $manifest $runtime $Stage
     }
 

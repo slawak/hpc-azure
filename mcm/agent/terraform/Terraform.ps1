@@ -2,6 +2,7 @@
 # Called only by the published, locked WSL runner after sandbox validation.
 . "$PSScriptRoot/CheckPlan.ps1"
 . "$PSScriptRoot/CheckAzure.ps1"
+. "$PSScriptRoot/Residual.ps1"
 . "$PSScriptRoot/../../common/Plan.ps1"
 
 function Initialize-McmTfFiles($Context,[switch]$Tests) {
@@ -31,6 +32,30 @@ function Initialize-McmTfFiles($Context,[switch]$Tests) {
         New-OperatorDirectory "$module/tests"
         [IO.File]::Copy("$source/tests/profile.tftest.hcl","$module/tests/profile.tftest.hcl")
     }
+}
+
+# Use an absolute UTC deadline per Terraform phase. Leave room for an orderly
+# interrupt and provider shutdown before returning to the destroy path.
+function Get-McmTfWaitSeconds($Context,[long]$Now=[datetimeoffset]::UtcNow.ToUnixTimeSeconds()) {
+    if (!$Context['Deadline']) { return 5400 }
+    $seconds=[long]$Context.Deadline-$Now-90
+    if ($seconds -lt 1) { throw 'Terraform phase deadline reached.' }
+    [int][math]::Min([long]5400,$seconds)
+}
+
+function Wait-McmTerraform($Process,[int]$Seconds) {
+    if ($Process.WaitForExit($Seconds*1000)) { return }
+    # Terraform treats the first SIGINT as a request to persist state and
+    # cancel in-flight calls. Never reuse this plan or forcibly unlock state.
+    if ($IsLinux -and !$Process.HasExited) {
+        try { & /usr/bin/kill -INT -- $Process.Id 2>$null }
+        catch { Write-Warning 'Terraform interrupt could not be delivered.' }
+    }
+    if (!$Process.WaitForExit(60000)) {
+        $Process.Kill($true)
+        if (!$Process.WaitForExit(5000)) { throw 'Terraform still active. Notify the operator immediately.' }
+    }
+    throw 'Terraform deadline reached. Discard the plan and reconcile state before further changes.'
 }
 
 # Do not inherit arbitrary TF_CLI_ARGS, TF_VAR, ARM, proxy credential or provider
@@ -74,13 +99,14 @@ function Invoke-McmTfCli($Context,[string[]]$Arguments,[switch]$Json,[switch]$Te
     }
     $proc = [Diagnostics.Process]::new()
     try {
+        $waitSeconds=Get-McmTfWaitSeconds $Context
         $proc.StartInfo=$start
         if (!$proc.Start()) { throw 'Terraform failed to start.' }
         $stdout=$proc.StandardOutput.ReadToEndAsync()
         $stderr=$proc.StandardError.ReadToEndAsync()
-        $proc.WaitForExit()
-        $result=$stdout.GetAwaiter().GetResult()
-        $errors=$stderr.GetAwaiter().GetResult()
+        Wait-McmTerraform $proc $waitSeconds
+        $result=$stdout.WaitAsync([timespan]::FromSeconds(5)).GetAwaiter().GetResult()
+        $errors=$stderr.WaitAsync([timespan]::FromSeconds(5)).GetAwaiter().GetResult()
         if ($proc.ExitCode -ne 0) {
             $log = "$($Context.Paths.Work)/terraform-error.log"
             Write-LocalHpcFile $log $errors
@@ -115,7 +141,7 @@ function New-McmTfPlan($Context,[switch]$Destroy) {
     $m = $Context.Manifest
     $argsTf = @('plan','-input=false','-no-color',"-out=$($Context.Plan)",
         "-var=subscription_id=$($m.subscriptionId)","-var=resource_group_name=$($m.resourceGroup)",
-        '-var=enable_bastion=false','-var=image_version=latest')
+        '-var=enable_bastion=false',"-var=image_version=$($Context.Topology.Image)","-var=run10=$(([bool]$m['run10']).ToString().ToLowerInvariant())")
     if ($Destroy) { $argsTf += '-destroy' }
     Invoke-McmTfCli $Context $argsTf
     $review = Assert-McmTfReview $Context -Destroy:$Destroy
@@ -154,12 +180,18 @@ function Export-McmTfInventory($Context) {
     if (!$tf.PSObject.Properties['lab'] -or !$tf.PSObject.Properties['credentials']) {
         throw 'Incomplete Terraform outputs after partial deployment. Preserve state and inspect the private Terraform diagnostic before recovery.'
     }
-    if ($tf.credentials.sensitive -ne $true -or $tf.credentials.value.vm_passwords.PSObject.Properties.Name.Count -ne 7) {
-        throw 'Missing private Run 08 credentials.'
+    if ($tf.credentials.sensitive -ne $true -or (($tf.credentials.value.vm_passwords.PSObject.Properties.Name | Sort-Object) -join ',') -cne
+        (($Context.Topology.Nodes.Keys | Sort-Object) -join ',')) {
+        throw 'Missing private VM credentials.'
+    }
+    if ($Context.Manifest['run10']) {
+        $creds = $tf.credentials.value
+        if ($creds.hpcsubmit_password.Length -ne 32 -or $creds.hpcdenied_password.Length -ne 32 -or
+            $creds.hpcsubmit_password -ceq $creds.hpcdenied_password) { throw 'Invalid client test credentials.' }
     }
     Assert-McmTfDeployment $Context $tf.lab.value
     if (![IO.File]::Exists($out)) { Write-LocalHpcFile $out $json }
-    Write-Host 'Verified the seven McmStandard24 VMs, VM identities, NICs, disk layout, subnet, NAT and all 17 NSG rules.'
+    Write-Host 'Verified all expected VM identities, NICs, disk layout, subnet, NAT and NSG rules.'
 }
 
 function Invoke-McmTerraform {
@@ -181,6 +213,8 @@ function Invoke-McmTerraform {
             Plan="$($Paths.Work)/run08.tfplan"; Review="$($Paths.Work)/plan-review.json"
         }
         if (!$testing) {
+            $ctx.Deadline=[long]$Manifest.expiresUtc
+            if ($Manifest['run10'] -and $Action -ne 'Destroy') { $ctx.Deadline-=7200 }
             $ctx.Topology=Get-McmTfTopology $Manifest
             $reserve = switch ($Action) { Destroy {0} Verify {300} default {2400} }
             Assert-McmTfLease $ctx $reserve
@@ -201,17 +235,22 @@ function Invoke-McmTerraform {
         switch ($Action) {
             TestProviders {
                 $report = Invoke-McmTfCli $ctx @('test','-filter=tests/profile.tftest.hcl','-no-color') -Text
-                if ($report -notmatch 'Success! 5 passed, 0 failed\.') { throw 'Incomplete McmStandard24 provider tests.' }
-                Write-Host 'PASS 5 Terraform tests with mock providers.'
+                if ($report -notmatch 'Success! 7 passed, 0 failed\.') { throw 'Incomplete McmStandard24 provider tests.' }
+                Write-Host 'PASS 7 Terraform tests with mock providers.'
             }
             Plan { New-McmTfPlan $ctx }
-            Apply { Invoke-McmTfApply $ctx; Export-McmTfInventory $ctx }
+            Apply {
+                Invoke-McmTfApply $ctx
+                Export-McmTfInventory $ctx
+                if ($Manifest['run10']) { Save-McmInstanceJournal $ctx }
+            }
             Verify { Export-McmTfInventory $ctx }
             Destroy {
                 New-McmTfPlan $ctx -Destroy
                 Invoke-McmTfApply $ctx -Destroy
+                if ($Manifest['run10']) { Clear-McmResiduals $ctx }
                 Assert-McmTfInventory $ctx -Empty
-                Write-Host 'No remaining lab resources. The operator owns the group, identity and cleanup timer.'
+                Write-Host 'No remaining lab resources. The operator owns the group and identity.'
             }
         }
     } finally { Remove-Item -LiteralPath $temp -Force -Recurse }

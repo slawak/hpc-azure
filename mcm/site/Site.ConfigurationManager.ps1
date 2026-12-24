@@ -162,6 +162,9 @@ function Get-SiteClientKey([string]$Base) {
 }
 
 function Export-SiteClientKey {
+    param([switch]$Run10)
+    $addresses=@('10.77.0.7','10.77.0.10','10.77.0.11','10.77.0.12')
+    if ($Run10) { $addresses+=@('10.77.0.8','10.77.0.9') }
     # https://learn.microsoft.com/en-us/intune/configmgr/core/plan-design/security/configure-security
     $base = 'C:\Program Files\Microsoft Configuration Manager'
     $key = Get-SiteClientKey $base
@@ -169,14 +172,34 @@ function Export-SiteClientKey {
     if (!(Get-NetFirewallRule -Name 'H08-MCM' -ErrorAction SilentlyContinue)) {
         New-NetFirewallRule -Name H08-MCM -DisplayName 'H08 site from managed clients' -Direction Inbound `
             -Profile Domain -Action Allow -Protocol TCP -LocalPort 80,443,445,10123 `
-            -RemoteAddress 10.77.0.7,10.77.0.10,10.77.0.11,10.77.0.12 | Out-Null
+            -RemoteAddress $addresses | Out-Null
     }
-    Assert-SiteFirewall H08-MCM
+    Assert-SiteFirewall H08-MCM -Run10:$Run10
+    if ($Run10) {
+        # Only OPS01 needs the SMS Provider. Keep both services restricted
+        # to its single address, even within the disposable Domain profile.
+        foreach ($rule in @(
+            @{Name='H10-RPCSS'; Service='RpcSs'; LocalPort='135'}
+            @{Name='H10-WMI'; Service='Winmgmt'; LocalPort='49152-65535'}
+        )) {
+            if (!(Get-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue)) {
+                New-NetFirewallRule @rule -DisplayName "$($rule.Name) from OPS01" -Direction Inbound `
+                    -Profile Domain -Action Allow -Protocol TCP -RemoteAddress '10.77.0.9' | Out-Null
+            }
+            Assert-SiteFirewall $rule.Name -Run10
+        }
+    }
 }
 
 function Invoke-SiteConfiguration {
-    param([string]$Phase)
-    if ($Phase -eq 'Validate') { Assert-SiteFirewall H08-MCM }
+    param([string]$Phase,[switch]$Run10)
+    if ($Phase -eq 'Validate') {
+        Assert-SiteFirewall H08-MCM -Run10:$Run10
+        if ($Run10) {
+            Assert-SiteFirewall H10-RPCSS -Run10
+            Assert-SiteFirewall H10-WMI -Run10
+        }
+    }
     Import-Module "${env:SMS_ADMIN_UI_PATH}\..\ConfigurationManager.psd1" -ErrorAction Stop
     if (!(Get-PSDrive -Name H08 -ErrorAction SilentlyContinue)) {
         $null = New-PSDrive -Name H08 -PSProvider CMSite -Root CM01.hpc.test
@@ -194,7 +217,9 @@ function Invoke-SiteConfiguration {
         if ($Phase -eq 'Boundary') {
             Initialize-SiteBoundary
         } else {
-            foreach ($target in 'SQL01','HN01','CN01','CN02') {
+            $targets=@('SQL01','HN01','CN01','CN02')
+            if ($Run10) { $targets+=@('CL01','OPS01') }
+            foreach ($target in $targets) {
                 $device = @(Get-CMDevice -Name $target)
                 if ($device.Count -ne 1 -or !$device[0].IsClient -or [int]$device[0].IsApproved -ne 1 -or
                     $device[0].IsBlocked -or !$device[0].ClientVersion -or [int]$device[0].ResourceID -le 0) {
@@ -206,7 +231,7 @@ function Invoke-SiteConfiguration {
     } finally { Pop-Location }
 
     if ($Phase -eq 'Boundary') {
-        Export-SiteClientKey
+        Export-SiteClientKey -Run10:$Run10
         # The MP can need up to 30 minutes after enabling Enhanced HTTP.
         $binding = @(Get-WebBinding -Name 'Default Web Site' -Protocol https -Port 443)
         if ($binding.Count -ne 1 -or !$binding[0].certificateHash) {

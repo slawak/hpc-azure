@@ -34,7 +34,7 @@ function Initialize-Guest {
     # AD DNS must work without hosts-file overrides.
     foreach ($line in Get-Content -LiteralPath "$env:windir\System32\drivers\etc\hosts") {
         $names = $line.Split('#')[0].Trim() -split '\s+'
-        if ($names -match '^(DC01|HN01|CN01|CN02)(\.hpc\.test)?\.?$') { throw 'Unexpected hosts override.' }
+        if ($names -match '^(DC01|HN01|CN01|CN02|CL01)(\.hpc\.test)?\.?$') { throw 'Unexpected hosts override.' }
     }
     [pscustomobject]@{ os=$os.Version; ready=$true }
 }
@@ -58,7 +58,7 @@ function ConvertFrom-GuestPayload {
     try {
         $fields = [Text.Encoding]::UTF8.GetString($Bytes) | ConvertFrom-Json
         foreach ($field in $fields.PSObject.Properties) {
-            if ($field.Name -notin 'dsrm_password','join_password','setup_password','job_password','admin_password') {
+            if ($field.Name -notin 'dsrm_password','join_password','setup_password','job_password','admin_password','client_join_password','submit_password','deny_password') {
                 continue
             }
             if ($field.Value -isnot [string] -or $field.Value.Length -lt 20) { throw 'Invalid account password.' }
@@ -72,16 +72,29 @@ function ConvertFrom-GuestPayload {
 }
 
 function Read-GuestEnvelope {
-    param([string]$Envelope, [string]$Thumb)
+    param([string]$Envelope, [string]$Thumb, [switch]$CurrentUser)
     if (!$Envelope) { return [pscustomobject]@{} }
     if ($Thumb -notmatch '^[a-f0-9]{40}$') { throw 'Invalid recipient.' }
     Add-Type -AssemblyName System.Security
-    $certificate = Get-Item "Cert:\LocalMachine\My\$Thumb"
+    $scope = if ($CurrentUser) { 'CurrentUser' } else { 'LocalMachine' }
+    $certificate = Get-Item -LiteralPath "Cert:\$scope\My\$Thumb" -ErrorAction Stop
     $store = [Security.Cryptography.X509Certificates.X509Certificate2Collection]::new()
     $null = $store.Add($certificate)
     $cms = [Security.Cryptography.Pkcs.EnvelopedCms]::new()
     $cms.Decode([Convert]::FromBase64String($Envelope))
-    $cms.Decrypt($store)
+    if ($CurrentUser) {
+        # Decrypt(extraStore) can consult other local certificates as well.
+        # Require the sole recipient to identify the pinned user key first.
+        # https://learn.microsoft.com/dotnet/api/system.security.cryptography.pkcs.envelopedcms.decrypt
+        if (!$certificate.HasPrivateKey -or $certificate.Thumbprint -ne $Thumb -or
+            $cms.ContentEncryptionAlgorithm.Oid.Value -ne '2.16.840.1.101.3.4.1.42' -or
+            $cms.RecipientInfos.Count -ne 1) { throw 'Unexpected client CMS recipient or encryption algorithm.' }
+        $recipient = $cms.RecipientInfos[0].RecipientIdentifier
+        if ([string]$recipient.Type -ne 'IssuerAndSerialNumber' -or
+            $recipient.Value.IssuerName -cne $certificate.Issuer -or
+            $recipient.Value.SerialNumber -ne $certificate.SerialNumber) { throw 'Unexpected client CMS recipient.' }
+        $cms.Decrypt($cms.RecipientInfos[0],$store)
+    } else { $cms.Decrypt($store) }
     ConvertFrom-GuestPayload -Bytes $cms.ContentInfo.Content
 }
 
@@ -177,6 +190,69 @@ function Test-GuestSqlIsolation {
     } finally { $client.Dispose() }
 }
 
+# File hashes measured under Bin in Microsoft's x64 media. These DLLs also
+# match KB5134825 byte for byte. MSI ProductVersion stays at 6.3.8328.0.
+# https://www.microsoft.com/en-us/download/details.aspx?id=108895
+# See research/versions-8363-8364.md for MSI features and patch boundaries.
+function Get-HpcBuildHashes {
+    param([Parameter(Mandatory)][ValidateSet('HN','CN','Client')][string]$Role)
+    switch ($Role) {
+        'HN' { @{
+            'HpcSchedulerCore.dll' = '4816be2ec8cba6934b7af784fc21fe31952b48126ee2c482fe80a355a0e8fda2'
+            'HpcSessionCore.dll'   = 'd1d1c82c03e014ba83af79c75c53bed0dc555bee9d0d288f2a0a9359a5b7dea2'
+        } }
+        'CN' { @{
+            'HpcServerVersion.dll'  = '2170148312d51e08a28e208f16d82bd7707fb76b37011e2b81ab5e18c12aa982'
+            'HpcManagementCore.dll' = 'ba339483a2c486bac7ff48d60c95a3bcfd1947d06dd991f824f300151d315f05'
+        } }
+        'Client' { @{
+            'HpcClientVersion.dll'                = 'e3d88a43fad21fa5f293bf077ebb1a5230efdc8bc9b8f0c319b6a82a6d981809'
+            'HpcCommon.dll'                       = '500f3d9e1f7222a7c4446c36d582ad27ec408a621c083516714949700f42d157'
+            'Microsoft.Hpc.Scheduler.Session.dll' = '069421af41b2c769a2ecb45553afa79c63afca29af621e48d90bedbc71f04825'
+        } }
+    }
+}
+
+# The patch does not replace these files. All current setups use full media.
+# Never infer the application of a Windows Installer patch from file versions.
+function Get-HpcFullInstallHashes {
+    param([Parameter(Mandatory)][string]$Role)
+    $hashes = Get-HpcBuildHashes $Role
+    switch ($Role) {
+        'HN' { $hashes['HpcScheduler.exe'] = 'e64795ce4d6ff1d2573b3d62602b6d79f634c0c5173d84eda9b6ddae3da08df9' }
+        'CN' { $hashes['HpcNodeManager.exe'] = '2cd0b032783e3fe54ce8ae33b225777f1a5069281cfe7dc6e3694b9c9e743778' }
+        'Client' { $hashes += @{
+            'job.exe'                     = '1dcb568173e0c043bbfb7d43727629957e1b17b1a62b2f4559ecedce22ed36a8'
+            'ccppsh.dll'                  = '89bc954dae67031c5ec4f5edddb6ef262d12090e34660e160debf28e584873db'
+            'Microsoft.Hpc.Scheduler.dll' = '40070f4f969978d963a9955576c779f1ceffe6b9d9205d1f316879a8aecbd850'
+            'HpcJobManager.exe'           = '397a458147c36c9ced78e87702bc21f1c69bbc270066499f6781e7adec0c4378'
+        } }
+    }
+    return $hashes
+}
+
+function Confirm-HpcFullInstall {
+    param([Parameter(Mandatory)][string]$Role,[Parameter(Mandatory)][string]$Bin)
+    $hashes = Get-HpcFullInstallHashes $Role
+    $files = @($hashes.Keys | Sort-Object)
+    foreach ($name in $files) {
+        $path = Join-Path $Bin $name
+        $file = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        $v = $file.VersionInfo
+        $version = '{0}.{1}.{2}.{3}' -f $v.FileMajorPart,$v.FileMinorPart,$v.FileBuildPart,$v.FilePrivatePart
+        if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $version -cne '6.3.8364.0' -or
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash -ne $hashes[$name]) {
+            throw "Unexpected $Role binary $name for the full 8364 installation."
+        }
+        $signature = Get-AuthenticodeSignature -LiteralPath $path -ErrorAction Stop
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(,|$)') {
+            throw "HPC Authenticode failed for $name."
+        }
+    }
+    # Every file must report the same exact build before evidence is returned.
+    [pscustomobject]@{version=$version;files=$files}
+}
+
 function Get-GuestHealth {
     param($Config)
     $os = Get-CimInstance Win32_OperatingSystem
@@ -190,11 +266,7 @@ function Get-GuestHealth {
         $hpc.SSLThumbprint -ne $Config.thumbprint) { throw 'Unexpected HPC role, domain mode or certificate.' }
     if (!$head -and $hpc.ClusterConnectionString -ne 'HN01') { throw 'Wrong cluster.' }
     $homeDir = [Environment]::GetEnvironmentVariable('CCP_HOME','Machine')
-    $binary = Get-Item (Join-Path $homeDir "Bin\$service.exe")
-    # MSI ProductVersion can still read 6.3.8328.0. Inspect the actual role binary.
-    $v = $binary.VersionInfo
-    $version = '{0}.{1}.{2}.{3}' -f $v.FileMajorPart,$v.FileMinorPart,$v.FileBuildPart,$v.FilePrivatePart
-    if ($version -ne '6.3.8364.0') { throw 'Wrong HPC binary version.' }
+    $build = Confirm-HpcFullInstall -Role $role -Bin (Join-Path $homeDir 'Bin')
     if (Get-Service -Name 'MSSQL$COMPUTECLUSTER' -ErrorAction SilentlyContinue) { throw 'Unexpected local SQL instance.' }
     $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)
     if ($profiles.Count -ne 3 -or @($profiles | Where-Object {
@@ -206,7 +278,7 @@ function Get-GuestHealth {
         if ($name) { (Get-Service $name).WaitForStatus('Running',[timespan]::FromMinutes(4)) }
     }
     $sql = if ($head) { 'see Verify' } else { Test-GuestSqlIsolation $Config.sql_private_ip }
-    [pscustomobject]@{ version=$version; role=$role; domain=$domain.domain; sql_tcp=$sql; validation=2; firewall=$true
+    [pscustomobject]@{ version=$build.version; verified_files=$build.files; role=$role; domain=$domain.domain; sql_tcp=$sql; validation=2; firewall=$true
         thumbprint=$hpc.SSLThumbprint; boot=$os.LastBootUpTime.ToUniversalTime().Ticks.ToString() }
 }
 

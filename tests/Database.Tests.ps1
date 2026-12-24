@@ -72,6 +72,17 @@ foreach ($arg in $arguments) {
     Assert-LabHpcConnection $storedValues[$target] $cfg.sql_fqdn $target
 }
 Assert-DbTest ($storedValues.Count -eq 7) 'Duplicate SQL target.'
+# Run 08 reproduced MSI 1603 when an otherwise valid TCP endpoint was
+# truncated by SdmL. Only the server setup flags need this restriction.
+Assert-DbTest ($storedValues.HPCHAStorage.StartsWith("Data Source=$($cfg.sql_fqdn);")) 'Unexpected HA setup server.'
+& {
+    $dbWithProtocol = foreach ($arg in $arguments) {
+        if ($arg -like '-HAStorageDbConStr:*') { $arg.Replace('Data Source=', 'Data Source=tcp:') }
+        else { $arg }
+    }
+    function Get-LabDbArguments { $dbWithProtocol }
+    Assert-DbBlock { Get-HpcSetupArguments @{node='HN01';thumbprint='a'*40} } 'protocol prefix'
+}
 $s = $storedValues.HPCManagement
 Assert-LabHpcConnection ($s.Replace('UID=', 'User ID=')) $cfg.sql_fqdn 'HPCManagement'
 foreach ($bad in @(
@@ -186,7 +197,8 @@ try {
         function Get-FakeCertificate { [pscustomobject]@{HasPrivateKey=$true} }
         function Get-FakeBootTime { [pscustomobject]@{LastBootUpTime=[datetime]::UtcNow} }
         function Get-HpcSetupMedia { $trace.Add('Media'); Join-Path $workPath 'setup.exe' }
-        function Get-FakeSetupResult { $trace.Add('Start'); [pscustomobject]@{ExitCode=0} }
+        $processResult = @{code=0}
+        function Get-FakeSetupResult { $trace.Add('Start'); [pscustomobject]@{ExitCode=$processResult.code} }
         Set-Alias -Scope Local -Name Get-ItemProperty -Value Get-NoPriorInstallation
         Set-Alias -Scope Local -Name Get-Service -Value Get-NoPriorInstallation
         Set-Alias -Scope Local -Name Get-Item -Value Get-FakeCertificate
@@ -209,10 +221,26 @@ try {
             $trace.Clear()
             $null = Install-GuestHpc $setupConfig
             Assert-DbTest ($trace.Count -eq 0) 'A completed head must skip checks and setup.'
-            Remove-Item -LiteralPath (Join-Path $workPath 'installation.json')
+            $receipt = Join-Path $workPath 'installation.json'
+            $prior = Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json
+            $prior.code = '0'
+            $prior | ConvertTo-Json | Set-Content -LiteralPath $receipt
+            Assert-DbBlock { Install-GuestHpc $setupConfig } 'receipt'
+            Assert-DbTest ($trace.Count -eq 0) 'Malformed receipt must not repeat setup.'
+            Remove-Item -LiteralPath $receipt
             $setupConfig.node = 'CN01'
             $null = Install-GuestHpc $setupConfig
             Assert-DbTest (($trace -join '') -eq 'MediaStart') 'A compute node must skip database checks.'
+            foreach ($code in $null,1603) {
+                Remove-Item -LiteralPath $receipt
+                $processResult.code=$code
+                $trace.Clear()
+                Assert-DbBlock { Install-GuestHpc $setupConfig } 'setup exit code'
+                Assert-DbBlock { Install-GuestHpc $setupConfig } 'receipt'
+                Assert-DbTest (($trace -join '') -eq 'MediaStart') 'Partial installation must not run twice.'
+                $recorded = Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json
+                Assert-DbTest ($recorded.code -eq $(if ($null -eq $code) { -1 } else { $code })) 'Invalid failure receipt.'
+            }
         } finally { Remove-Item -LiteralPath $workPath -Recurse -Force }
     }
 } finally { $env:COMPUTERNAME = $previousHost }

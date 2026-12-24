@@ -8,15 +8,17 @@ function Get-AgentSiteParameters {
     param($Request,[string]$Computer,[string]$Identity)
     $phase = $Request.Action
     $payload = $Request.Payload
+    $extended = $payload.PSObject.Properties['Run10'] -and $payload.Run10 -is [bool] -and $payload.Run10
     if ($phase -isnot [string] -or $Request.Node -isnot [string] -or
-        $Request.Node -cne $Computer -or $Computer -cnotin 'CM01','SQL01','HN01','CN01','CN02') {
+        $Request.Node -cne $Computer -or ($Computer -cnotin 'CM01','SQL01','HN01','CN01','CN02' -and !($extended -and $Computer -cin 'CL01','OPS01'))) {
         throw 'Incorrect site machine.'
     }
-    Assert-SiteTarget $phase $Computer $Identity
+    Assert-SiteTarget $phase $Computer $Identity -Run10:$extended
     if ($phase -in 'Client','PinSqlTls' -and $Identity -ine 'NT AUTHORITY\SYSTEM') {
         throw 'Client staging requires LocalSystem.'
     }
     $options = @{Phase=$phase}
+    if ($extended) { $options.Run10=$true }
     if ($phase -in 'Sql','Prerequisites','Site','Client') {
         if ($payload.AcceptLicenseTerms -isnot [bool] -or !$payload.AcceptLicenseTerms -or
             $payload.MediaSha256 -isnot [string] -or $payload.MediaSha256 -notmatch '\A[a-f0-9]{64}\z') {
@@ -137,8 +139,9 @@ function Set-AgentClientShare {
 }
 
 function Publish-AgentClient {
-    param([string]$Root,[switch]$Close)
+    param([string]$Root,[switch]$Close,[switch]$Run10)
     $readers = @('HPCLAB\SQL01$','HPCLAB\HN01$','HPCLAB\CN01$','HPCLAB\CN02$')
+    if ($Run10) { $readers+=@('HPCLAB\CL01$','HPCLAB\OPS01$') }
     $folder = Join-Path $Root 'Client'
     if ($Close) { Set-AgentClientShare $folder $readers -Close; return }
     $source = 'C:\Program Files\Microsoft Configuration Manager\Client'
@@ -328,15 +331,17 @@ function Invoke-AgentSiteWithWait {
     } while ($true)
 }
 function Get-AgentSiteDevices {
-    param([object[]]$Results)
+    param([object[]]$Results,[switch]$Run10)
+    $names=@('SQL01','HN01','CN01','CN02')
+    if ($Run10) { $names+=@('CL01','OPS01') }
     $ids = @{}
     foreach ($row in $Results) {
         if (!$row.PSObject.Properties['ResourceID']) { continue }
-        if ($row.Name -notin 'SQL01','HN01','CN01','CN02' -or $row.ResourceID -notmatch '\A[1-9][0-9]{0,9}\z' -or
+        if ($row.Name -notin $names -or $row.ResourceID -notmatch '\A[1-9][0-9]{0,9}\z' -or
             $ids.ContainsKey($row.Name) -or [int]$row.ResourceID -in $ids.Values) { throw 'Duplicate or foreign MCM resource.' }
         $ids[$row.Name.ToUpperInvariant()] = [int]$row.ResourceID
     }
-    if ($ids.Count -ne 4) { throw 'Missing validated clients.' }
+    if ($ids.Count -ne $names.Count) { throw 'Missing validated clients.' }
     return $ids
 }
 
@@ -410,10 +415,10 @@ function Invoke-AgentSiteAction {
             $response.sha256 = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
             Assert-AgentSqlPin $response.certificate $response.sha256
         }
-        Boundary { $response.clientHash = Publish-AgentClient $Root }
+        Boundary { $response.clientHash = Publish-AgentClient $Root -Run10:([bool]$Options['Run10']) }
         Validate {
-            $response.resourceIds = Get-AgentSiteDevices $rows
-            Publish-AgentClient $Root -Close
+            $response.resourceIds = Get-AgentSiteDevices $rows -Run10:([bool]$Options['Run10'])
+            Publish-AgentClient $Root -Run10:([bool]$Options['Run10']) -Close
         }
         RevokeSqlInit {
             # Initialize-Site verifies the effective membership with a fresh connection.

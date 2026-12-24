@@ -1,12 +1,22 @@
 #requires -Version 7.4
 # Synthetic terraform show records and ARM responses. No login, live CLI or deployment.
 [CmdletBinding()]
-param([string]$MockPlanPath)
+param([string]$MockPlanPath,[switch]$Run10Mock)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/Fixtures.ps1"
 . "$PSScriptRoot/../agent/sandbox/Sandbox.ps1"
 . "$PSScriptRoot/../agent/terraform/Terraform.ps1"
+Assert-Blocked { Get-McmTfWaitSeconds @{Deadline=1090} 1000 } 'deadline'
+if ((Get-McmTfWaitSeconds @{Deadline=1200} 1000) -ne 110 -or
+    (Get-McmTfWaitSeconds @{Deadline=18000} 1000) -ne 5400) { throw 'Incorrect Terraform shutdown reserve.' }
+if ($IsLinux) {
+    $proc=[Diagnostics.Process]::Start('/usr/bin/sleep','60')
+    try {
+        Assert-Blocked { Wait-McmTerraform $proc 1 } 'deadline'
+        if (!$proc.HasExited) { throw 'Terraform timeout left a child process.' }
+    } finally { if (!$proc.HasExited) { $proc.Kill() };$proc.Dispose() }
+}
 $tf = New-TestInventory
 $lab = $tf.lab.value
 $time = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
@@ -21,7 +31,7 @@ $ctx = @{Manifest=$m;Topology=$t}
 $plan = @{
     complete=$true; errored=$false; format_version='1.2'; timestamp=[DateTimeOffset]::UtcNow
     variables=@{subscription_id=@{value=$m.subscriptionId};resource_group_name=@{value=$m.resourceGroup}
-        image_version=@{value='latest'};enable_bastion=@{value=$false}}
+        image_version=@{value='latest'};run10=@{value=$false};enable_bastion=@{value=$false}}
 }
 # Optional additional check of the JSON 'test_plan' event from a provider mock.
 # terraform test does not include top-level show metadata or rendered variables.
@@ -37,7 +47,15 @@ if ($MockPlanPath) {
     $check.variables.subscription_id=@{value=$ref.subscriptionId}
     $check.variables.resource_group_name=@{value=$ref.resourceGroup}
     $check.resource_changes=$fixture.resource_changes
-    if ((Assert-McmTfPlan $check $ref) -ne 38) { throw 'Unexpected provider changes.' }
+    $expectedChanges = 38
+    if ($Run10Mock) {
+        $ref.run10 = $true
+        $ref.imageVersion = '26100.1234.250101'
+        $check.variables.image_version = @{value=$ref.imageVersion}
+        $check.variables.run10 = @{value=$true}
+        $expectedChanges = 46
+    }
+    if ((Assert-McmTfPlan $check $ref) -ne $expectedChanges) { throw 'Unexpected provider changes.' }
     Write-Host 'PASS actual terraform test mock resource_changes.'
 }
 
@@ -192,7 +210,7 @@ Write-Host 'PASS MCM group scope, expiry, ARM readback, public NIC, VM replaceme
 $destroy=$plan.Clone()
 $destroy.Remove('resource_changes')
 if ((Assert-McmTfPlan $destroy $m -Destroy) -ne 0) { throw 'Empty destroy should be idempotent.' }
-Assert-Blocked { Assert-McmTfPlan $destroy $m } 'Expected 24 Azure'
+Assert-Blocked { Assert-McmTfPlan $destroy $m } 'Incomplete Azure topology'
 $destroy.resource_changes=@(foreach ($entry in $plan.resource_changes) {
     $obj=$entry.Clone()
     $before=if ($t.Links.ContainsKey($obj.address)) { $t.Links[$obj.address].Clone() } else { @{id=$t.Ids[$obj.address]} }
@@ -227,7 +245,7 @@ if ($IsLinux) {
                 'validate' { }
                 'test' {
                     if ($Context.Manifest -or '-filter=tests/profile.tftest.hcl' -notin $Arguments) { throw 'Unexpected provider test.' }
-                    'Success! 5 passed, 0 failed.'
+                    'Success! 7 passed, 0 failed.'
                 }
                 'plan' {
                     if ("-var=resource_group_name=$($m.resourceGroup)" -notin $Arguments -or
@@ -284,5 +302,69 @@ if ($IsLinux) {
         Invoke-McmTerraform -Action Destroy -Paths $paths -Manifest $m
         if ($sandbox.applies -ne 2 -or $sandbox.checks -ne 2 -or $list.value.Count) { throw 'Unexpected mutation count.' }
         Write-Host 'PASS staged MCM driver, stale and altered plans, manifest binding, added sources, state and inventory.'
+    } finally { Remove-Item -LiteralPath $root -Force -Recurse }
+}
+
+# Run 10 never accepts a floating image in either the plan or the operator handoff.
+$fixed=$m.Clone()
+$fixed.run10=$true
+$fixed.runId=[guid]::NewGuid().ToString('N')
+$fixed.timerGrant=$null
+$fixed.expiresUnix=$time+172800
+$fixed.expiresUtc=$fixed.expiresUnix-900
+$fixed.mediaUntil=$fixed.expiresUnix-38*3600
+$fixed.imageVersion='latest'
+Assert-Blocked { Get-McmTfTopology $fixed } 'fixed image'
+$fixed.imageVersion='26100.1234.250101'
+$ft=Get-McmTfTopology $fixed
+$testPlan=$plan.Clone()
+$testPlan.variables=$plan.variables.Clone()
+$testPlan.variables.run10=@{value=$true}
+Assert-Blocked { Assert-McmTfPlan $testPlan $fixed } 'scope'
+Assert-Blocked { Assert-McmTfCreate 'azurerm_windows_virtual_machine.node["CM01"]' $cm $ft } 'VM profile'
+$cm.source_image_reference[0].version=$fixed.imageVersion
+Assert-McmTfCreate 'azurerm_windows_virtual_machine.node["CM01"]' $cm $ft
+Write-Host 'PASS Run 10 image pin in manifest, Terraform variables and VM resource.'
+
+if ($IsLinux) {
+    $root=[IO.Directory]::CreateTempSubdirectory('mcm-residual-').FullName
+    try {
+        $fc=@{Manifest=$fixed;Topology=$ft;Paths=@{Work=$root}}
+        $arm[$ft.Scope]=@{tags=@{purpose=$fixed.profile;hpcLease=$fixed.lease;hpcLab=$fixed.labId
+            hpcExpiry=[string]$fixed.expiresUnix;hpcCleanup='Agent';hpcRun='10';hpcImageVersion=$fixed.imageVersion}}
+        foreach ($id in @($ft.Ids.Values)+@($ft.Nodes.Values.Disk)) {
+            $testGuid=[guid]::NewGuid().ToString()
+            $arm[$id]=@{properties=@{resourceGuid=$testGuid;vmId=$testGuid;uniqueId=$testGuid}
+                tags=@{purpose='McmStandard24';lab_id=$fixed.labId;build='6.3.8364'}}
+        }
+        $deletes=[Collections.Generic.List[string]]::new()
+        function Remove-McmResidualTarget($Context,$Target) {
+            $deletes.Add($Target.Id)
+            $list.value=@($list.value | Where-Object { $_.id -ine $Target.Id })
+        }
+        $disk=$ft.Nodes.OPS01.Disk
+        $list.value=@(@{id=$disk})
+        Assert-Blocked { Clear-McmResiduals $fc } 'No instance journal'
+        Save-McmInstanceJournal $fc
+        Assert-Blocked { Save-McmInstanceJournal $fc } 'already exists'
+        $list.value+=@{id="$($ft.Scope)/providers/Microsoft.Compute/disks/foreign"}
+        Assert-Blocked { Clear-McmResiduals $fc } 'Unknown resource'
+        $list.value=@(@{id=$disk})
+        $arm[$disk].managedBy=$ft.Nodes.OPS01.Vm
+        Assert-Blocked { Clear-McmResiduals $fc } 'attached'
+        $arm[$disk].Remove('managedBy')
+        $original=$arm[$disk].properties.uniqueId
+        $arm[$disk].properties.uniqueId=[guid]::NewGuid().ToString()
+        Assert-Blocked { Clear-McmResiduals $fc } 'Replaced'
+        $arm[$disk].properties.uniqueId=$original
+        $list.value+=@{id=$ft.Nodes.OPS01.Nic}
+        $list.value+=@{id=$ft.Nodes.OPS01.Vm}
+        if ($deletes.Count) { throw 'Deleted an unproven resource.' }
+        Clear-McmResiduals $fc
+        Assert-McmTfInventory $fc -Empty
+        if (($deletes -join ',') -cne ((@($ft.Nodes.OPS01.Vm,$disk,$ft.Nodes.OPS01.Nic)) -join ',')) {
+            throw 'Unexpected targeted deletion sequence.'
+        }
+        Write-Host 'PASS residual identity, attachment, unknown-resource refusal and ordered targeted deletion.'
     } finally { Remove-Item -LiteralPath $root -Force -Recurse }
 }

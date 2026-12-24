@@ -93,6 +93,7 @@ try {
     Copy-Item -Recurse "$PSScriptRoot/../access", "$PSScriptRoot/../examples" $temp
     $entry = "$temp/examples/Initialize-LocalAzureLab.ps1"
     . "$temp/access/LocalHpc.Common.ps1"
+    . "$temp/access/Access.Model.ps1"
     Add-Content "$temp/access/LocalHpc.Common.ps1" 'function Get-LocalHpcPaths { $labPaths }'
     Add-Content "$temp/access/Access.Lifecycle.ps1" @'
 function Assert-RoleBinding($Plan,$Paths) {}
@@ -104,6 +105,7 @@ function Test-RoleReference($Plan,$Paths,$Id) { $Id -eq $Paths.Role }
 '@
     Add-Content "$temp/access/Access.Arm.ps1" @'
 function Connect-BootstrapAccount($Plan) { $script:AdminCli = 'Invoke-FixtureAz' }
+function Assert-AdminProviders($Plan,$Paths) {}
 function Assert-TargetBoundary($Plan,$Paths) {}
 function Invoke-AdminArm($Method,$Path,$Version,[switch]$Optional) {
     $paths = Get-AccessPaths $plan
@@ -130,6 +132,20 @@ function Remove-AdminObject($Path,$Version) {
     }
     & $entry @setup -WhatIf
     & $entry @setup -LifetimeMinutes 480 -WhatIf
+    & $entry @setup -Client09 -WhatIf
+    & $entry @setup -Client09 -ClientVmSize Standard_D4s_v5 -WhatIf
+    foreach ($invalid in @(
+        @{ClientVmSize='Standard_D2s_v5'}
+        @{Client09=$true; VmSize='Standard_D2s_v5'}
+        @{Client09=$true; Location='westeurope'}
+    )) {
+        try {
+            & $entry @setup @invalid -WhatIf
+            throw 'Accepted an invalid client allocation.'
+        } catch {
+            if ($_.Exception.Message -notmatch 'Run 09 requires|only with Prepare -Client09') { throw }
+        }
+    }
     try {
         & $entry @setup -LifetimeMinutes 481 -WhatIf
         throw 'Accepted a certificate lifetime above eight hours.'
@@ -143,6 +159,35 @@ function Remove-AdminObject($Path,$Version) {
     if ($result.Phase -cne 'Active' -or $result.Group -cne 'rg-hpc-test-05' -or $mock.graphReads -ne 1) {
         throw 'Audit did not verify the named group and recorded certificate.'
     }
+    $plan.prefix='hpcwsl'
+    $plan.lifetimeMinutes=360
+    $plan.hpcLicenseAccepted=$true
+    $plan.location='swedencentral'
+    $plan.caNode='CA01'
+    $plan.clientVmSize='Standard_D2s_v5'
+    $plan.vmSizes += $plan.clientVmSize
+    $plan.hashes = Get-DefinitionHashes $plan
+    Write-LocalHpcFile $labPaths.Control ($plan | ConvertTo-Json)
+    & $entry @setup -Client09 -ClientVmSize Standard_D2s_v5 -WhatIf
+    foreach ($invalid in @(@{}, @{Client09=$true}, @{Client09=$true;ClientVmSize='Standard_D4s_v5'})) {
+        try {
+            & $entry @setup @invalid -WhatIf
+            throw 'A client lease can be resumed with a different topology.'
+        } catch {
+            if ($_.Exception.Message -notmatch 'original setup parameters') { throw }
+        }
+    }
+    $null = & $entry @setup -Client09 -ClientVmSize Standard_D2s_v5
+    $handoff = Get-Content -Raw -LiteralPath $labPaths.Manifest | ConvertFrom-Json -AsHashtable
+    $result = & $entry @arguments -Action Audit
+    if ($result.ClientVmSize -cne 'Standard_D2s_v5' -or !(Test-Client09 $handoff) -or
+        $handoff.clientVmSize -cne $result.ClientVmSize -or $handoff.caNode -cne 'CA01') {
+        throw 'Missing client handoff or wrong SKU in Audit.'
+    }
+    $handoff.clientVmSize = 'Standard_D2as_v7'
+    Write-LocalHpcFile $labPaths.Manifest ($handoff | ConvertTo-Json)
+    Assert-AuditFails '*Run 09 agent handoff*'
+    $null = & $entry @setup -Client09 -ClientVmSize Standard_D2s_v5
     $plan.boundaryResourceGroup = $plan.resourceGroup
     Write-LocalHpcFile $labPaths.Control ($plan | ConvertTo-Json)
     Assert-AuditFails '*distinct existing group*'
@@ -165,6 +210,8 @@ function Remove-AdminObject($Path,$Version) {
 
     $mock.revocation = $true
     $mock.applicationName = 'Renamed lab'
+    [IO.File]::Delete($labPaths.Manifest)
+    [IO.File]::Delete("$($labPaths.Auth)/certificate.pem")
     [IO.Directory]::Delete($labPaths.Handoff)
     [IO.Directory]::Delete($labPaths.Work)
     $agentPem = "$($labPaths.Auth)/certificate.pem"

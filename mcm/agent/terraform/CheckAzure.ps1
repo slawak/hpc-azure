@@ -18,7 +18,7 @@ function Assert-McmTfLease($Context,[int]$ReserveSeconds) {
     $m = $Context.Manifest
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     if ([long]$m.expiresUtc -le $now + $ReserveSeconds -or [long]$m.expiresUtc -gt [long]$m.expiresUnix -or
-        [long]$m.expiresUnix -gt $now + 36000) { throw 'Too little approved time remaining or invalid lease.' }
+        [long]$m.expiresUnix -gt $now + (Get-McmLeaseLimit $m)) { throw 'Too little approved time remaining or invalid lease.' }
     $group = Read-McmTfArm $Context $Context.Topology.Scope '2022-09-01'
     if ($group.tags.purpose -cne 'McmStandard24' -or $group.tags.hpcLab -cne $m.labId -or
         $group.tags.hpcLease -cne $m.lease -or !(Test-McmGroupMode $m $group.tags) -or
@@ -34,7 +34,7 @@ function Assert-McmTfInventory($Context,[switch]$Empty) {
     $seen = @{}
     $ids = @($t.Ids.Values) + @($t.Nodes.Values.Disk)
     $assigned = @($Context.Manifest.accessResourceIds)
-    if (!$Context.Manifest['manualCleanup']) {
+    if (!$Context.Manifest['manualCleanup'] -and !$Context.Manifest['run10']) {
         $assigned += "$($t.Scope)/providers/Microsoft.Authorization/roleAssignments/$($Context.Manifest.timerGrant)"
     }
     foreach ($row in $answer.value) {
@@ -68,7 +68,7 @@ function Assert-McmTfNetwork($Context) {
         $subnet['delegations'] -or $subnet['privateEndpoints'] -or $subnet.defaultOutboundAccess -ne $false -or
         $subnet.natGateway.id -ine $natId -or $subnet.networkSecurityGroup.id -ine $nsgId) { throw 'Unexpected subnet attachment.' }
     $nsg = Read-McmTfArm $Context $nsgId
-    Assert-McmTfRules $nsg.properties.securityRules -Arm
+    Assert-McmTfRules $nsg.properties.securityRules -Arm -Run10:([bool]$Context.Manifest['run10'])
     $nat = Read-McmTfArm $Context $natId
     $pip = Read-McmTfArm $Context $pipId
     if ($nat.sku.name -ine 'Standard' -or $nat.properties.publicIpAddresses.Count -ne 1 -or
@@ -81,7 +81,7 @@ function Assert-McmTfNetwork($Context) {
 # https://learn.microsoft.com/rest/api/compute/virtual-machines/get?view=rest-compute-2025-04-01
 # https://learn.microsoft.com/azure/templates/microsoft.compute/2024-03-02/disks
 function Assert-McmTfDeployment($Context,$Lab) {
-    Assert-McmInventory $Lab
+    Assert-McmInventory $Lab -Run10:([bool]$Context.Manifest['run10'])
     if ($Lab.subscription_id -ine $Context.Manifest.subscriptionId -or $Lab.lab_id -cne $Context.Manifest.labId) {
         throw 'Terraform output belongs to another lab.'
     }
@@ -106,6 +106,7 @@ function Assert-McmTfDeployment($Context,$Lab) {
             $p.networkProfile.networkInterfaces[0].id -ine $node.Nic -or $storage.diskControllerType -ine $node.Controller -or
             $os.managedDisk.id -ine $node.Disk -or $os.diskSizeGB -ne $node.Capacity -or $os.managedDisk.storageAccountType -ine 'StandardSSD_LRS' -or
             $image.publisher -ne 'MicrosoftWindowsServer' -or $image.offer -ne 'WindowsServer' -or $image.sku -ne '2025-datacenter-g2' -or
+            ($t.Run10 -and ($image.version -cne $t.Image -or ($image['exactVersion'] -and $image.exactVersion -cne $t.Image))) -or
             !$uefi.secureBootEnabled -or !$uefi.vTpmEnabled) { throw "Unexpected or replaced VM $name." }
         if ($name -eq 'DC01') {
             if ($storage.dataDisks.Count -ne 1 -or $storage.dataDisks[0].managedDisk.id -ine $dataDisk -or
