@@ -52,13 +52,14 @@ function Test-LocalHpcRuleValues($Rule, [string]$Field, [string]$Expected) {
     $plural = if ($Field.EndsWith('Prefix')) { "${Field}es" } else { "${Field}s" }
     # Run 08 exposed a distinction between omitted and empty NSG arrays.
     # Both are unused here. Never let a populated array mask a second selector.
-    $matched = $false
-    foreach ($key in $Field,$plural) {
-        if (!$Rule[$key]) { continue }
-        if (!(Test-LocalHpcSelector $Rule[$key] $Field $Expected)) { return $false }
-        $matched = $true
+    if ($Rule[$plural]) {
+        if (!(Test-LocalHpcSelector $Rule[$plural] $Field $Expected)) { return $false }
+        # Azure also echoes the first member of a multi-value selector.
+        if (!$Rule[$Field] -or ($Rule[$Field] -is [string] -and
+            $Rule[$Field] -ceq @($Rule[$plural])[0])) { return $true }
     }
-    return $matched
+    if (!$Rule[$Field]) { return $false }
+    return Test-LocalHpcSelector $Rule[$Field] $Field $Expected
 }
 
 function Test-LocalHpcSelector($Values, [string]$Field, [string]$Expected) {

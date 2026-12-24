@@ -78,6 +78,28 @@ function Invoke-ClientDc {
     if ($domain.DNSRoot -ne 'hpc.test' -or $domain.Forest -ne 'hpc.test' -or
         $domain.NetBIOSName -ne 'HPCLAB' -or $domain.PDCEmulator -ne 'DC01.hpc.test' -or
         $domain.DomainSID.Value -notmatch '^S-1-5-21-\d+-\d+-\d+$') { throw 'Unexpected client forest.' }
+    if ($action -eq 'ClientGroups') {
+        $groups = foreach ($name in 'hpcsubmit09','hpcdeny09') {
+            $expected = if ($name -eq 'hpcsubmit09') { $Config.submitSid } else { $Config.denySid }
+            $account = Get-ClientDirectoryAccount $name $marker
+            if ($account.SID.Value -cne $expected) { throw 'Changed account for group lookup.' }
+            # tokenGroups is constructed and needs a base read on the user DN.
+            Add-Type -AssemblyName System.DirectoryServices
+            $entry = [DirectoryServices.DirectoryEntry]::new("LDAP://DC01.hpc.test/$($account.DistinguishedName)")
+            try {
+                $entry.PSBase.RefreshCache([string[]]@('objectSid','tokenGroups'))
+                $properties = $entry.PSBase.Properties
+                $actual = [Security.Principal.SecurityIdentifier]::new([byte[]]$properties['objectSid'][0],0)
+                if ($actual.Value -cne $expected) { throw 'Changed directory identity.' }
+                $values = @(foreach ($bytes in $properties['tokenGroups']) {
+                    [Security.Principal.SecurityIdentifier]::new([byte[]]$bytes,0).Value
+                })
+            } finally { $entry.PSBase.Dispose() }
+            if ("$($domain.DomainSID.Value)-513" -notin $values) { throw 'Missing Domain Users.' }
+            $values
+        }
+        return [pscustomobject]@{ready=$true;groupSids=@($groups | Sort-Object -Unique)}
+    }
     if (!$closing) {
         $baseline = Invoke-LabForest -Action DirectoryCheck -Config $Config -Secrets @{}
         if (!$baseline.sealed -or !$baseline.ready -or $baseline.quota -ne 0) { throw 'Seal the HPC OU first.' }
@@ -180,7 +202,7 @@ function Invoke-ClientDirectory {
     $ErrorActionPreference = 'Stop'
     Assert-ClientDirectorySystem
     $node = switch ($Config.action) {
-        { $_ -in 'ClientDirectory','ClientSeal','ClientDirectoryCheck','ClientDisable' } { 'DC01' }
+        { $_ -in 'ClientDirectory','ClientSeal','ClientDirectoryCheck','ClientGroups','ClientDisable' } { 'DC01' }
         { $_ -in 'ClientJoin','ClientMember' } { 'CL01' }
         default { throw 'Unknown client directory action.' }
     }

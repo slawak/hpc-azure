@@ -5,19 +5,16 @@ function Get-ClientMemberSid([string]$Name) {
     ([Security.Principal.NTAccount]::new($Name)).Translate([Security.Principal.SecurityIdentifier]).Value
 }
 
-# Query transitive security groups on the single lab DC. An explicit User row
-# alone cannot exclude a second grant via Domain Users or a nested AD group.
-# https://learn.microsoft.com/windows/win32/adschema/a-tokengroups
-function Get-ClientGroupSids([string]$Sid) {
-    Add-Type -AssemblyName System.DirectoryServices
-    $entry = [DirectoryServices.DirectoryEntry]::new("LDAP://DC01.hpc.test/<SID=$Sid>")
-    try {
-        $entry.RefreshCache([string[]]@('tokenGroups'))
-        $groups = $entry.Properties['tokenGroups']
-        if (!$groups.Count) { throw 'Missing client authorization groups.' }
-        foreach ($group in $groups) { [Security.Principal.SecurityIdentifier]::new([byte[]]$group,0).Value }
-        'S-1-1-0','S-1-5-11','S-1-5-2' # Everyone, Authenticated Users, Network
-    } finally { $entry.Dispose() }
+# DC01 reads transitive security groups for both pinned accounts immediately
+# before the role check. RunAs on HN01 cannot reliably bind to LDAP.
+function Get-ClientGroupSids($Sid,$Config) {
+    $groups = $Config.groupSids
+    if (!$groups -or ($Sid -replace '-\d+$','-513') -notin $groups) { throw 'Missing primary group.' }
+    foreach ($group in $groups) {
+        if ($group -isnot [string] -or $group -cnotmatch '^S-1-[0-9]+(-[0-9]+)+\z') { throw 'Invalid group SID.' }
+        $group
+    }
+    'S-1-1-0','S-1-5-11','S-1-5-2'
 }
 
 # Inspect the ACL without modifying shared templates. A template allow ACE alone
@@ -64,7 +61,7 @@ function Sync-ClientRole($Config) {
             throw 'Unfinished scheduler job. Reconcile before testing or rotating.'
         }
     }
-    $forbidden = @($deny) + @(Get-ClientGroupSids $submit) + @(Get-ClientGroupSids $deny)
+    $forbidden = @($deny) + @(Get-ClientGroupSids $submit $Config) + @(Get-ClientGroupSids $deny $Config)
     for ($attempt=0; $attempt -lt 2; $attempt++) {
         $found = 0
         foreach ($member in Get-HpcMember -Scheduler HN01) {
@@ -100,7 +97,10 @@ function Test-ClientSchedulerDenial($Failure) {
 function Get-ClientNamedJob([string]$Name) {
     # -State All also covers Configuring jobs left by an interrupted request.
     # https://learn.microsoft.com/powershell/module/hpcpack2019/get-hpcjob?view=hpc19-ps
-    Get-HpcJob -Scheduler HN01 -State All -Name $Name -Owner 'HPCLAB\hpcsubmit09'
+    try { Get-HpcJob -Scheduler HN01 -State All -Name $Name -Owner 'HPCLAB\hpcsubmit09' -ErrorAction Stop }
+    catch {
+        if ($_.Exception.Message -cne 'Cannot find any job.' -or $_.InvocationInfo.MyCommand.Name -ne 'Get-HpcJob') { throw }
+    }
 }
 
 function Start-ClientJob($Config,$Secrets,[int]$Count) {

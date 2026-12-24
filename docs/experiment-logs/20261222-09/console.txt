@@ -1,0 +1,87 @@
+2026-12-22 UTC (HHMMSS), selected sanitized launcher results
+073029 Check started
+073036 Check exit=0 | Lab resources in the scoped inventory: 0. Explicit probe group denial passed.
+073036 Initialize started
+073040 Initialize exit=0 | 36 files
+073040 Plan started
+073057 Saved plan timestamp
+073100 Plan exit=0 | 50 to add, 0 to change, 0 to destroy. SHA-256 verified.
+073129 Apply started
+073548 Apply exit=0
+073548 Terraform confirmed 50 added, 0 changed, 0 destroyed.
+073556 Domain started
+073610 Domain exit=1
+073610 SQL and CL01 preflight passed. DC01 DenyRemoteDesktopAndWinRM selector rejected before guest work.
+073709 Domain started
+073754 All six effective subnet checks passed. Private SQL endpoint approved. CL01 has no managed identity.
+081845 Domain exit=0
+081845 CaTestFirst started
+081845 DC01 ClientSeal and ClientDirectoryCheck passed. CL01 ClientMember passed. Controller sealed=true.
+085730 CaTestFirst exit=0
+085730 Install started
+085730 All three cluster members passed CheckIssued and CheckRevoked for the disposable probe after local CRL distribution.
+095137 Install exit=0
+095137 Test started
+095137 Server setup codes HN01=0 CN01=0 CN02=0. Registration and initial v1 pinned job pair passed.
+100953 Test exit=0
+100954 Workloads started
+101437 Workloads exit=0
+101437 ClientInstall started
+102223 ClientInstall exit=1
+102223 ClientCheck passed. HN01 ClientRole failed at DirectoryEntry disposal. No pending guest command.
+102333 ClientInstall started
+102905 ClientInstall exit=1
+102933 ClientInstall started
+103417 ClientInstall exit=1
+103443 ClientInstall started
+103945 ClientInstall exit=1
+104148 ClientInstall started
+104148 ClientInstall retry with DC01 group readback. No repeated setup.
+104633 ClientInstall exit=1
+104653 ClientInstall started
+105458 ClientInstall exit=1
+105532 ClientInstall started
+110255 ClientInstall exit=1
+110411 ClientInstall started
+110411 Retrying original untrusted HPC query with peer chain diagnostics. No acceptance on generic TLS errors.
+111130 ClientTrustDenied proof=PeerChain. 112855 ClientRevoked passed. 112938 Active v1 probe passed. 113041 Trusted query socket failure.
+113041 ClientInstall exit=1
+120655 Diagnostic service ticket request succeeded under limited task. Scheduler query still failed.
+121709 ClientInstall started
+121709 ClientInstall retry using temporary limited tasks for CL01 user calls. No changes to network rules.
+123820 ClientInstall exit=1
+123848 ClientInstall started
+125901 ClientInstall exit=0
+125901 ClientTest started
+125901 ClientInstall accepted after fixing release of the managed scheduler object. Setup remained at one invocation.
+132317 ClientTest exit=1
+132735 HN01 reconciliation: seven finished jobs, negative name count=0, client owners count=0, role checks passed.
+134210 ClientTest started
+134905 tests/Run.ps1 exit=0 | 35 PASS lines. Offline only.
+140915 ClientTest exit=1
+141346 ClientRead recovered job 8 on CN01. No resubmission.
+141359 ClientTest started
+145345 ClientTest exit=1
+145345 Client jobs 8, 9 and 10 verified. Capture restored. Time reserve stopped additional submissions.
+145353 SqlSessions started
+145642 SqlSessions exit=0
+145642 SqlSessions verified 11 of 11 active v1 sessions across seven catalog probes.
+145647 ClientExport started
+145649 ClientExport exit=1
+145649 ClientCleanup started
+145649 ClientExport refused incomplete run.
+145956 ClientCleanup exit=0
+145956 ClientCleanup verified account disablement and role removal.
+150001 ClientExport started
+150002 ClientExport exit=1
+150002 Destroy started
+150002 ClientExport again refused incomplete run.
+150307 Destroy exit=0
+150307 Check started
+150307 Terraform removed 50 entries. Zero managed instances remain.
+150312 Check exit=0
+150312 Check confirmed zero scoped resources and explicit boundary denial.
+150324 Separate Azure group and VM listings both returned zero with no continuation. Zero pending commands.
+1505   Agent tests stopped at VS50Plan. Terraform missing on PATH.
+1509   Retried with lab Terraform 1.17.3. VS50Plan requires 1.11.4.
+151055 VS50Preflight and Workspace exit=0 when invoked separately.

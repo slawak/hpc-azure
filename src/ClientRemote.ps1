@@ -51,14 +51,20 @@ function Invoke-ClientCommand($Context,[string]$Node,[string]$Action,[hashtable]
         throw 'Unexpected client arguments.'
     }
     $state = $Context.Journal
-    if ($state.client['closing'] -and $Action -cnotin 'ClientDisable','ClientRemove','ClientCaptureEnd') {
+    if ($state.client['closing'] -and $Action -cnotin 'ClientDisable','ClientGroups','ClientRemove','ClientCaptureEnd') {
         throw 'Cleanup only.'
     }
     # Revalidate before preparing credentials, including each independent revocation.
-    $reserve = if ($Action -in 'ClientCaptureEnd','ClientDisable','ClientRemove','ClientSeal') { 0 } else { 180 }
+    $reserve = if ($Action -in 'ClientCaptureEnd','ClientDisable','ClientGroups','ClientRemove','ClientSeal') { 0 } else { 180 }
     Assert-LabVmIdentity $Context.Lab $Node $Context['ClientExpiresUnix'] $reserve
+    if ($Action -in 'ClientRole','ClientAudit','ClientRemove') {
+        $groups = Invoke-ClientCommand $Context DC01 ClientGroups
+        if (!$groups.groupSids) { throw 'Missing DC group evidence.' }
+    }
     $config = Get-PhaseConfig $Context $Node $Action $state.phase
+    if ($Action -eq 'ClientTrustDenied') { $config.ca_der = $state.pki.root_der }
     foreach ($name in 'sql_admin','sql_fqdn','head_principal_id','head_client_id','admin_user') { $config.Remove($name) }
+    if ($Node -eq 'HN01') { $config.groupSids = @($groups.groupSids) }
     $config.request = [guid]::NewGuid().ToString('N')
     $config.submitSid = $state.client['submitSid']
     $config.denySid = $state.client['denySid']

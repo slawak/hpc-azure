@@ -37,12 +37,12 @@ foreach ($name in 'submit','deny','setup','join','client_join','pfx','job','admi
 $client = @{submitSid='S-1-5-21-1-2-3-1101';denySid='S-1-5-21-1-2-3-1102'}
 $ctx = @{
     Directory=$folder.FullName; Lab=$lab; HeadClientId='head-client'; Credentials=$credentials
-    Journal=@{phase='v1';certs=@{v1='A'*40};pki=@{pin='B'*40};client=$client;recipients=@{}}
+    Journal=@{phase='v1';certs=@{v1='A'*40};pki=@{pin='B'*40;root_der='public'};client=$client;recipients=@{}}
     LocalCrl=$true; Transport=@{}
 }
 # A matrix independent of the production route table.
 $targets = @{
-    'DC01/SYSTEM'='ClientDirectory','ClientSeal','ClientDirectoryCheck','ClientDisable'
+    'DC01/SYSTEM'='ClientDirectory','ClientSeal','ClientDirectoryCheck','ClientGroups','ClientDisable'
     'HN01/hpcsetup'='ClientRole','ClientRemove','ClientAudit'
     'CL01/SYSTEM'='ClientJoin','ClientMember','ClientSetup','ClientCheck','ClientRoot','ClientProbe',
                   'ClientRevoked','ClientCapture','ClientNetwork','ClientCaptureEnd'
@@ -92,7 +92,7 @@ function Read-TestConfig($Properties) {
         $scriptText -notmatch '(?m)^Start-GuestRequest -Config ') 'Wrong entry point'
     $required = switch ($action) {
         { $_ -in 'ClientKey','ClientDenyKey' } { 'Get-ClientRecipient' }
-        { $_ -in 'ClientDirectory','ClientSeal','ClientDirectoryCheck','ClientDisable','ClientJoin','ClientMember' } {
+        { $_ -in 'ClientDirectory','ClientSeal','ClientDirectoryCheck','ClientGroups','ClientDisable','ClientJoin','ClientMember' } {
             'Invoke-ClientDirectory';'Sync-ForestDelegation';'Get-LabMemberSid';'Assert-LabFreshComputer'
         }
         { $_ -in 'ClientRole','ClientAudit','ClientRemove','ClientSubmit','ClientRead','ClientReject' } {
@@ -190,6 +190,10 @@ function Invoke-LabArm($Method,$Uri,$Subscription,$Body,[switch]$AllowMissing) {
     } else {
         $sid = @{SYSTEM='S-1-5-18';hpcsubmit09=$client.submitSid;hpcdeny09=$client.denySid;hpcsetup='S-1-5-21-1-2-3-1200'}[$account]
         $result = @{ready=$true}
+        if ($action -eq 'ClientGroups') { $result.groupSids = @('S-1-5-21-1-2-3-513') }
+        if ($action -in 'ClientRole','ClientRemove','ClientAudit') {
+            Assert-Test ('S-1-5-21-1-2-3-513' -in $cfg.groupSids) 'Missing DC group evidence'
+        }
         if ($action -in 'ClientKey','ClientDenyKey') {
             $slot = if ($sim.mode -eq 'otherKey') { 'CL01/ClientDenyKey' }
                     elseif ($sim.mode -in 'replaced','wrongEku','expired') { $sim.mode } else { "CL01/$action" }
@@ -255,7 +259,7 @@ try {
             Expect-Error { Invoke-ClientCommand $ctx CN01 $action $fields } '*Wrong Run 09*'
         }
     }
-    Assert-Test ($sim.seen.Count -eq 24 -and $ctx.Journal.recipients.Count -eq 4) 'Incomplete route/recipient coverage'
+    Assert-Test ($sim.seen.Count -eq 25 -and $ctx.Journal.recipients.Count -eq 4) 'Incomplete route/recipient coverage'
     foreach ($slot in $ctx.Journal.recipients.Keys) {
         Assert-Test ($ctx.Journal.recipients[$slot] -ceq $certs[$slot].Thumbprint) 'Unexpected pinned key'
     }
@@ -291,7 +295,7 @@ try {
     Assert-Test ($count -eq $sim.puts -and $sim.puts -eq $sim.deletes) 'Invalid request sent or cleanup incomplete'
     $saved = Get-Content -Raw (Join-Path $ctx.Directory state.json)
     foreach ($secret in $credentials.Values) { Assert-Test (!$saved.Contains($secret)) 'Plaintext journal credential' }
-    Write-Host 'PASS 24 client routes, guest dependencies, targeted RunAs, CMS round trips, recipient pins, replay and identity guards'
+    Write-Host 'PASS 25 client routes, guest dependencies, targeted RunAs, CMS round trips, recipient pins, replay and identity guards'
 } finally {
     foreach ($cert in $certs.Values) { $cert.Dispose() }
     foreach ($key in $keys.Values) { $key.Dispose() }
