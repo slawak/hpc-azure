@@ -10,15 +10,15 @@ Nach der Freigabe mit den Variablen `$agentRepo` und `$run` aus der Sandbox-Anle
 
 ```powershell
 $labId = 'hpcmcm08-xxxxxxxx'
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Check
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Plan
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Check
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Plan
 ```
 
 `Check` prüft die [Zugriffsgrenzen](../access/Agent.ps1). `Plan` erwartet 38 Neuanlagen, davon 24 Azure-Ressourcen im Terraform-Plan und 14 generierte Kennwörter. Die Konsole zeigt die Anzahl, Labor-ID und SHA-256-Prüfsumme. Die Werte vor dem nächsten Schritt prüfen. Bei Fehlern anhalten.
 
 ```powershell
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Apply -ConfirmLab $labId
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Verify
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Apply -ConfirmLab $labId
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Verify
 ```
 
 `Apply` verwendet den gespeicherten Plan und prüft das Ergebnis in Azure. Erst dann schreibt der [Runner](../Invoke-McmAgent.ps1) das private Inventar für die [Installation](../../README.md). `Verify` wiederholt den Abgleich ohne Azure-Schreibzugriff. Das Inventar muss mit den aktuellen Terraform-Ausgaben übereinstimmen. Fehlt es nach einer unterbrochenen Prüfung, kann `Verify` es aus dem intakten Zustand neu erzeugen.
@@ -43,7 +43,7 @@ Die Zeitprüfungen gelten beim Start der jeweiligen Etappe. Früh genug Zeit fü
 Nach der Ergebnissicherung den Abbau starten. Falls das Journal eine offene SQL-Initialisierung meldet, zuerst `RevokeSqlInit` mit der Labor-ID ausführen.
 
 ```powershell
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Destroy -ConfirmLab $labId
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Destroy -ConfirmLab $labId
 ```
 
 `Destroy` erzeugt einen neuen Löschplan. Er darf nur erwartete Ressourcen des Labors enthalten, auch nach einem Teilfehler. Anschließend prüft der Agent, ob die Arbeitsressourcen verschwunden sind. Ressourcengruppe, Berechtigungen, Steuergruppe und Zeitgeber bleiben unter Kontrolle des Betreibers. Bei Fehlern den Zeitgeber aktiv lassen und den Abbau in Azure prüfen.

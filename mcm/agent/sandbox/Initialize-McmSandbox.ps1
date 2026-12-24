@@ -38,9 +38,8 @@ $cache = if ($env:AZURE_CONFIG_DIR) { Get-OperatorPath $env:AZURE_CONFIG_DIR -Ou
 $codex = Get-McmCodexBinary $CodexPath
 $config = New-McmConfig -Paths $paths -Workspace $repo -Source $source -Codex $codex -Terraform $terraform `
     -CodexHome $codexHome -AzureCache $cache -SnapBase $base
-$launcher = New-McmLauncher $paths $pwsh
 & "$PSScriptRoot/Update-McmPins.ps1" -Check
-if (!$PSCmdlet.ShouldProcess($repo,'Publish a private hpc-mcm runtime, isolated workspace profile and launcher')) { return }
+if (!$PSCmdlet.ShouldProcess($repo,'Publish a private hpc-mcm runtime and isolated workspace profile')) { return }
 
 $null = [IO.Directory]::CreateDirectory((Join-Path $HOME '.local/state'))
 $null = Get-OperatorPath $paths.Root -OutsideGit -New
@@ -68,11 +67,11 @@ $tools = @{
     pinDigest=(Get-FileHash -LiteralPath "$PSScriptRoot/Mcm.files.json").Hash
 }
 Write-LocalHpcFile $paths.ToolConfig ($tools | ConvertTo-Json -Compress)
-Write-LocalHpcFile $paths.Launcher $launcher -Executable
 # No overwrite of a hand-authored configuration or an existing hpc-lab profile.
 $stream = [IO.File]::Open($configPath,'CreateNew','Write','None')
 try { $stream.Write([Text.Encoding]::UTF8.GetBytes($config)) } finally { $stream.Dispose() }
 [pscustomobject]@{
-    ConfigPath=$configPath; Launcher=$paths.Launcher; ProviderMirror=$paths.Mirror
+    ConfigPath=$configPath; ProviderMirror=$paths.Mirror
+    PowerShellExecutable=$pwsh; Runner="$($paths.Source)/mcm/agent/Invoke-McmAgent.ps1"
     TerraformExecutable=$terraform; Source=$paths.Source; Handoff=$paths.Handoff
 }

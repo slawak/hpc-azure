@@ -30,7 +30,7 @@ Nach erfolgreicher Vorschau mit derselben Kennung fortfahren. Bei einer Wiederho
 ```powershell
 $issued = & $access @scope -Action Prepare -LifetimeMinutes 480
 & $access @scope -Action Audit -ConfirmLab $labId
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Check
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Check
 ```
 
 `Check` verlangt zwei Ablehnungen mit HTTP 403 und `AuthorizationFailed` für die Probegruppe und ihre Ressourcenliste. Erst dann `codex -C $agentRepo` interaktiv starten. Den Agenten nach dem Export anhalten. Nach Sitzungsende den Zugang entziehen. Die Ressourcen bleiben bestehen und können weiter Kosten verursachen.
@@ -49,7 +49,7 @@ Vor Ablauf des Zertifikats den Controller an einem bestätigten Kontrollpunkt pa
 & $access @scope -Action Renew -ConfirmLab $labId -LifetimeMinutes 480 -WhatIf
 & $access @scope -Action Renew -ConfirmLab $labId -LifetimeMinutes 480
 & $access @scope -Action Audit -ConfirmLab $labId
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Check
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Check
 ```
 
 `Renew` ersetzt das Zertifikat derselben Anwendung, aktualisiert die Zeitgrenze der Richtlinie und die Gruppenmarkierung und veröffentlicht die geprüfte Übergabe. Lauf-ID, VM-Zuordnung, Medien, Terraform-State und Fortschritt bleiben erhalten. Bei einem Abbruch nach Anlage von `renewal.json` die Fehlermeldung prüfen und denselben `Renew`-Aufruf wiederholen. Die vorgemerkte Frist und der private Schlüssel bleiben für die Wiederaufnahme erhalten. Keine neue Gruppe erzeugen und das Betreiberjournal nicht entfernen. Erst nach erfolgreichem Audit und `Check` einen neuen Controllerprozess starten und die letzten Gastbelege abgleichen.
