@@ -2,6 +2,12 @@
 
 Der spätere Laborlauf soll genau die aus diesem Verzeichnis gebauten Releases über eine reale Microsoft-Configuration-Manager-Site (MCM) verwenden. Der Nachweis muss das veröffentlichte Paket, die heruntergeladenen Dateien, den MCM-Status und den tatsächlich erreichten Zustand der Rechner verbinden. Diese Anleitung ist ein Prüfplan. Die Ergebnisse der lokalen Simulation stehen getrennt am Ende.
 
+### Vergleich mit dem abgeschlossenen MCM-Versuch
+
+Die [Laborreferenz](https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f604dc09ad84215ee70a24/docs/experiment-logs/20261221-08/README.md) bestätigt die Installation und den Wechsel **CA zu CA** mit einem Head und zwei Computes. Die 39 Schritte und 64 abgenommenen Gerätezuweisungen beziehen sich auf das damalige gemeinsame Paket. Bei zwei Runden gezielter Jobs je Generation ergaben sich insgesamt 14 Jobs und 90 Tasks. Hier gelten die eigenen Summen aus Abschnitt 4. In diesem Versuch startet der Cluster mit einem selbstsignierten A. Für den direkten Vergleich in Plan 07 ein externes, CA-signiertes C vorsehen. So prüft der Wechsel von B auf C ebenfalls zwei CA-Zertifikate.
+
+**Abnahmekriterium für die Automatisierung.** Vorgesehen sind reguläre Freigaben an den Haltepunkten. Ein manueller Zeitplanstart, eine zweite Zuweisung für `Verify`, ein Austausch von Paketdateien, eine Journaländerung oder ein nachträglich reparierter Datenbankbestand entwerten die Abnahme. Betroffenen Stand sichern und Fehlerproben separat durchführen. Die Laufzeitreserve muss Site, Aufträge, Prüfungen und Abbau abdecken. Im Vergleichsversuch waren einschließlich Aufbau und Fehlerbehebung rund 11½ Stunden nötig. Die Gültigkeit jedes Paketplans separat bemessen.
+
 ## 1. Vor dem Wartungsfenster
 
 1. Einen festen Git-Commit wählen und ihn mit den Prüfsummen der freigegebenen Quelldateien protokollieren. Nur den Inhalt von `sccm/` auf die Buildstation übernehmen. Laborwerkzeuge dürfen Infrastruktur vorbereiten und Beobachtungen einsammeln. **Installation, Schlüsselverteilung, Rotation und Jobs müssen über die MCM-Tasksequenzen des Pakets laufen.**
@@ -61,6 +67,10 @@ Abbruchproben in einer getrennten Testumgebung oder auf wiederherstellbaren, lee
 | Falsche Empfängerkennung, manipulierte CMS-Daten, abgelaufener Auftrag | Kein Import und keine Änderung der Bindung |
 | Unpassender SAN, falsches PFX-Kennwort, fehlender Schlüssel, fremde CA, widerrufenes Blatt | Ablehnung bei Import oder Prüfung. Keine Freigabe des Wechsels. |
 | Falscher SQL-Login, zu hohe Rechte oder befüllter Katalog | Abbruch vor dem ersten Installerstart. SQL-Zustand eigenständig prüfen. |
+| Richtlinie des Pakets trifft nach der Tasksequenz ein | Reihenfolge mit Clientlogs belegen. `WaitingRetry` muss ohne manuellen Zeitplanstart unter derselben Zuweisung enden. Bei `InProgress` keine Benachrichtigung durch die Steuerung. |
+| `CcmExec` startet verzögert, aber innerhalb von fünf Minuten | Nach Neustart im selben `Verify` weiterlaufen. Je ein Installerstart und Bootwechsel, identische Sequenz und Zuweisung. |
+| `CcmExec` bleibt aus oder der Domänenkanal kommt nicht zurück | `CcmExecTimeout` bzw. `DomainChannelTimeout` protokolliert. Keine Wiederholung von Setup und kein separater Verifikationsauftrag. |
+| Bereits abgenommene Bereitstellung verliert ihren Erfolgsstatus oder die DP-Version wechselt | Wiederanlauf sperrt die nächste Zuweisung. Keine erneute Benachrichtigung für eine bereits bestätigte Aktion. |
 | Betreiberprozess nach Zuweisung beenden | Mit demselben Journal fortsetzen, genau eine Zuweisung für diesen Schritt |
 | Gerät meldet Erfolg, Beleg fehlt oder ist falsch | Keine Freigabe des Folgeschritts |
 | Kein neuer Bootzeitpunkt oder eine andere Bereitstellung bei Verify | Kein gültiger Neustartbeleg. Keine automatische Neuinstallation. |

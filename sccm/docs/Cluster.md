@@ -60,6 +60,8 @@ Das Ergebnis enthält `Action`, `Head` und `Jobs`. Jeder Job liefert eine positi
 
 Der [Paketplan](../Management/Orders.ps1) sieht je einmal `Job`, `Automatic`, `Multi` und `Sweep` vor. Bei zwei Computes sind das fünf Jobs mit 43 Ausführungen pro Abnahme. Eine Installation mit anschließendem Zertifikatswechsel ergibt zehn Jobs und 86 Ausführungen. Bei acht Computes ergeben sich je Abnahme elf Jobs und 49 Ausführungen. Die gezielten Tests decken jeden Knoten ab. Die beiden größeren Rechenjobs fordern jeweils zwei Knoten an. Sie belegen keine gleichzeitige Auslastung aller acht Maschinen.
 
+Im [Labor mit einem gemeinsamen Paket](https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f604dc09ad84215ee70a24/docs/experiment-logs/20261221-08/jobs.csv) gab es eine zusätzliche Runde gezielter Jobs pro Generation. Das erklärt den Unterschied von zwei Jobs und zwei Tasks pro Abnahme. CI prüft die veröffentlichten Ergebnisse mit den Funktionen zur Auswertung der Tasks und Jobbelege aus diesen Paketquellen. Die anonymisierte Identitätsangabe kann das echte Domänenkonto nicht bestätigen.
+
 ## Belege auf dem Controller prüfen
 
 Für den Abschluss braucht der Controller den erfolgreichen [Gerätestatus aus Configuration Manager](Provider.md) und den zum freigegebenen Schritt passenden [fachlichen Beleg](../ConfigMgr/Receipt.ps1). Ein JSON-Dokument allein ist kein Herkunftsnachweis. Die Freigabe mit den Belegen nur für die berechtigten Geräte und den Controller zugänglich machen. Beim Auswerten den freigegebenen Plan und die vom Provider gelesenen IDs zum Vergleich verwenden.

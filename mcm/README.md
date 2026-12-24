@@ -2,7 +2,9 @@
 
 Mit `McmStandard24` prüfst du, ob sich **HPC Pack 2019 Update 3, Build 6.3.8364.0**, über Configuration Manager verteilen lässt. Der Ablauf folgt [Lauf 07B](../docs/experiment-logs/20261220-07/README.md). Der Cluster startet mit einem Zertifikat der eigenen CA. Er muss nach dem Wechsel auf einen neuen Schlüssel erneut Jobs auf beiden Compute-Knoten ausführen.
 
-Der [Bericht zu Lauf 08](../docs/experiment-logs/20261221-08/README.md) dokumentiert den Azure-Test und die erforderlichen Eingriffe. Die [Abnahmeliste](Review.md) beschreibt die Prüfungen im Detail. Dieser Ablauf verwendet ausschließlich das 8364-Vollmedium. Beim späteren In-place-Test müssen die Erkennungsregeln den [Unterschied zwischen Vollinstallation und KB5134825](../research/versions-8363-8364.md#konsequenzen-für-die-abnahme) berücksichtigen.
+**Im Labor erfolgreich abgeschlossen.** Der [Abschlussbericht](../docs/experiment-logs/20261221-08/README.md) dokumentiert alle 39 Schritte mit 64 bestätigten Gerätezuweisungen. Installation, sechs Neustarts, der vollständige Wechsel von v1 auf v2 und 14 Jobs mit 90 erfolgreichen Tasks sind belegt. Der Betrieb musste unter anderem die Richtlinienzustellung, den SQL-Aufbau und die Verifikation des Heads korrigieren. Die [Auswertung](Review.md) zeigt, welche Nachweise zur unbeaufsichtigten Wiederholung noch fehlen.
+
+Für eine vorhandene Site stehen die [drei eigenständigen HPC-Pakete](../sccm/README.md) bereit. Dieses Labor verwendet ein gemeinsames Paket. Seine Ergebnisdateien gelten für den hier beschriebenen Aufbau mit dem 8364-Vollmedium. Bei einem eigenen In-place-Test von 8363 die [Unterschiede zwischen Vollinstallation und KB5134825](../research/versions-8363-8364.md#konsequenzen-für-die-abnahme) berücksichtigen.
 
 ## Ausführungsweg wählen
 
@@ -35,7 +37,7 @@ Der direkte [PowerShell-Weg](../README.md) bleibt separat nutzbar. Lauf 08 nutzt
 - Das [HPC-Vollmedium](https://www.microsoft.com/en-us/download/details.aspx?id=108895), SQL Server 2022, das SqlServer-Modul, die MCM-Evaluierungsbaseline und die passenden ADK-, WinPE- und Setup-Dateien gemäß [Medienliste](site/README.md) vorbereiten. Lizenzbedingungen, Versionskombinationen und Signaturen vorab prüfen. Keine Installationsmedien in Git ablegen.
 - Ein vertrauenswürdiges Codesignaturzertifikat mit privatem Schlüssel auf dem Betreibergerät bereitstellen. Die Vertrauenskette und den Herausgeber auf allen vier Zielgeräten freigeben. Auch das Microsoft-DBA-Skript muss in der gewählten Richtlinie ausführbar sein. Der Signaturschlüssel bleibt beim Betreiber.
 - Zuerst [lokal testen](Review.md). Erst danach [Kosten, Kontingente und Löschtermin prüfen und Terraform ausführen](infra/README.md). In Sweden Central müssen 24 regionale vCPUs frei sein, davon 12 DSv5 und 12 Dasv7. Bei 50 regionalen vCPUs dürfen also höchstens 26 anderweitig belegt sein. Für den beschriebenen RDP- und Dateitransferweg das kostenpflichtige Bastion Standard aktivieren. Voreinstellung ist aus.
-- Die Frist läuft bereits während des Aufbaus. Medien vorbereiten, bevor der Timer startet. Vor jedem längeren Abschnitt die Restlaufzeit prüfen. Der Timer berücksichtigt keine laufenden Aufträge. Ein erfolgreicher Gesamtlauf im vorgesehenen Zeit- und Kostenrahmen ist noch offen.
+- Die Frist läuft bereits während des Aufbaus. Medien vorbereiten, bevor der Timer startet. Vor jedem längeren Abschnitt die Restlaufzeit prüfen. Der Timer berücksichtigt keine laufenden Aufträge. Im ersten Versuch waren einschließlich Fehlerbehebung rund 11½ Stunden und eine Zugangsverlängerung nötig. Die Kosten und die Dauer eines störungsfreien Laufs separat ermitteln.
 
 ## 2. Domäne vorbereiten
 

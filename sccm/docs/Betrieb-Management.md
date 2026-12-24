@@ -485,7 +485,7 @@ Erst nach Kontrolle der drei Belege und vor Ablauf des Plans fortsetzen.
 $result = Invoke-HpcRollout @run
 ```
 
-Der zweite Aufruf prüft die vorhandenen Zuweisungen und Belege erneut und setzt den identischen Plan fort. Optional fordert `-RequestPolicy` während des Wartens die Maschinenrichtlinie an. Mit `-TimeoutMinutes` lässt sich die Beobachtungszeit pro Schritt zwischen einer und 240 Minuten einstellen. Standard sind 90 Minuten. Ein längeres Beobachtungsfenster verlängert die Auftragsgültigkeit nicht.
+Der zweite Aufruf prüft die vorhandenen Zuweisungen und Belege erneut und setzt den identischen Plan fort. Mit `-RequestPolicy` fordert die Steuerung bei fehlender Statuszeile oder `Unknown` höchstens einmal pro Minute je Beobachtung die Maschinenrichtlinie an. Bei `InProgress` wartet sie. Sie stößt keinen Clientzeitplan an. Vor der Benachrichtigung und nach Erfolg prüft sie Quellversion und Manifest erneut. Mit `-TimeoutMinutes` lässt sich die Beobachtungszeit pro Schritt zwischen einer und 240 Minuten einstellen. Standard sind 90 Minuten. Ein längeres Beobachtungsfenster verlängert die Auftragsgültigkeit nicht.
 
 Für `Retire` ist zusätzlich eine ausdrückliche Bestätigung erforderlich. Erst nach dokumentierter Abnahme, Ende der Rückfallfrist und separater Genehmigung mit dem zugehörigen Plan ausführen.
 
@@ -624,14 +624,17 @@ try {
             throw 'Zuweisung stimmt nicht mit dem Journal ueberein'
         }
     }
-    $ok = Test-HpcAssignment -Site $site -Node $step.Node -SequenceId $seq -DeploymentId $dep
-    [pscustomobject]@{Node=$step.Node; Sequence=$seq; Deployment=$dep; SiteSuccess=$ok}
+    $state = Get-HpcAssignmentState -Site $site -Node $step.Node -SequenceId $seq -DeploymentId $dep
+    [pscustomobject]@{
+        Node=$step.Node; Sequence=$seq; Deployment=$dep
+        State=$state; SiteSuccess=($state -ceq 'Success')
+    }
 } finally { Pop-Location }
 ```
 
 Fehlt die Startabsicht, endet die Diagnose beim Lesen von `.intent`. Dann die erste Tabellenzeile beachten. `Get-HpcAssignment` wartet bis zu etwa einer Minute auf eine eindeutige Zuweisung zur Zielsammlung. Bei fehlender Übereinstimmung den Widerspruch in der Site aufklären.
 
-`SiteSuccess = False` bedeutet, dass noch keine verwertbare Erfolgsmeldung vorliegt. Dazu gehören ein fehlender Status und die MCM-Statuswerte 2 oder 4. Bei Status 5, einer fremden Geräte-ID oder mehrdeutigen Ergebnissen wirft die Funktion einen Fehler. Nur Status 1 ergibt `True`. Zusätzlich muss der Controller den fachlichen Beleg unter `Evidence\<Knoten>\<Operations-ID>.json` prüfen. Eine positive Abfrage allein autorisiert weder einen Folgeschritt noch eine Produktivfreigabe.
+`SiteSuccess = False` bedeutet, dass noch keine verwertbare Erfolgsmeldung vorliegt. Bei [Status 2](https://learn.microsoft.com/en-us/intune/configmgr/develop/reference/core/servers/configure/sms_classicdeploymentassetdetails-server-wmi-class) lautet `State` auf `InProgress`, bei Status 4 oder einer fehlenden Statuszeile auf `Unknown`. Bei Status 5, einer fremden Geräte-ID oder mehrdeutigen Ergebnissen wirft die Funktion einen Fehler. Nur Status 1 ergibt `True`. Zusätzlich muss der Controller den fachlichen Beleg unter `Evidence\<Knoten>\<Operations-ID>.json` prüfen. Eine positive Abfrage allein autorisiert weder einen Folgeschritt noch eine Produktivfreigabe.
 
 ### 8.3 Wann darf ein Plan fortgesetzt werden?
 
@@ -656,6 +659,7 @@ Ein kleinerer Wert für `-Through` begrenzt nur die Prüfung des Plananfangs. Be
 
 | Befund | Diagnose und Entscheidung |
 |---|---|
+| Bereits bestätigter Schritt meldet keinen Erfolg mehr | Sofort anhalten. Zuordnung, Statusverlauf und Originalbeleg prüfen. Keine neue Bereitstellung. |
 | `WaitingContent` oder `WaitingRetry` | Paket- und Tasksequenzrichtlinie, Quellversion und DP-Zugriff über `PolicyAgent.log`, `CAS.log` und `ContentTransferManager.log` prüfen. Bei intakter Zuweisung die Clientauswertung abwarten. `-RequestPolicy` ist nur eine Richtlinienanforderung. |
 | `Execute` erfolgreich, Neustart oder `Verify` offen | `smsts.log` und `%ProgramData%\HPC-Operations\<ID>.restart` prüfen. Auf verspäteten Start von `CcmExec` und den Domänenkanal achten. Eine laufende Tasksequenz durch den Client fortsetzen lassen. Eine neue Verify-Sequenz hat andere IDs und darf den alten Marker nicht übernehmen. |
 | Endgültiger Fehler, Status 5 oder abweichende Bindung | Zielgerät, `<ID>.Execute`, gegebenenfalls `<ID>.Verify`, Worker-Fehlerdatei und lokale Ergebnisse sichern. Setup- und SQL-Teilzustände nach dem [Setup-Handbuch](Betrieb-Setup.md), Teilwechsel nach [Operations](Betrieb-Operations.md) bearbeiten. Keine zweite Zuweisung erzeugen. |
@@ -691,6 +695,6 @@ Das [Operations-Handbuch, Abschnitt 6.2](Betrieb-Operations.md) enthält den vol
 
 Nach Abschluss die Pflichtbereitstellungen vor Wiederverwendung einer Sammlung kontrolliert entfernen lassen. Die zugehörigen Belege und die dokumentierte Freigabe bleiben unabhängig archiviert.
 
-Die [Offline-Tests](../tests/Run.ps1) prüfen die Planlogik, echte Zertifikate, CMS und simulierte Site-Reaktionen. Das Zusammenspiel der realen Komponenten erfordert die [Windows-Abnahme](Run10.md). Die [Laborbelege](https://github.com/slawak/hpc-azure/commit/e02dbaeb4457cb4e7565b4204555f689af8103be) dokumentieren die Grundlage der Steuerung.
+Der [MCM-Versuch](https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f604dc09ad84215ee70a24/docs/experiment-logs/20261221-08/README.md) schloss 39 Schritte und 64 Gerätezuweisungen ab. Bei verspäteter Paketrichtlinie war ein manueller Anstoß nötig. Die [Offline-Tests](../tests/Run.ps1) prüfen unter anderem eine verzögerte Statusmeldung, einen Versionswechsel am Verteilungspunkt und den Verlust einer Erfolgsmeldung. In der [Abnahme auf der Site](Run10.md) muss der Client eine verzögerte Paketabhängigkeit ohne manuellen Eingriff verarbeiten.
 
 Weitere Details liefern [PKI](PKI.md), [Übergabe](Transport.md), [MCM](Provider.md), [Cluster](Cluster.md) und die [Microsoft-Protokollübersicht](https://learn.microsoft.com/intune/configmgr/core/plan-design/hierarchy/log-files).

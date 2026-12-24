@@ -221,7 +221,7 @@ Ein vollständiges Argument für den Managementkatalog sieht folgendermaßen aus
 -MgmtDbConStr:"Data Source=SQL01.hpc.test,1433;Initial Catalog=HPCManagement;Integrated Security=True;Encrypt=True;TrustServerCertificate=False;"
 ```
 
-**Kein `tcp:` vor dem SQL-Namen.** In diesem Build zerlegt der Modellimport im Server-MSI `-hasql:` an jedem Doppelpunkt. Ein weiterer Doppelpunkt verkürzt den Zielnamen und kann erst nach teilweiser Installation auffallen. Die [Laboranalyse](https://github.com/slawak/hpc-azure/blob/4a2803e5d56b68637cb98c2aa9d1be0e1fcc36d8/mcm/Sql.md) dokumentiert die Ursache.
+**Kein `tcp:` vor dem SQL-Namen.** In diesem Build zerlegt der Modellimport im Server-MSI `-hasql:` an jedem Doppelpunkt. Ein weiterer Doppelpunkt verkürzt den Zielnamen und kann erst nach teilweiser Installation auffallen. Die [Laboranalyse](https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f604dc09ad84215ee70a24/mcm/Sql.md) dokumentiert die Ursache.
 
 [Health.ps1](../Operations/Health.ps1) kontrolliert den [tatsächlichen TCP-Transport und Port](https://learn.microsoft.com/en-us/sql/t-sql/functions/connectionproperty-transact-sql), den Server, Katalog, ursprünglichen und effektiven Login sowie den Datenbankbenutzer. Die verschlüsselte Verbindung prüft das SQL-Zertifikat. Setzen Sie keinesfalls `TrustServerCertificate=True`, um einen Namens- oder Kettenfehler zu übergehen.
 
@@ -543,13 +543,22 @@ Die drei Dateien haben unterschiedliche Felder. Ein leeres Anzeigefeld kann desh
 4. **Konsistent wiederherstellen.** Für eine reine Neuinstallation im Labor den Head und den vollständigen vorbereiteten Datenbankbestand gemeinsam auf einen nachweislich zusammengehörigen Stand vor der Installation zurückführen oder isoliert neu bereitstellen. Konten, leere Kataloge, Rechte und TLS gemäß Abschnitt 4 erneut abnehmen. Bei bestehenden Nutzdaten entscheidet der Wiederherstellungsverantwortliche mit dem DBA über ein getestetes Verfahren für den Gesamtbestand. Ein defekter Compute allein rechtfertigt kein Zurücksetzen der Head-Datenbanken.
 5. **Neuen Versuch freigeben.** Den fehlerhaften Vorgang mit Protokollen und Journal archivieren. Die Pakete besitzen keinen automatischen Befehl zum Verwerfen eines offenen Rollouts und keine Funktion zum beliebigen Überspringen fehlerhafter Schritte. Vor einem neuen freigegebenen Versuch müssen alle offenen Zuweisungen, die Sperre des alten Plans, der Maschinenbestand und die Zertifikatsgeneration im Wiederherstellungsverfahren geklärt sein.
 
-Ein späterer, gesondert genehmigter Setup-Auftrag kann einen vorhandenen Erfolg nur bei gleicher Rolle, gleichem Build und derselben Generation nach späterer Bootzeit und erneuter positiver Prüfung übernehmen. Verbrauchte Operations-IDs bleiben gesperrt. Die lokale `installation.json` ersetzt weder den MCM-Status noch den Betriebsnachweis.
+Ein späterer, gesondert genehmigter Setup-Auftrag kann einen vorhandenen Erfolg nur bei gleicher Rolle, gleichem Build und derselben Generation nach späterer Bootzeit und erneuter positiver Prüfung übernehmen. Verbrauchte Operations-IDs bleiben gesperrt. In `installation.json` muss `Code` die Ganzzahl 0 oder 3010 sein. Ein Wahrheitswert wie `false`, eine Zeichenkette oder ein leeres Feld sperrt die Übernahme. `Boot` steht als Dezimaltext in der Datei. Der lokale Beleg ersetzt weder den MCM-Status noch den Betriebsnachweis.
 
 ### 8.4 Neustart oder Rückmeldung fehlt
 
 **Der Installer hat 0 oder 3010 geliefert.** Prüfen Sie zuerst, ob `<ID>.restart` zu genau dieser Tasksequenz und Bereitstellung gehört. Fehlt der Marker, können Ausführung und lokale Ergebnissicherung auseinandergefallen sein. Keine manuelle Neustartfolge als Ersatz erzeugen. Bei vorhandenem Marker und gleicher Bootzeit ist noch kein Neustart nachgewiesen. Über `smsts.log` den Stand von `Restart Windows` prüfen und MCM die laufende Sequenz fortsetzen lassen.
 
 **Die Bootzeit ist gestiegen.** Vor dem Abschluss des Auftrags wartet `Verify` auf `CcmExec` und versucht bis zu 24-mal im Abstand von fünf Sekunden den sicheren Domänenkanal zu bestätigen. Zeit, DNS, Netlogon und Zugang zur Auftragsfreigabe prüfen. Bei einer fehlgeschlagenen Verifikation Abschnitt 7.1 verwenden. Eine getrennte Tasksequenz mit neuer ID kann den ursprünglichen Neustartmarker nicht verwenden. Ein bereits beanspruchtes `Verify` lässt sich mit derselben Operations-ID ebenfalls nicht erneut starten.
+
+**Fehlercode der Tasksequenz lesen.** [Invoke-Step.ps1](../Invoke-Step.ps1) meldet die Phase und eine feste Ursache ohne Auftragsinhalt. Für `Verify` müssen sowohl `<ID>.Execute` als auch `<ID>.restart` zu Operation, Generation, Sequenz und Zuweisung passen.
+
+| Ausgabe nach `reason=` | Nächste Kontrolle |
+|---|---|
+| `CcmExecTimeout` | Die Wartezeit von fünf Minuten ist abgelaufen. Dienststart und Ereigniszeiten mit der Bootzeit abgleichen. |
+| `CcmExecUnavailable` | Dienst fehlt, ist nicht lesbar oder läuft nicht. Auch nach erfolgreicher Domänenprüfung wird sein Zustand erneut gelesen. |
+| `DomainChannelTimeout` | 24 Prüfungen ohne Erfolg. DNS, Uhrzeit, Netlogon und Vertrauensstellung zum Computerkonto prüfen. |
+| `StepFailed` | Übrige Fehler. Phase, Skriptzeile, lokale Marker, Worker- und Installerprotokolle abgleichen. |
 
 **Das Gerät meldet Erfolg, der Koordinator aber keinen Abschluss.** Lokale Datei `<ID>.json` und den ursprünglichen Beleg unter `<Exchange>\Evidence\<Gerät>\<ID>.json` vergleichen. Der Knoten schreibt die lokale Kopie zuerst. Der Betreiber kann den SHA-256-Wert beider Dateien an den jeweiligen Speicherorten getrennt mit `Get-FileHash` prüfen. Bei vorübergehendem Leseproblem den Zugriff auf das Original wiederherstellen und nach Abschnitt 8.1 fortsetzen. Fehlt das Original, weichen die Dateien ab oder meldet MCM einen Fehler, keine Kopie als Ersatz einstellen. Belege sichern und den Vorgang als ungeklärt behandeln.
 
@@ -579,7 +588,7 @@ Ein bereits funktionsfähiger Cluster mit unvollständiger Abnahme bleibt für B
 
 ## 9. Prüfumfang vor der nächsten Freigabe
 
-Die [Setup-Tests](../tests/Setup.Tests.ps1) prüfen die Argumente, das Zurücklesen der sieben Zuordnungen, Fehlerpfade, Neustartsperre und Wiederholungsschutz. SQL-Antworten, Windows-Dienste, Zertifikatsspeicher und Installationsprozess sind dabei simuliert. Ein gekürztes Archiv muss bereits vor dem Entpacken scheitern.
+Die [Setup-Tests](../tests/Setup.Tests.ps1) prüfen Argumente, sieben SQL-Zuordnungen, beschädigte Belege und den Wiederholungsschutz nach MSI-Fehler 1603. Auch ein frischer Head muss einen teilweise gefüllten Katalog vor dem Installerstart ablehnen. SQL-Antworten, Windows-Dienste, Zertifikatsspeicher und Installationsprozess sind dabei simuliert. Ein gekürztes Archiv muss bereits vor dem Entpacken scheitern.
 
 ```powershell
 pwsh -NoProfile -File .\tests\Setup.Tests.ps1
@@ -593,4 +602,4 @@ powershell.exe -NoProfile -File .\tests\Setup.Tests.ps1 `
     -MediaPath D:\Release\8364-A\Setup\v8364.zip
 ```
 
-Die [Laborbelege](https://github.com/slawak/hpc-azure/blob/4a2803e5d56b68637cb98c2aa9d1be0e1fcc36d8/docs/experiment-logs/20261221-08/README.md) dokumentieren die zugrunde liegenden Erfahrungen mit MCM, SQL und Neustarts. Für die hier gebauten Pakete müssen insbesondere die reale Zustellung, Windows-Anmeldung, Datenbankrechte, Systemneustarts, aktive Dienstverbindungen und Jobs mit der tatsächlich freigegebenen Revision nachgewiesen werden. Der [Prüfplan für Lauf 10](Run10.md) ordnet diese Nachweise der nächsten Laborabnahme zu.
+Die [Neustartbelege](https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f604dc09ad84215ee70a24/docs/experiment-logs/20261221-08/reboots.csv) dokumentieren drei erfolgreiche Installationen und drei Zertifikatswechsel auf Build 6.3.8364.0. Im [Labor](https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f604dc09ad84215ee70a24/docs/experiment-logs/20261221-08/README.md) startete die erste Prüfung des Heads bereits 35 Sekunden nach dem Boot. `CcmExec` lief erst nach 129 Sekunden. Deshalb wartet die Paketprüfung auf den Dienst. Die damalige separate Verifikation ist kein Betriebsverfahren. Für die drei Pakete gilt der [Prüfplan für Lauf 10](Run10.md).

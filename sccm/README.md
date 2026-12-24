@@ -4,7 +4,9 @@ Dieses Verzeichnis enthält die vollständigen Paketquellen für **HPC Pack 2019
 
 Das aktuelle Produkt heißt [Microsoft Configuration Manager](https://learn.microsoft.com/de-de/lifecycle/products/microsoft-configuration-manager), hier als MCM abgekürzt. SCCM steht für die frühere Bezeichnung System Center Configuration Manager. Der Verzeichnisname `sccm/` bleibt als Einstieg erhalten. Die PowerShell-Schnittstellen heißen ConfigurationManager und ConfigMgr.
 
-**Die Paketquellen sind für die Pilotprüfung vorbereitet.** Die Echtabnahme der signierten Pakete auf der MCM-Site erfolgt nach dem [Prüfplan für Lauf 10](docs/Run10.md). Die Tests erzeugen keine Azure-Ressourcen und sprechen keine produktiven Systeme an.
+**Im MCM-Labor belegt** sind Installation und Wechsel zwischen zwei CA-Zertifikaten mit einem Head und zwei Computes. Die [Ergebnisse](https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f604dc09ad84215ee70a24/docs/experiment-logs/20261221-08/README.md) umfassen sechs Neustarts und 90 erfolgreiche Tasks in 14 Jobs. Das Labor nutzte ein gemeinsames Paket und erforderte manuelle Eingriffe.
+
+**Für die drei Pakete steht die Abnahme auf einer realen Site noch aus.** Der [Prüfplan für Lauf 10](docs/Run10.md) umfasst auch Rückwechsel, externe Zertifikate und im erweiterten Profil die Stilllegung. Die Offline-Tests erzeugen keine Azure-Ressourcen.
 
 ## Die drei Pakete
 

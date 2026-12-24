@@ -12,7 +12,9 @@ Die Skripte und Offline-Tests lassen sich aus einer eigenständigen Kopie von `s
 
 ### 1.1 Technische Freigabe
 
-Die Verfahren bauen auf einem Labor mit MCM auf. Für dieses Paketdesign ist die reale Abnahme nach [Laufplan 10](Run10.md) offen. Erfolgreiche Tests der Vorläufer und lokale Tests mit simulierten Windows-Diensten sind getrennte Nachweise. Erst ein erfolgreicher Durchlauf des **erzeugten und signierten Paketstands** auf der vorgesehenen Site erlaubt eine Aussage zur durchgängigen Betriebsfähigkeit.
+**Installation und Rotation sind im MCM-Labor belegt.** Ein Head und zwei Computes liefen unter zwei aufeinanderfolgenden CA-Zertifikaten mit separatem SQL Server. Alle 90 Aufgaben endeten mit Exitcode 0. Abschnitt 7 ordnet die Ergebnisse den Komponenten zu.
+
+Das Labor verwendete ein gemeinsames Paket und erforderte Eingriffe. Die drei hier beschriebenen Pakete müssen ihre [Abnahme auf einer realen Site](Run10.md) mit einem unveränderten, signierten Release noch bestehen. Dies gilt insbesondere für den Rückwechsel, die Ausmusterung, die Unternehmens-PKI und die größere Topologie.
 
 Es gibt einen Head und keine Hochverfügbarkeitsumschaltung. Die SQL-Katalognamen mit `HA` ändern daran nichts. Installation und Bindungswechsel verursachen Neustarts. Für die Rotation wird ein Wartungsfenster mit unterbrochener Jobannahme vorausgesetzt. Die Vorgaben für die DNS-Auflösung und für eine feste Standardinstanz vereinfachen die Überprüfung. Zusätzliche Rollen, parallele Heads, Domänen ohne Vertrauen und ein Austausch während laufender Jobs erfordern eine eigene Auslegung.
 
@@ -200,17 +202,30 @@ Der [ausführliche Rückwechsel in Operations](Betrieb-Operations.md) enthält d
 
 ## 7. Übertragung der Laborergebnisse und Änderungsstrategie
 
-Der [Arbeitslastnachweis bis Schritt 20](https://github.com/slawak/hpc-azure/commit/e02dbaeb4457cb4e7565b4204555f689af8103be) dokumentiert die gezielten Jobs, die automatische Zuteilung, acht parallele Tasks und den Parameterlauf mit der ersten Generation. Die [anschließenden Laborbelege bis Schritt 24](https://github.com/slawak/hpc-azure/commit/d2dcbcc9158ddbc33d52a15e51219ae80246911b) bestätigen zusätzlich den SQL-Zugriff über das Computerkonto, die Bereitstellung der neuen Zertifikate auf allen drei Knoten, die Wartungspause und den Wechsel des ersten Computes.
+### 7.1 Was der Abschluss belegt
 
-**Beispiel für die Entscheidung während der Umstellung.** Der erste Compute hat bereits die neue Bindung. Die übrigen Geräte sind noch nicht als umgestellt bestätigt. Dieser Zwischenstand ist für sich genommen kein Fehler. Solange die ursprüngliche Ausführung intakt ist, bleibt der Cluster im Wartungsfenster. Bei einem Abbruch ermittelt der Betreiber zunächst die tatsächlichen Bindungen auf dem zweiten Compute und dem Head. Ein Rückwechsel mit der neuen Generation als einheitlichem Ausgangszustand wäre zu diesem Zeitpunkt nicht belegt.
+Der [Abschlussbericht des MCM-Labors](https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f604dc09ad84215ee70a24/docs/experiment-logs/20261221-08/README.md) bestätigt 39 Schritte und 64 abgenommene Gerätezuweisungen. Der Export zählt die bestätigten Ergebnisse. Er enthält keine verworfenen Zuweisungen. Auf einem Head und zwei Computes wurde HPC Pack 6.3.8364.0 mit einem Zertifikat der eigenen CA installiert und auf ein zweites CA-Zertifikat mit neuem Schlüssel umgestellt.
 
-Die Laborschritte und die Planzeilen der Pakete haben unterschiedliche Nummern. Bei 1+2 ist der Wechsel des ersten Computes im neuen `Rotate`-Plan die achte Zeile. Die [Aufteilung der ursprünglichen Schritte](https://github.com/slawak/hpc-azure/blob/e02dbaeb4457cb4e7565b4204555f689af8103be/mcm/common/Plan.ps1) liefert die Reihenfolge für Installation und Wechsel. Die neue Paketierung ordnet diese Aufgaben geräteweise und verlangt für jeden Wechsel die komplette Jobprüfung.
+| Nachweis | Vor dem Wechsel | Nach dem Wechsel |
+|---|---|---|
+| [Neustarts](https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f604dc09ad84215ee70a24/docs/experiment-logs/20261221-08/reboots.csv) | Setup von HN01, CN01, CN02 | Bindungswechsel auf CN01, CN02, HN01 |
+| [Jobdaten](https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f604dc09ad84215ee70a24/docs/experiment-logs/20261221-08/jobs.csv) | 7 Jobs und 45 Tasks | 7 Jobs und 45 Tasks |
+| Erfolgreiche Tasks je Gerät | CN01 27 und CN02 18 | CN01 25 und CN02 20 |
+
+Die [Kontrollpunkte](https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f604dc09ad84215ee70a24/docs/experiment-logs/20261221-08/checkpoints.md) belegen nach dem Wechsel die Bindungen aller Geräte, die Prüfung der Datenbanken, die Wiederaufnahme der Arbeit und erneute Jobs. Abschließend wurde auch der SQL-Zugriff über das Computerkonto geprüft. Der [Export](https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f604dc09ad84215ee70a24/docs/experiment-logs/20261221-08/summary.json) enthält keinen Rückwechsel und keine Stilllegung.
+
+Das Labor führte pro Generation zwei Runden gezielter Jobs aus. Die drei Pakete führen je Abnahme eine Runde aus. Bei zwei Computes sind das zusammen mit automatischer Zuteilung, Parallel- und Parameterlauf fünf Jobs und 43 Tasks. Die Nummern der Laboraktionen gelten nur für den [Laborplan](https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f604dc09ad84215ee70a24/mcm/common/Plan.ps1). Für den Betrieb der Pakete gilt Abschnitt 5.
+
+### 7.2 Konsequenzen für die Pakete
+
+Die Betreiber mussten im Labor Zeitpläne erneut anstoßen, SQL-Komponenten korrigieren, Kataloge neu vorbereiten und die erste Head-Verifikation separat ausführen. Für eine reproduzierbare Freigabe müssen die regulären Tasksequenzen ohne diese Eingriffe durchlaufen. Der Laborversuch mit lokal verteilter Sperrliste belegt auch keine automatische Sperrlistenaktualisierung in der Standort-PKI.
 
 | Erkenntnis | Umsetzung im Paket |
 |---|---|
 | Ein vom Datenbanktreiber akzeptierter Verbindungsstring kann im HPC-Installer scheitern. | [Health.ps1](../Operations/Health.ps1) liefert dem Installer den echten FQDN mit festem Port ohne vorangestelltes `tcp:`. Es kontrolliert die gespeicherten Zuordnungen der sieben Kataloge. |
 | Nach einem Installationsfehler können SQL-Schemata bereits befüllt sein. | [Install.ps1](../Setup/Install.ps1) verlangt bei Erstinstallation leere Kataloge und sperrt eine unsichere Wiederholung über einen lokalen Beleg. |
-| Startreihenfolgen nach dem Reboot können variieren. | CcmExec und Domänenkanal erhalten eigene, begrenzte Wartezeiten. Der Bootnachweis bleibt zwingend. |
+| Die Richtlinie einer Tasksequenz kann vor ihrer Paketabhängigkeit eintreffen. | Der [Provider](../ConfigMgr/Provider.ps1) beobachtet die ursprüngliche Zuweisung und prüft den Paketstand erneut. Eine Richtlinienanforderung startet keinen Zeitplan. |
+| Der MCM-Client kann nach dem Neustart verzögert starten. | [Runtime.ps1](../Operations/Runtime.ps1) wartet auf `CcmExec` und Domänenkanal. Ohne passende Ausführungs- und Neustartmarker bleibt `Verify` gesperrt. |
 | Eine MSI-Anzeige allein kann den tatsächlich laufenden Build verschleiern. | Das Health-Skript liest die Dateiversion der rollenbezogenen Binärdatei. |
 | Erfolgreiche Installation belegt noch keine arbeitende Warteschlange. | [Cluster.ps1](../Operations/Cluster.ps1) startet vier unterschiedliche fachliche Proben und prüft tatsächliche Ausführungsorte und Ergebnisse. |
 

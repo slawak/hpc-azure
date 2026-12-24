@@ -2,7 +2,12 @@
 
 **[Quellarchive herunterladen](docs/Releases.md)** und vor dem Entpacken die Commit-ID und Prüfsummen kontrollieren.
 
-**Für die Installation über Microsoft Configuration Manager** beginne bei [Lauf 08 mit McmStandard24](mcm/README.md). Dieser eigenständige Weg nutzt eine isolierte Site, Tasksequenzen und einen eigenen SQL Server für HPC. Die folgende Anleitung beschreibt den direkten PowerShell-Weg mit Azure SQL.
+Für **Microsoft Configuration Manager (MCM)** stehen zwei Einstiege bereit.
+
+- [HPC für eine bestehende Site paketieren](sccm/README.md). Die drei Pakete enthalten Setup, Management und Betriebswerkzeuge. Die [Abnahme der signierten Pakete](sccm/docs/Run10.md) am Standort steht noch aus.
+- [Ein eigenes Labor mit Site und SQL Server aufbauen](mcm/README.md). Im [abgeschlossenen MCM-Versuch](docs/experiment-logs/20261221-08/README.md) liefen vor und nach dem Wechsel des CA-Zertifikats insgesamt 14 Jobs mit 90 erfolgreichen Tasks. Während des Aufbaus waren Eingriffe nötig.
+
+Die folgende Anleitung beschreibt den direkten PowerShell-Weg mit Azure SQL.
 
 Mit diesem Labor installierst du **HPC Pack 2019 Update 3 (6.3.8364.0)** auf Windows Server 2025. Der Cluster besteht aus einem Head Node und zwei Compute-Knoten. Er nutzt eine eigene Active-Directory-Domäne und Azure SQL Database.
 
