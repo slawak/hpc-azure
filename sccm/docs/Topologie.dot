@@ -1,0 +1,24 @@
+digraph MCM {
+  graph [bgcolor="white",ranksep=0.38,nodesep=0.30,pad=0.13,rankdir=TB,dpi=180]
+  node [shape=box,style="filled,rounded",fillcolor="#E7F2F7",color="#2A5D77",fontname="DejaVu Sans",fontsize=12,margin="0.16,0.12"]
+  edge [arrowsize=0.7,color="#3B6676",fontname="DejaVu Sans",fontsize=10,fontcolor="#1D4156"]
+  src [label="Freigegebene Quelle\n3 signierte Pakete"]
+  ops [label="OPS01 · Management\nPKI und MCM-Konsole",fillcolor="#CCEDE8"]
+  cm [label="MCM-Site\nProvider · MP · DP"]
+  share [label="SMB-Freigabe\nOrders / Evidence",fillcolor="#FBEDD5"]
+  hn [label="Head · HN01\nScheduler und Dienste",fillcolor="#CCEDE8"]
+  cn [label="2 bis 8 Computes\nCN01 bis CN08",fillcolor="#CCEDE8"]
+  sql [label="SQL01\n7 Datenbanken"]
+  {rank=same;ops;src}
+  {rank=same;share;cm}
+  {rank=same;cn;hn}
+  src -> cm [label=" Veröffentlichung"]
+  ops -> cm [label=" Zuweisung"]
+  ops -> share [label=" Aufträge und Belege",dir=both]
+  cm -> hn [label=" TS und Inhalt"]
+  cm -> cn
+  share -> cn [dir=both,label=" CMS und Beleg"]
+  share -> hn [dir=both]
+  hn -> cn [dir=both,label=" HPC"]
+  hn -> sql [label=" Nur Head · TLS"]
+}

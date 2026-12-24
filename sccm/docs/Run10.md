@@ -1,0 +1,109 @@
+# Lauf 10 · Abnahme der verteilten HPC-Pakete
+
+Der spätere Laborlauf soll genau die aus diesem Verzeichnis gebauten Releases über eine reale Microsoft-Configuration-Manager-Site (MCM) verwenden. Der Nachweis muss das veröffentlichte Paket, die heruntergeladenen Dateien, den MCM-Status und den tatsächlich erreichten Zustand der Rechner verbinden. Diese Anleitung ist ein Prüfplan. Die Ergebnisse der lokalen Simulation stehen getrennt am Ende.
+
+## 1. Vor dem Wartungsfenster
+
+1. Einen festen Git-Commit wählen und ihn mit den Prüfsummen der freigegebenen Quelldateien protokollieren. Nur den Inhalt von `sccm/` auf die Buildstation übernehmen. Laborwerkzeuge dürfen Infrastruktur vorbereiten und Beobachtungen einsammeln. **Installation, Schlüsselverteilung, Rotation und Jobs müssen über die MCM-Tasksequenzen des Pakets laufen.**
+2. Mit einem frischen Head und zwei Computes beginnen. Die [Voraussetzungen aus Setup](Betrieb-Setup.md) durch die zuständigen Betreiber bestätigen lassen. Die Vorlagen [Cluster.json](../examples/Cluster.json) und [Site.json](../examples/Site.json) außerhalb des Quellbaums mit den tatsächlichen Namen, Adressen, Maschinenzertifikatspins, Signaturpins, Aussteller- und Root-Pins und MCM-IDs befüllen.
+3. AD, DNS, GPO, Zeit, Firewall, feste SQL-Instanz mit sieben leeren Datenbanken, Zugriffe beider SQL-Identitäten sowie Sperrlisten und Ketten prüfen. Von beiden Computes muss der SQL-Port unerreichbar sein. Vom Head die Verbindung kontrollieren. Für die spätere Test-CA muss eine Vorlage alle erforderlichen SANs, EKUs und den freigegebenen Schlüsseltyp unterstützen.
+4. Eine isolierte Verwaltungsstation und ein festes Journalverzeichnis vorsehen. Nach [Transport](Transport.md) die Identitäten und die verschlüsselte Freigabe mit individuellen Geräte-ACLs einrichten. Die geräteübergreifenden Lese- und Schreibverbote mit Testdateien nachweisen. Den Auftragssignierer nicht als Codesignierer oder Empfänger verwenden.
+5. [Alle Offline-Tests](../tests/Run.ps1) aus der Einzelkopie ausführen. Das [Originalmedium](https://www.microsoft.com/en-us/download/details.aspx?id=108895) zusätzlich nach Abschnitt 9 des Setup-Handbuchs überprüfen. Build mit der produktionsnahen Signaturkette in einem neuen Verzeichnis erzeugen und die Freigabe von `Release.json` unabhängig bestätigen.
+6. Das unveränderte Build-Ergebnis auf die genehmigte, schreibgeschützte UNC-Quelle übernehmen. [Publish-HpcRelease](../ConfigMgr/Publish.ps1) ausführen. MCM-IDs, Deployment der Verwaltungswerkzeuge, DP-Status, Quellversionen und Inhalt von OPS01 prüfen. Abschnitt 3 und 4 im [Management-Handbuch](Betrieb-Management.md) beschreiben den Ablauf.
+7. Keine selbst angelegten Alternativ-Tasksequenzen, manuelle Registry-Änderungen, unsignierte Ausweichpfade oder Direktaufrufe der Installer zulassen. Einen durch manuelles Eingreifen reparierten Lauf als Diagnose dokumentieren und für eine saubere Abnahme neu beginnen.
+
+## 2. Teststrecke
+
+Jede Tabellenzeile ist **ein eigener, zeitlich begrenzter Plan**. Zuerst die in Spalte Ziel angegebene Generation vorbereiten oder den öffentlichen Datensatz aus einer bereits akzeptierten Aktion verwenden. Dann die Aufträge erzeugen, die Prüfsumme über den Freigabeweg übernehmen und den Plan über [Invoke-HpcRollout](../ConfigMgr/Rollout.ps1) abarbeiten. Die Beispiele stehen in [Management, Abschnitte 5 bis 7](Betrieb-Management.md). Nicht sämtliche Pläne im Voraus erzeugen. Ihre Gültigkeit läuft ab Ausgabe.
+
+| Nr. | Modus | Ziel | Previous | Nachweis |
+|---|---|---|---|---|
+| 01 | Install | A | leer | Selbstsigniertes Clusterzertifikat, neue lokale Werkzeuge, drei Installationen und Neustarts bei 1+2, Jobabnahme |
+| 02 | Stage | B | leer | AD CS über `Request-HpcCaCertificate`, aktives A bleibt unverändert |
+| 03 | Rotate | B | A | Wechsel zur CA, alle Computes zuerst, danach Head, SQL und Jobs |
+| 04 | Rollback | A | B | Rückkehr zum **gleichen** noch gültigen A ohne Neuimport |
+| 05 | Rotate | B | A | Erneuter Wechsel zum bereits bereitgestellten B |
+| 06 | Stage | C | leer | Unabhängig geliefertes PFX/P12 mit privatem Schlüssel und extern bestätigtem SHA-256-Blattwert |
+| 07 | Rotate | C | B | Übernommene externe Identität auf allen Knoten aktiv |
+| 08 | Validate | C | leer | Dienste, SQL aus beiden Kontexten, Bindungen und alle Jobtypen ohne Wechsel |
+
+**Erweiterte Prüfung** mit unverändertem Release, denselben Rechnern und anschließend fünf weiteren Plänen.
+
+| Nr. | Modus | Ziel | Previous | Nachweis |
+|---|---|---|---|---|
+| 09 | Stage | D | leer | Lokaler PKCS#10-Antrag und genehmigte externe CA-Antwort über `Complete-HpcCertificateRequest` |
+| 10 | Rotate | D | C | Wechsel auf das zum Antrag passende Zertifikat |
+| 11 | Stage | E | leer | Betreiber hat dasselbe Blatt und den passenden privaten Schlüssel lokal auf jedem Knoten vorbereitet. `ExistingStore` überträgt keinen privaten Schlüssel. |
+| 12 | Rotate | E | D | Wechsel auf vorinstallierte Identität und Nachweis der Schlüsselberechtigungen |
+| 13 | Retire | E | A | Erst nach gesonderter Entscheidung mit `-ApproveRetire` das ursprünglich selbst erzeugte A entfernen. E bleibt aktiv. B, C und D müssen unberührt sein. |
+
+A bis E sind Kurzbezeichnungen für fünf verschiedene Generations-IDs, Zertifikate und Schlüssel. Zu jeder Generation die ID, den SHA-256-Wert des Blatts und den Windows-Thumbprint außerhalb des Journals festhalten. Die Beispiele verwenden die Trust-Option CA für C und E, sofern die externe Quelle eine CA-Kette liefert. Für eine selbstsignierte externe Quelle die abweichende Vertrauensentscheidung ausdrücklich genehmigen.
+
+### Prüfpunkte während der Installation
+
+- Bei 1+2 mit `-Through 3`, bei 1+8 mit `-Through 9` nach Stage anhalten. Auf jedem Rechner Operations-Revision, Maschinenspeicher und ACL prüfen. Es darf noch keine vom Paket gestartete HPC-Installation geben. Ohne `-Through` und mit unveränderten Parametern fortsetzen.
+- Nach dem Head-Setup den Bootnachweis, die Rollenbinärdatei und die Zuordnung aller sieben Datenbanken kontrollieren. Der Installer erhält den FQDN mit festem Port ohne den Präfix `tcp:`. Bei geändertem Schema oder abweichendem Dienstkonto anhalten.
+- Die eigenständige Prüfung als Computerkonto am Head muss sieben Datenbanken und eine aktive HPC-Dienstverbindung bestätigen. Das Setup-Konto allein genügt nicht.
+- Vor der ersten Rotation sicherstellen, dass der neue Operations-Auftrag bei leerem Clientcache über den DP funktioniert. Dafür nur die unterstützte Cacheverwaltung an einer unbenutzten Paketversion verwenden. Die installierte Kopie unter Programme und alle Zustandsbelege bleiben erhalten. Die Rotation darf keine erneute Verteilung des HPC-ZIP anfordern.
+- Während des Wechsels eine unterstützte Wartungssperre für Nutzeraufträge vorsehen. Die Zustände der Computes während Drain, der Reihenfolge der Neustarts und Resume protokollieren. Prüfen, dass ein einzelner noch nicht bestätigter Knoten den nächsten Wechsel verhindert.
+- Nach jeder vollständigen Annahme mit Jobs die tatsächlichen Knoten und Identitäten im Scheduler vergleichen. Je ein gezielter Auftrag pro Compute, ein automatisch zugeordneter Job, acht parallele Aufgaben und ein Parameterlauf mit 32 Aufgaben müssen belegt sein.
+
+## 3. Abbruchproben
+
+Abbruchproben in einer getrennten Testumgebung oder auf wiederherstellbaren, leeren Ausgangsständen durchführen. Kein Zugriff auf produktive Konten oder Schlüssel. Die Tabelle beschreibt erwartetes Verhalten und keinen bereits erbrachten Windows-Nachweis.
+
+| Probe | Erwartete Entscheidung |
+|---|---|
+| Fremdes Gerät zusätzlich in der Zielsammlung oder geänderte ResourceID | Keine Zuweisung an diese Sammlung |
+| Zusätzliche Datei, falsche Manifestrevision, anderes ZIP oder falsche DP-Version | Keine Veröffentlichung beziehungsweise keine Ausführung |
+| Falsche Empfängerkennung, manipulierte CMS-Daten, abgelaufener Auftrag | Kein Import und keine Änderung der Bindung |
+| Unpassender SAN, falsches PFX-Kennwort, fehlender Schlüssel, fremde CA, widerrufenes Blatt | Ablehnung bei Import oder Prüfung. Keine Freigabe des Wechsels. |
+| Falscher SQL-Login, zu hohe Rechte oder befüllter Katalog | Abbruch vor dem ersten Installerstart. SQL-Zustand eigenständig prüfen. |
+| Betreiberprozess nach Zuweisung beenden | Mit demselben Journal fortsetzen, genau eine Zuweisung für diesen Schritt |
+| Gerät meldet Erfolg, Beleg fehlt oder ist falsch | Keine Freigabe des Folgeschritts |
+| Kein neuer Bootzeitpunkt oder eine andere Bereitstellung bei Verify | Kein gültiger Neustartbeleg. Keine automatische Neuinstallation. |
+| Privater Schlüssel auf einem Compute fehlt | Vor Drain spätestens in Test stoppen. Die aktuelle Generation bleibt aktiv. |
+| Externes Zertifikat als zu entfernender Vorgänger | Retire verweigert bereits die Planerzeugung |
+| Falsche oder wiederverwendete Job-ID, geändertes Rechenergebnis | Freigabe oder unabhängige Gesamtauswertung scheitert |
+
+Nach einem Teilwechsel die Gegenrichtung nicht blind auf alle Rechner anwenden. Das [Operations-Handbuch](Betrieb-Operations.md) behandelt die Grenzen der Wiederaufnahme. Fehlgeschlagene Sequenzen, Zuweisungen und Belege bis zur Diagnose sichern.
+
+## 4. Abnahme außerhalb der Site prüfen
+
+Für jede Zeile Planpfad und den **damals unabhängig bestätigten** SHA-256-Wert in einer separaten Freigabeliste erfassen. Die Spalten einer CSV-Datei heißen `PlanPath` und `PlanSha256`. Die Werte der zweiten Spalte bestehen aus 64 hexadezimalen Kleinbuchstaben beziehungsweise Ziffern. In der ersten Spalte stehen die absoluten lokalen Pfade zu den archivierten Plänen. Reihenfolge wie in Abschnitt 2. Journal und Freigabe separat vor Änderungen schützen.
+
+Auf einem Prüfplatz die genehmigten Profildaten und Release-Datei, die acht oder dreizehn Pläne und die vollständigen Unterverzeichnisse aus `D:\HpcState` lokal unterbringen. Es werden keine Kennwörter, PFX-Dateien, privaten Schlüssel oder CMS-Aufträge benötigt. Das folgende Beispiel läuft mit PowerShell 7.4 oder neuer aus dem eigenständigen Verzeichnis.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$freigaben = @(Import-Csv -LiteralPath 'D:\Abnahme\Freigaben.csv')
+$pruefung = @{
+    ClusterPath = 'D:\Abnahme\Cluster.json'
+    ReleasePath = 'D:\Abnahme\Release.json'
+    JournalRoot = 'D:\Abnahme\HpcState'
+    PlanPaths   = [string[]]$freigaben.PlanPath
+    PlanSha256  = [string[]]$freigaben.PlanSha256
+}
+# Bei genau 13 genehmigten Plaenen zusaetzlich die Erweiterung aktivieren.
+if ($freigaben.Count -eq 13) { $pruefung.Extended = $true }
+$bericht = .\tests\Confirm-Run10.ps1 @pruefung
+$bericht | Select-Object Profile,Nodes,Plans,Receipts,Reboots,SqlChecks,Jobs,Tasks
+$bericht.Evidence | Format-Table Mode,Target,Receipts,Jobs,Tasks
+```
+
+[Confirm-Run10.ps1](../tests/Confirm-Run10.ps1) rekonstruiert jeden Plan und verknüpft Auftrag, Bereitstellung, Abschluss, aktive Generation, Zeitfenster und Jobresultate. Es liest das archivierte Journal. Die Prüfung stellt **keine Live-Verbindung zur Site** her. Sie ersetzt daher weder den unabhängigen MCM-Statusauszug noch die Kontrolle von Rechten, Sperrprüfung, SQL und Netz. Die Prüfsumme im selben Archiv schützt nicht gegen einen vollständigen Austausch aller Dateien samt Prüfsumme.
+
+| Profil | Pläne | Gerätebelege | Neustarts | SQL-Maschinenproben | Jobs | Tasks |
+|---|---:|---:|---:|---:|---:|---:|
+| 1+2 Standard | 8 | 106 | 15 | 6 | 30 | 258 |
+| 1+2 erweitert | 13 | 164 | 21 | 9 | 45 | 387 |
+| 1+8 Standard | 8 | 238 | 45 | 6 | 66 | 294 |
+| 1+8 erweitert | 13 | 374 | 63 | 9 | 99 | 441 |
+
+Die Erstverteilung der Management-Werkzeuge zählt separat. Alle Werte sind kumuliert. Für acht Computes einen **neuen Lauf** mit [Cluster-8.json](../examples/Cluster-8.json), [Site-8.json](../examples/Site-8.json), eigenem Release und Zertifikaten für alle 18 DNS-Namen aufsetzen.
+
+## 5. Nachweisgrenze
+
+[Rollout.Tests.ps1](../tests/Rollout.Tests.ps1) simuliert beide Strecken mit den echten Plan-, Journal- und Quittungsfunktionen für zwei Computes. [Run10.Tests.ps1](../tests/Run10.Tests.ps1) überprüft zusätzlich synthetische Archive für acht Computes und manipulierte Eingaben. [Orders.Tests.ps1](../tests/Orders.Tests.ps1) testet getrennt echte signierte und verschlüsselte Aufträge mit kurzlebigen Zertifikaten. Diese Tests bestätigen das Verhalten der Software unter den beschriebenen Bedingungen.
+
+Der reale Lauf ist erst freigabefähig, wenn Site- und Gerätezustand, UTC-Zeitfenster, freigegebene Hashwerte, Rollen, Netzisolation, Zertifikatsprüfung, SQL-Verbindungen und echte Jobbelege zusammenpassen. Für den Abschluss eine bereinigte Ergebnisübersicht mit Abweichungen und einer Entscheidung je Probe archivieren. Erst anschließend die kurzlebigen Aufträge und freigegebenen Testobjekte im geregelten Verfahren entfernen. Die vorgesehene Rückfallfrist und die Verantwortung für externe Schlüssel bleiben bestehen.

@@ -1,0 +1,76 @@
+# HPC Pack 2019 mit Microsoft Configuration Manager verteilen
+
+Dieses Verzeichnis enthält die vollständigen Paketquellen für **HPC Pack 2019 Update 3, Build 6.3.8364.0, auf Windows Server 2025 x64**. Ein gemeinsamer Paketstand unterstützt einen Head und zwei bis acht Compute-Knoten mit einem dedizierten SQL Server. Nach der Installation bleiben die Werkzeuge für Prüfung, Zertifikatswechsel, Rückwechsel und Jobabnahme verfügbar.
+
+Das aktuelle Produkt heißt [Microsoft Configuration Manager](https://learn.microsoft.com/de-de/lifecycle/products/microsoft-configuration-manager), hier als MCM abgekürzt. SCCM steht für die frühere Bezeichnung System Center Configuration Manager. Der Verzeichnisname `sccm/` bleibt als Einstieg erhalten. Die PowerShell-Schnittstellen heißen ConfigurationManager und ConfigMgr.
+
+**Die Paketquellen sind für die Pilotprüfung vorbereitet.** Die Echtabnahme der signierten Pakete auf der MCM-Site erfolgt nach dem [Prüfplan für Lauf 10](docs/Run10.md). Die Tests erzeugen keine Azure-Ressourcen und sprechen keine produktiven Systeme an.
+
+## Die drei Pakete
+
+| Paket | Ziel | Aufgabe | Betriebshandbuch |
+|---|---|---|---|
+| Management | Dedizierte Verwaltungsstation | Zertifikate erzeugen und importieren, Aufträge signieren, MCM steuern und Belege prüfen | [Markdown](docs/Betrieb-Management.md) · [PDF](docs/Betrieb-Management.pdf) |
+| Operations | Head und alle Computes | Lokale Werkzeuge installieren, Zertifikate bereitstellen, wechseln und kontrollieren, SQL und Jobs prüfen | [Markdown](docs/Betrieb-Operations.md) · [PDF](docs/Betrieb-Operations.pdf) |
+| Setup | Head und alle Computes | Signiertes Microsoft-Vollmedium prüfen, still installieren, lokale Wiederholung sperren und nach Neustart verifizieren | [Markdown](docs/Betrieb-Setup.md) · [PDF](docs/Betrieb-Setup.pdf) |
+
+Das **[Designhandbuch](docs/Design.md) · [PDF](docs/Design.pdf)** erläutert Topologie, Vertrauensgrenzen, Abhängigkeiten, Berechtigungen und Fehlerbehandlung.
+
+## Vom Quellstand zum ersten Job
+
+1. **Stand übernehmen.** `sccm/` kann einzeln kopiert werden. Alle folgenden Kommandos starten in diesem Verzeichnis. Den freigegebenen Git-Commit und alle betrieblichen Prüfsummen getrennt dokumentieren.
+2. **Umgebung vorbereiten.** Domäne und DNS, MCM-Site, Clients, SQL-Standardinstanz mit sieben vorbereiteten Datenbanken, Firewalls und Dienstkonten gemäß [Setup](docs/Betrieb-Setup.md) abnehmen. Die Umgebung wird durch die Pakete nicht angelegt.
+3. **Inventar festlegen.** [Cluster.json](examples/Cluster.json) und [Site.json](examples/Site.json) bzw. [Cluster-8.json](examples/Cluster-8.json) und [Site-8.json](examples/Site-8.json) in ein privates Arbeitsverzeichnis kopieren. Alle Beispielwerte ersetzen. Gerätesammlungen und Zugriff auf die [verschlüsselte Übergabe](docs/Transport.md) prüfen.
+4. **Prüfen und bauen.** Auf einer vertrauenswürdigen Windows-Signierstation das [Vollmedium von Microsoft](https://www.microsoft.com/en-us/download/details.aspx?id=108895) bereitstellen. [Build.ps1](Build.ps1) erzeugt aus geprüften Dateien je einen Ordner Setup, Operations und Management sowie die gemeinsame `Release.json`.
+5. **Veröffentlichen.** Nach unabhängiger Bestätigung des Release-Hashs das gesamte Ergebnis in eine neue geschützte UNC-Quelle übernehmen. [Publish-HpcRelease](ConfigMgr/Publish.ps1) verteilt die drei Pakete und weist zuerst nur die Management-Werkzeuge der vorgesehenen Station zu. Siehe [Management, Abschnitte 3 und 4](docs/Betrieb-Management.md).
+6. **Installieren.** Auf der Verwaltungsstation die erste gemeinsame Generation erstellen und `New-HpcOrders -Mode Install` mit allen erforderlichen Parametern verwenden. Den öffentlichen Plan prüfen. Den Hash unabhängig bestätigen und mit `Invoke-HpcRollout` verteilen. Bei 1+2 kann der Betreiber mit `-Through 3` vor dem ersten Setup pausieren.
+7. **Abnehmen.** Alle geplanten Knoten, SQL-Proben und Jobresultate mit dem MCM-Status abgleichen. Erst nach vollständigem Abschluss die betriebliche Freigabe erteilen. Wiederanlauf und Fehlerfälle stehen in [Operations](docs/Betrieb-Operations.md).
+
+## Prüfungen ohne Site
+
+PowerShell ab Version 7.4 genügt für die Offline-Tests. Unter Windows läuft zusätzlich die Prüfung in Windows PowerShell 5.1 x64. Der zweite Befehl kontrolliert das Beispielprofil und die Skriptquellen. Ohne Medium prüft er keinen Microsoft-Installer.
+
+```powershell
+pwsh -NoLogo -NoProfile -File ./tests/Run.ps1
+pwsh -NoProfile -File ./Build.ps1 -ClusterPath ./examples/Cluster.json -CheckOnly
+```
+
+## Signierten Release-Stand erstellen
+
+Windows PowerShell 5.1 x64 mit vertrauenswürdigem Herausgeberzertifikat für Codesignatur und Zugriff auf dessen privaten Schlüssel verwenden. Das Ausgabeverzeichnis muss neu sein. Die Beispielpfade vorab durch die tatsächlichen Pfade ersetzen.
+
+```powershell
+$build = @{
+    ClusterPath = 'D:\Freigabe\Cluster.json'
+    MediaPath = 'D:\Media\HPCPack2019Update3-Full-v8364.zip'
+    OutputDirectory = 'D:\Release\8364-A'
+    SigningThumbprint = Read-Host 'Freigegebener Codesignatur-Thumbprint'
+}
+.\Build.ps1 -ClusterPath $build.ClusterPath -MediaPath $build.MediaPath -CheckOnly
+.\Build.ps1 @build
+```
+
+Für eine freigegebene Zeitstempelstelle zusätzlich `TimeStampServer` setzen. Niemals die gesamte Arbeitskopie als Paketquelle veröffentlichen. Das Repository enthält weder Microsoft-Medium noch private Schlüssel, Kennwörter oder kundenspezifische Freigaben. Der Signiervorgang und die MCM-Objektanlage bleiben installationsspezifisch.
+
+## Zertifikate im Betrieb
+
+Die [PKI-Funktionen](docs/PKI.md) unterstützen selbstsignierte Zertifikate, AD CS mit direktem oder später genehmigtem Antrag, externe PFX/P12-Dateien, Antworten auf einen lokal erzeugten CSR und einen vorhandenen Maschinenbestand mit privatem Schlüssel. Eine öffentliche CER-Datei ohne passenden privaten Schlüssel reicht für HPC nicht aus. Alle Geräte benötigen dieselbe Generation mit den freigegebenen Namen.
+
+Ein Wechsel besteht aus **Stage** und anschließend **Rotate**. Die alte Generation bleibt zunächst erhalten. **Rollback** erfordert einen vollständig bekannten Zustand, einen gültigen Vorgänger und die umgekehrte Richtung. **Validate** prüft ohne Bindungsänderung. **Retire** erfordert zusätzliche Freigabe und akzeptiert ausschließlich selbst verwaltete Vorgänger. Bei einem Teilwechsel die [Wiederherstellungsanleitung](docs/Betrieb-Operations.md) beachten.
+
+## Technische Referenzen
+
+- [Site, Berechtigungen und Gerätesammlungen](docs/Provider.md)
+- [Transportzertifikate, SMB und ACLs](docs/Transport.md)
+- [Profil und Schlüssel für HPC](docs/PKI.md) und [lokale Zertifikatspeicher](docs/NodeCert.md)
+- [Setup und SQL-Prüfungen](docs/Setup.md) sowie [Scheduler und Jobtypen](docs/Cluster.md)
+- [Prüfplan](docs/Run10.md) und [unabhängige Auswertung](tests/Confirm-Run10.ps1)
+
+## Handbücher neu erzeugen
+
+Die PDF-Quellen und die Grafik liegen in `docs/`. Zum Neuaufbau Python 3.10 oder höher, Pandoc 3, PyMuPDF, ReportLab 4 und DejaVu Sans einschließlich Mono verwenden. Graphviz ist nur nach Änderungen der Topologiequelle erforderlich. Die Verweise im PDF zeigen standardmäßig auf den Paketbranch. Beim Wechsel des Zielbranches dem Renderer die neue Dokumentenbasis über `--base` übergeben.
+
+```sh
+dot -Tpng docs/Topologie.dot -o docs/Topologie.png
+python docs/render.py
+```
