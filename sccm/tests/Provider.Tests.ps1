@@ -186,8 +186,15 @@ $execute = [pscustomobject]@{ Kind='Script'; Name='Execute'; PackageId=$packages
 $verify = [pscustomobject]@{ Kind='Script'; Name='Verify'; PackageId=$packages.Setup.Id; ScriptName='Invoke-Step.ps1'; Arguments="$prefix Verify" }
 $reboot = [pscustomobject]@{ Kind='Reboot'; Name='Restart Windows' }
 Assert-HpcSequenceSteps $site @($tools)
-Assert-HpcSequenceSteps $site @($verify)
 Assert-HpcSequenceSteps $site @($execute)
+Reject { New-HpcSequence $site Test @($verify) } 'order'
+Reject { New-HpcSequence $site Test @($tools,$execute,$reboot,$verify) } 'step count'
+Reject { New-HpcSequence $site Test @($tools,$execute) } 'same package'
+$stage = $execute.PSObject.Copy()
+$stage.PackageId = $tools.PackageId
+Assert-HpcSequenceSteps $site @($tools,$stage)
+$stage.Arguments = $stage.Arguments.Replace($hash,('3'*64))
+Reject { New-HpcSequence $site Test @($tools,$stage) } 'same package'
 Reject { New-HpcSequence $site ('N' * 51) @($execute) } 'name'
 Reject { New-HpcSequence $site Test @($execute,$reboot) } 'order'
 $verify.Arguments += ' -Password dummy'
@@ -196,11 +203,11 @@ $verify.Arguments = "$prefix Verify"
 $verify.PackageId = 'LAB00021'
 Reject { New-HpcSequence $site Test @($execute,$reboot,$verify) } 'do not match'
 $verify.PackageId = $execute.PackageId
-$sequenceId = New-HpcSequence $site Test @($tools,$execute,$reboot,$verify)
+$sequenceId = New-HpcSequence $site Test @($execute,$reboot,$verify)
 Reject { New-HpcSequence $site Test @($tools) } 'duplicate'
-Check ($sequenceId -ceq 'LAB00051' -and $script:actions.Count -eq 4) 'single ID and four native steps'
-Check ($script:actions[2].RunAfterRestart -eq 'HardDisk') 'native full OS restart'
-Check ($script:actions[1].ExecutionPolicy -ceq 'AllSigned' -and ($script:actions[1].SuccessCode -join ',') -ceq '0') 'signature and success code'
+Check ($sequenceId -ceq 'LAB00051' -and $script:actions.Count -eq 3) 'single ID and three native steps'
+Check ($script:actions[1].RunAfterRestart -eq 'HardDisk') 'native full OS restart'
+Check ($script:actions[0].ExecutionPolicy -ceq 'AllSigned' -and ($script:actions[0].SuccessCode -join ',') -ceq '0') 'signature and success code'
 
 $expiry = [datetime]::UtcNow.AddMinutes(45)
 Reject { Start-HpcAssignment $site HN01 $sequenceId ([datetime]::UtcNow.AddMinutes(-1)) } 'expired'
@@ -238,6 +245,45 @@ Reject { Test-HpcAssignment $site HN01 $sequenceId $deploymentId } 'mismatch'
 $detail.DeviceID = 101
 $statusStub = @($detail,$detail)
 Reject { Test-HpcAssignment $site HN01 $sequenceId $deploymentId } 'Ambiguous'
+
+# Simulate delayed package policy and later progress on the existing deployment.
+# No client schedule trigger, status fabrication or real wait is involved.
+& {
+    $script:polls = 0
+    $script:notifications = 0
+    function Invoke-CMClientAction($DeviceId,$NotificationType) {
+        if ($DeviceId -ne 101 -or $NotificationType -cne 'RequestMachinePolicyNow') { throw 'Wrong notification.' }
+        $script:notifications++
+    }
+    function Start-Sleep($Seconds) {
+        if ($Seconds -ne 10 -or $script:polls -ge 4) { throw 'Unexpected policy poll.' }
+        $detail.StatusType = @(4,2,2,1)[$script:polls]
+        $script:polls++
+    }
+    $statusStub = @($detail)
+    $wait = @{
+        Site=$site; Package=$packages.Setup; Node='HN01'; SequenceId=$sequenceId
+        DeploymentId=$deploymentId; UntilUtc=$expiry; RequestPolicy=$true
+    }
+    $detail.StatusType = 4
+    Wait-HpcAssignment @wait
+    Check ($script:polls -eq 4 -and $script:notifications -eq 1 -and $script:sent -eq 1) 'one policy refresh for delayed dependency'
+    $script:polls = 2
+    $detail.StatusType = 2
+    Wait-HpcAssignment @wait
+    Check ($script:notifications -eq 1) 'no policy notification during active execution'
+    $dpStub.SourceVersion++
+    Reject { Wait-HpcAssignment @wait } 'version changed'
+    $detail.StatusType = 4
+    Reject { Wait-HpcAssignment @wait } 'version changed'
+    $dpStub.SourceVersion--
+    Reject { Wait-HpcAssignment @wait -PreviouslyAccepted } 'no longer reports success'
+    $detail.StatusType = 5
+    Reject { Wait-HpcAssignment @wait } 'failed'
+    $wait.UntilUtc = [datetime]::UtcNow.AddSeconds(-1)
+    Reject { Wait-HpcAssignment @wait } 'Observation window closed'
+    Check ($script:notifications -eq 1 -and $script:sent -eq 1) 'no action after drift, lost status, failure or expiration'
+}
 
 
 # Publication bootstrap. Use real release, manifest and journal I/O with temporary
@@ -324,9 +370,9 @@ Reject { Test-HpcAssignment $site HN01 $sequenceId $deploymentId } 'Ambiguous'
         }
         function Get-HpcAssignment { $script:adId }
         function Test-HpcDistribution { $true }
-        function Test-HpcAssignment {
+        function Get-HpcAssignmentState {
             if ($script:partial) { throw 'Simulated interruption.' }
-            return $true
+            return 'Success'
         }
         $journalPath = "$sourceDir/packages.json"
         $parameters = @{ Site=$site; SourceRoot=$root; ReleaseSha256=$digest; Journal=$journalPath }

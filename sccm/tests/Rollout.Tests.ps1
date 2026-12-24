@@ -107,12 +107,12 @@ function Invoke-CMClientAction($DeviceId,$NotificationType) {
     if (!$DeviceId -or $NotificationType -ne 'RequestMachinePolicyNow') { throw 'Unexpected policy request.' }
     $script:notified++
 }
-function Test-HpcAssignment($Site,$Node,$SequenceId,$DeploymentId) {
+function Get-HpcAssignmentState($Site,$Node,$SequenceId,$DeploymentId) {
     $step = $script:sequences[$SequenceId]
     if ($DeploymentId -cne $script:ads[$SequenceId] -or $Node -cne $step.Node) { throw 'Wrong task target.' }
     if ($script:fault -eq 'Failure') { throw 'Simulated device failure.' }
-    if ($script:fault -eq 'Pending') { return $false }
-    if ($script:fault -eq 'MissingReceipt') { return $true }
+    if ($script:fault -eq 'Pending') { return 'Unknown' }
+    if ($script:fault -eq 'MissingReceipt') { return 'Success' }
     if (!$script:executed.ContainsKey($SequenceId)) {
         $script:executed[$SequenceId]=$true
         $local = [IO.Path]::Combine($script:temp.FullName,'Client',$Node)
@@ -122,7 +122,7 @@ function Test-HpcAssignment($Site,$Node,$SequenceId,$DeploymentId) {
             Invoke-HpcOperation $script:cluster $step $local content ops $SequenceId $DeploymentId Verify
         }
     }
-    return $true
+    return 'Success'
 }
 
 function New-ApprovedFixture([string]$Mode,$Target,$Previous=$null) {
@@ -258,6 +258,10 @@ try {
     $prefix = Invoke-HpcRollout @run -Through 1
     Check-Rollout (!$prefix.Complete -and $prefix.Confirmed -eq 1) 'observed original deployment'
     Check-Rollout ($script:created -eq 1 -and $script:sent -eq 1) 'no additional deployment or task sequence'
+    $script:fault='Pending'
+    Reject-Rollout { Invoke-HpcRollout @run -Through 2 -RequestPolicy } 'no longer reports success'
+    Check-Rollout ($script:notified -eq 1 -and $script:sent -eq 1) 'no policy request or next assignment after losing accepted status'
+    $script:fault=''
     $bytes = [IO.File]::ReadAllBytes($evidence)
     $wrong = Read-HpcJson $evidence
     $wrong.SequenceId='H1000999'

@@ -109,6 +109,61 @@ function Confirm-Proof($Item) {
     return $receipt
 }
 
+# The TS can reach Verify while the client or domain is still starting.
+# Use a service double and simulated sleeps, no Windows service changes.
+& {
+    $gate = @{ Service='Running'; Waits=0; Sleeps=0; Attempts=0; ReadyAt=3; Timeout=$false }
+    function Get-Service([string]$Name,$ErrorAction) {
+        if ($Name -cne 'CcmExec' -or $ErrorAction -ne 'Stop') { throw 'Unexpected service query' }
+        if ($gate.Service -eq 'Missing') { throw 'Service query failed' }
+        $client = [pscustomobject]@{Status=$gate.Service; State=$gate}
+        $client | Add-Member -MemberType ScriptMethod -Name WaitForStatus -Value {
+            param($Status,$Duration)
+            $this.State.Waits++
+            if ($Status -ne 'Running' -or $Duration.TotalSeconds -ne 300) { throw 'Invalid client wait' }
+            if ($this.State.Timeout) {
+                if ($IsWindows) { throw [System.ServiceProcess.TimeoutException]::new() }
+                throw [System.TimeoutException]::new()
+            }
+            $this.State.Service='Running'
+        }
+        $client
+    }
+    function Test-ComputerSecureChannel($ErrorAction) {
+        $gate.Attempts++
+        if ($gate.Attempts -eq 1) { throw 'Netlogon still starting' }
+        if ($gate.StopClient) { $gate.Service='Stopped' }
+        $gate.Attempts -ge $gate.ReadyAt
+    }
+    function Start-Sleep([int]$Seconds) {
+        if ($Seconds -ne 5) { throw 'Wrong retry interval' }
+        $gate.Sleeps++
+    }
+    $gate.StopClient=$false
+    Assert-HpcClientReady
+    $gate.Service='Stopped'
+    Expect-Failure '^CcmExecUnavailable$' { Assert-HpcClientReady }
+    if ($gate.Waits -or $gate.Attempts) { throw 'Execute must not use the reboot wait' }
+    $gate.Timeout=$true
+    Expect-Failure '^CcmExecTimeout$' { Assert-HpcClientReady -AfterRestart }
+    if ($gate.Attempts -or $gate.Waits -ne 1) { throw 'Domain probe before client readiness' }
+    $gate.Timeout=$false
+    $gate.Service='Missing'
+    Expect-Failure '^CcmExecUnavailable$' { Assert-HpcClientReady -AfterRestart }
+    $gate.Service='StartPending'
+    Assert-HpcClientReady -AfterRestart
+    if ($gate.Waits -ne 2 -or $gate.Sleeps -ne 2 -or $gate.Attempts -ne 3) { throw 'Wrong boot gate' }
+    $gate.StopClient=$true
+    Expect-Failure '^CcmExecUnavailable$' { Assert-HpcClientReady -AfterRestart }
+    $gate.StopClient=$false
+    $gate.Attempts=0
+    $gate.Sleeps=0
+    $gate.ReadyAt=25
+    Expect-Failure '^DomainChannelTimeout$' { Assert-HpcClientReady -AfterRestart }
+    if ($gate.Attempts -ne 24 -or $gate.Sleeps -ne 23) { throw 'Unbounded domain wait' }
+    'PASS delayed CcmExec and domain recovery, timeout diagnostics and live service recheck'
+}
+
 $savedComputer = $env:COMPUTERNAME
 $temporary = [IO.Directory]::CreateTempSubdirectory('hpc-runtime-').FullName
 try {
@@ -234,6 +289,16 @@ try {
         $sim.Boot -= [timespan]::TicksPerMinute
         Expect-Failure 'Unverified reboot' { Invoke-StepTest $item Verify }
         $sim.Boot = $initialBoot + [timespan]::TicksPerMinute
+        $claimPath = Join-Path $stateDir "$($item.Id).Execute"
+        $claimBytes = [IO.File]::ReadAllBytes($claimPath)
+        $claim = Read-HpcJson $claimPath
+        [IO.File]::Delete($claimPath)
+        Expect-Failure 'Missing or invalid JSON file' { Invoke-StepTest $item Verify }
+        Expect-Failure 'Local evidence' { Invoke-StepTest $item }
+        $claim.DeploymentId = 'HPC10002'
+        Write-HpcOnce $claimPath $claim
+        Expect-Failure 'restart context' { Invoke-StepTest $item Verify }
+        [IO.File]::WriteAllBytes($claimPath,$claimBytes)
         Expect-Failure 'restart context' { Invoke-StepTest $item Verify 'HPC00002' }
         Expect-Failure 'restart context' { Invoke-StepTest $item Verify $sequence 'HPC10002' }
         $item.Generation.Id = 'c'*32
@@ -241,6 +306,10 @@ try {
         $item.Generation.Id = 'b'*32
         $pendingBytes = [IO.File]::ReadAllBytes($pending)
         $pendingItem = Read-HpcJson $pending
+        $pendingItem.SequenceId = @($sequence)
+        [IO.File]::WriteAllText($pending, ($pendingItem | ConvertTo-Json -Depth 8))
+        Expect-Failure 'restart context' { Invoke-StepTest $item Verify }
+        $pendingItem.SequenceId = $sequence
         $pendingItem.BeforeBoot = 0
         [IO.File]::WriteAllText($pending, ($pendingItem | ConvertTo-Json -Depth 8))
         Expect-Failure 'reboot|restart' { Invoke-StepTest $item Verify }
@@ -256,6 +325,8 @@ try {
         # A missing share receipt must not defeat the independent local claim.
         [IO.File]::Delete($proof)
         Expect-Failure 'already exists|CreateNew|Open' { Invoke-StepTest $item Verify }
+        [IO.File]::Delete((Join-Path $stateDir "$($item.Id).Verify"))
+        Expect-Failure 'Local evidence' { Invoke-StepTest $item Verify }
         if ($sim.Workers -ne $initialWorkers+2) { throw 'Duplicate worker after replay' }
     }
     'PASS setup and switch execution, reboot, context, replay and provider receipt contract'

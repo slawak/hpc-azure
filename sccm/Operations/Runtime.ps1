@@ -1,12 +1,28 @@
 # Windows PowerShell x64, SYSTEM inside a native task sequence.
-function Wait-HpcRebootServices {
-    # The task sequence can resume before delayed CcmExec and Netlogon.
-    (Get-Service CcmExec -ErrorAction Stop).WaitForStatus('Running',[timespan]::FromMinutes(5))
-    for ($i=0; $i -lt 24; $i++) {
-        try { if (Test-ComputerSecureChannel -ErrorAction Stop) { return } } catch { }
-        Start-Sleep -Seconds 5
+function Assert-HpcClientReady {
+    param([switch]$AfterRestart)
+    if ($AfterRestart) {
+        # A native TS can resume before the delayed client and Netlogon.
+        try {
+            (Get-Service -Name CcmExec -ErrorAction Stop).WaitForStatus('Running',[timespan]::FromMinutes(5))
+        } catch {
+            # PowerShell can wrap WaitForStatus in a MethodInvocationException.
+            $cause = $_.Exception.GetBaseException()
+            if ($cause -is [System.ServiceProcess.TimeoutException] -or $cause -is [System.TimeoutException]) {
+                throw 'CcmExecTimeout'
+            }
+            throw 'CcmExecUnavailable'
+        }
+        for ($i=1; $i -le 24; $i++) {
+            try { if (Test-ComputerSecureChannel -ErrorAction Stop) { break } } catch { }
+            if ($i -eq 24) { throw 'DomainChannelTimeout' }
+            Start-Sleep -Seconds 5
+        }
     }
-    throw 'Domain channel unavailable after restart.'
+    # Query the live status again after waiting for the domain.
+    try { $client = Get-Service -Name CcmExec -ErrorAction Stop }
+    catch { throw 'CcmExecUnavailable' }
+    if ($client.Status -ne 'Running') { throw 'CcmExecUnavailable' }
 }
 
 function Assert-HpcOrder {
@@ -145,11 +161,19 @@ function Invoke-HpcOperation {
         SequenceId=$SequenceId; DeploymentId=$DeploymentId
     }
     $pending = Join-Path $Root "$id.restart"
+    $localProof = Join-Path $Root "$id.json"
+    # Missing phase markers never authorize replay over surviving results.
+    if ([IO.File]::Exists($localProof) -or ($Phase -eq 'Execute' -and
+        ([IO.File]::Exists($pending) -or [IO.File]::Exists((Join-Path $Root "$id.Verify"))))) {
+        throw 'Local evidence already exists. Reconcile manually.'
+    }
     $before = $boot
     if ($Phase -eq 'Verify') {
         $prior = Read-HpcJson $pending
+        $claim = Read-HpcJson (Join-Path $Root "$id.Execute")
         foreach ($key in $record.Keys) {
-            if ($prior.$key -cne $record[$key]) { throw 'Wrong restart context.' }
+            if ($prior.$key -isnot [string] -or $prior.$key -cne $record[$key] -or
+                $claim.$key -isnot [string] -or $claim.$key -cne $record[$key]) { throw 'Wrong restart context.' }
         }
         if (($prior.BeforeBoot -isnot [long] -and $prior.BeforeBoot -isnot [int]) -or $prior.BeforeBoot -le 0 -or
             ($prior.Code -isnot [int] -and $prior.Code -isnot [long])) { throw 'Invalid reboot evidence.' }
@@ -181,6 +205,6 @@ function Invoke-HpcOperation {
     if (($record | ConvertTo-Json -Depth 12 -Compress) -match '(?i)password|privatekey|secret|connectionstring|bearer ') {
         throw 'Unsafe evidence.'
     }
-    Write-HpcOnce (Join-Path $Root "$id.json") $record
+    Write-HpcOnce $localProof $record
     Write-HpcOnce $proof $record
 }

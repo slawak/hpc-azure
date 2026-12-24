@@ -1,4 +1,4 @@
-# Windows PowerShell 5.1 x64. Load Operations/Health.ps1 first.
+# Windows PowerShell 5.1 x64. Load Common.ps1 and Operations/Health.ps1 first.
 # Fresh Windows Server installations only. No download, no SQL provisioning and no reboot here.
 # https://www.microsoft.com/en-us/download/details.aspx?id=108895
 function Get-HpcInstallArguments {
@@ -109,9 +109,15 @@ function Invoke-HpcSetup {
         Build='6.3.8364.0'; Boot=$boot; Code=-1
     }
     if (Test-Path -LiteralPath $path) {
-        $prior = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        $prior = Read-HpcJson $path
+        # Test the JSON types before PowerShell can coerce false or "" to exit code 0.
+        if (($prior.Code -isnot [int] -and $prior.Code -isnot [long]) -or $prior.Boot -isnot [string]) {
+            throw 'Invalid installation receipt. Review before proceeding.'
+        }
         foreach ($key in 'Cluster','Node','Role','Generation','Thumbprint','LeafSha256','Build') {
-            if ($prior.$key -ne $record[$key]) { throw 'Different installation receipt. Reinstallation blocked.' }
+            if ($prior.$key -isnot [string] -or $prior.$key -ne $record[$key]) {
+                throw 'Different installation receipt. Reinstallation blocked.'
+            }
         }
         if ($prior.Code -notin 0,3010 -or $prior.Boot -notmatch '\A[1-9][0-9]+\z' -or [long]$boot -le [long]$prior.Boot) {
             throw 'Previous setup or reboot incomplete. Review before proceeding.'
@@ -131,12 +137,7 @@ function Invoke-HpcSetup {
         else { Assert-HpcComputeIsolation $Cluster }
         # Claim this host atomically, before launching the installer. On failure
         # Code=-1 keeps the gate closed even if SQL schemas were partially loaded.
-        $marker = [IO.File]::Open($path,'CreateNew','Write','None')
-        try {
-            $bytes = [Text.Encoding]::UTF8.GetBytes(($record | ConvertTo-Json -Compress))
-            $marker.Write($bytes,0,$bytes.Length)
-            $marker.Flush($true)
-        } finally { $marker.Dispose() }
+        Write-HpcOnce $path $record
         $process = Start-Process -FilePath $setup -WorkingDirectory (Split-Path -Parent $setup) `
             -ArgumentList ($arguments -join ' ') -PassThru -Wait
         if ($null -eq $process.ExitCode -or $process.ExitCode -notin 0,3010) {

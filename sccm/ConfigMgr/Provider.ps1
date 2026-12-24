@@ -204,7 +204,7 @@ function Publish-HpcPackages {
 # Only these argument lists can enter policy, client logs or the process command line.
 function Assert-HpcSequenceSteps {
     param($Site, [object[]]$Steps)
-    if (!$Steps.Count -or $Steps.Count -gt 4) { throw 'Invalid step count.' }
+    if (!$Steps.Count -or $Steps.Count -gt 3) { throw 'Invalid step count.' }
     $phases = @(
         foreach ($step in $Steps) {
             if ($step.Name -cnotmatch '^[A-Za-z0-9][A-Za-z0-9 _-]{0,49}\z') { throw 'Invalid step name.' }
@@ -223,10 +223,16 @@ function Assert-HpcSequenceSteps {
         }
     )
     $pattern = $phases -join ' '
-    $allowed = 'Install','Verify','Execute','Install Execute','Execute Restart Verify','Install Execute Restart Verify'
+    # Only the management bootstrap and the shapes emitted by Get-HpcSequenceSteps.
+    # A new stand-alone Verify assignment could not own the original boot marker.
+    $allowed = 'Install','Execute','Install Execute','Execute Restart Verify'
     if ($pattern -cnotin $allowed -or
         @($Steps.Name | Sort-Object -Unique).Count -ne $Steps.Count) {
         throw 'Invalid task sequence order or duplicate step name.'
+    }
+    if ($pattern -ceq 'Install Execute' -and ($Steps[0].PackageId -cne $Steps[1].PackageId -or
+        !$Steps[1].Arguments.StartsWith($Steps[0].Arguments + ' ',[StringComparison]::Ordinal))) {
+        throw 'Staging and tool installation must use the same package and revision.'
     }
     # Reboot must end in verification of exactly the same package and operation.
     if ($pattern.EndsWith('Restart Verify') -and ($Steps[-3].PackageId -cne $Steps[-1].PackageId -or
@@ -322,13 +328,13 @@ function Get-HpcAssignment {
 }
 
 # https://learn.microsoft.com/intune/configmgr/develop/reference/core/servers/configure/sms_classicdeploymentassetdetails-server-wmi-class
-function Test-HpcAssignment {
+function Get-HpcAssignmentState {
     param($Site, [string]$Node, [string]$SequenceId, [string]$DeploymentId)
     $current = Get-HpcAssignment $Site $Node $SequenceId
     if ($current -cne $DeploymentId) { throw 'Deployment changed.' }
     $fields = 'DeploymentID','PackageID','CollectionID','DeviceID','DeviceName','StatusType'
     $rows = @(Get-HpcSiteRow $Site SMS_ClassicDeploymentAssetDetails "DeploymentID='$DeploymentId'" $fields)
-    if (!$rows.Count) { return $false }
+    if (!$rows.Count) { return 'Unknown' }
     $row = $rows[0]
     if ($rows.Count -ne 1 -or $row.DeploymentID -cne $DeploymentId -or $row.PackageID -cne $SequenceId -or
         $row.CollectionID -cne $Site.Devices.$Node.CollectionId -or $row.DeviceName -ine $Node -or
@@ -336,11 +342,44 @@ function Test-HpcAssignment {
         throw 'Ambiguous status or deployment identity mismatch.'
     }
     switch ($row.StatusType) {
-        1 { return $true }
-        2 { return $false } # In progress
-        4 { return $false } # Not yet reported
+        1 { return 'Success' }
+        2 { return 'InProgress' }
+        4 { return 'Unknown' }
         5 { throw 'Task sequence failed. Inspect smsts.log and reconcile before continuing.' }
         default { throw 'Unexpected device-level status.' }
     }
 }
 
+function Test-HpcAssignment {
+    param($Site, [string]$Node, [string]$SequenceId, [string]$DeploymentId)
+    return (Get-HpcAssignmentState $Site $Node $SequenceId $DeploymentId) -ceq 'Success'
+}
+
+# Observe a single, already assigned sequence. Client-side WaitingRetry and
+# WaitingContent are not authorization to trigger a schedule or create a retry.
+function Wait-HpcAssignment {
+    param($Site, $Package, [string]$Node, [string]$SequenceId, [string]$DeploymentId,
+        [datetime]$UntilUtc, [switch]$RequestPolicy, [switch]$PreviouslyAccepted)
+    $notifyAt = [datetime]::MinValue
+    while ([datetime]::UtcNow -lt $UntilUtc) {
+        $state = Get-HpcAssignmentState $Site $Node $SequenceId $DeploymentId
+        if ($state -ceq 'Success') {
+            # The package dependency may have arrived after the sequence policy.
+            $null = Test-HpcDistribution $Site $Package
+            if ([datetime]::UtcNow -lt $UntilUtc) { return }
+            break
+        }
+        if ($PreviouslyAccepted) { throw "Previously accepted deployment $DeploymentId no longer reports success." }
+        if ($state -cnotin 'Unknown','InProgress') { throw 'Unexpected assignment state.' }
+        if ($RequestPolicy -and $state -ceq 'Unknown' -and [datetime]::UtcNow -ge $notifyAt) {
+            $null = Test-HpcDistribution $Site $Package
+            if ([datetime]::UtcNow -ge $UntilUtc) { break }
+            # https://learn.microsoft.com/powershell/module/configurationmanager/invoke-cmclientaction
+            Invoke-CMClientAction -DeviceId $Site.Devices.$Node.ResourceId -NotificationType RequestMachinePolicyNow | Out-Null
+            $notifyAt = [datetime]::UtcNow.AddMinutes(1)
+        }
+        if ([datetime]::UtcNow -ge $UntilUtc) { break }
+        Start-Sleep -Seconds 10
+    }
+    throw "Observation window closed for $Node, sequence $SequenceId, deployment $DeploymentId, package $($Package.Id). Check both policies, content and smsts.log before resuming the same assignment."
+}

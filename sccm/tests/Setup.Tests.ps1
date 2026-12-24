@@ -4,6 +4,7 @@ param([string]$MediaPath)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../Common.ps1')
 . (Join-Path $PSScriptRoot '../Operations/Health.ps1')
 . (Join-Path $PSScriptRoot '../Setup/Install.ps1')
 
@@ -28,7 +29,7 @@ $mock = @{
     Starts=0; Queries=@(); Boot=[datetime]'2026-01-01'; Code=3010; System=$false; Bound=$G.Thumbprint
     Role='HN'; Build='6.3.8364.0'; Service=''; LocalSql=$false; L2=$false; Open=$false
     SqlDns=$C.SqlAddress; DomainRole=3; Firewall=$true; Port=443; Socket=321; Empty=$true
-    Storage='HPCHAStorage'; Corrupt=''; Trace=@(); Existing=$false; BrokenChain=$false
+    Storage='HPCHAStorage'; Corrupt=''; Occupied=''; Trace=@(); Existing=$false; BrokenChain=$false
 }
 $original = $env:COMPUTERNAME
 $root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
@@ -153,13 +154,15 @@ try {
         }
         if ($Query.Contains('sys.objects')) {
             Assert-Case (!$Machine -and $Query.Contains("'ALTER'),-1) <> 1")) 'setup permission check'
-            return [int]$mock.Empty
+            return [int]($mock.Empty -and $Database -ne $mock.Occupied)
         }
         if ($Machine) { Assert-Case ($Query.Contains("'ALTER'),-1) <> 0")) 'machine permission check' }
         Assert-Case ($Query.Contains('OBJECT_ID')) 'expected schema'
         return 1
     }
-    function Invoke-SetupCase { Invoke-HpcSetup -Cluster $C -Generation $G -MediaPath $zip -StateRoot $root }
+    function Invoke-SetupCase([string]$StateRoot=$root) {
+        Invoke-HpcSetup -Cluster $C -Generation $G -MediaPath $zip -StateRoot $StateRoot
+    }
 
     $env:COMPUTERNAME=$C.Head
     foreach ($case in @(
@@ -182,6 +185,19 @@ try {
     $mock.Boot=$mock.Boot.AddMinutes(2)
     $repeat=@(Invoke-SetupCase)
     Assert-Case ($repeat.Count -eq 1 -and $repeat[0].Reused -and $repeat[0].Code -eq 0 -and $mock.Starts -eq 1) 'verified reuse after reboot'
+    $savedReceipt = [IO.File]::ReadAllText($marker)
+    foreach ($case in @(
+        @('Code',$false), @('Code',''), @('Code','0'),
+        @('Boot',12345678), @('Cluster',$true)
+    )) {
+        $field,$badValue=$case
+        $damaged = $savedReceipt | ConvertFrom-Json
+        $damaged.$field = $badValue
+        [IO.File]::WriteAllText($marker,($damaged | ConvertTo-Json -Compress))
+        Expect-Failure { Invoke-SetupCase } '*installation receipt*'
+    }
+    [IO.File]::WriteAllText($marker,$savedReceipt)
+    Assert-Case ($mock.Starts -eq 1) 'invalid receipts never authorize setup'
     $mock.Bound='F'*40
     Expect-Failure { Invoke-SetupCase } '*drift*'
     $mock.Bound=$G.Thumbprint
@@ -208,7 +224,7 @@ try {
         $mock.Corrupt=$db
         Expect-Failure { Invoke-HpcHealth $C -VerifySql } "*persisted SQL connection for $db*"
     }
-    'PASS head setup, reboot gate, reuse, SYSTEM probe, service ownership and all seven stored catalog mappings.'
+    'PASS head setup, typed receipt, reboot gate, reuse, SYSTEM probe, service ownership and all seven stored catalog mappings.'
 
     Remove-Item -LiteralPath $marker
     $mock.System=$false
@@ -234,6 +250,27 @@ try {
     Assert-Case ($mock.Starts -eq 3 -and (Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json).Code -eq -1) 'no second installer on failed setup'
     Assert-Case (@(Get-ChildItem -LiteralPath $root -Directory).Count -eq 0) 'media workspace cleaned up'
     'PASS compute isolation, reboot after code 0, setup failure blocks retries, staging cleanup.'
+
+    # Separate head fixtures. A failed server MSI can leave populated remote
+    # catalogs even if the local role appears to have been rolled back.
+    # https://github.com/slawak/hpc-azure/blob/2717840293c8cf4de9f604dc09ad84215ee70a24/docs/experiment-logs/20261221-08/README.md#L300-L308
+    $env:COMPUTERNAME=$C.Head
+    $mock.Role='HN'
+    $mock.Queries=@()
+    $headRoot = Join-Path $root 'failed-head'
+    $null = New-Item -ItemType Directory -Path $headRoot
+    Expect-Failure { Invoke-SetupCase $headRoot } '*setup failed (1603)*'
+    $mock.Boot=$mock.Boot.AddMinutes(2)
+    $mock.Occupied='HPCHAStorage'
+    Expect-Failure { Invoke-SetupCase $headRoot } '*reboot incomplete*'
+    Assert-Case ($mock.Starts -eq 4 -and $mock.Queries.Count -eq 7) 'failed head blocked before preflight'
+    $headRoot = Join-Path $root 'replacement-head'
+    $null = New-Item -ItemType Directory -Path $headRoot
+    $mock.Queries=@()
+    Expect-Failure { Invoke-SetupCase $headRoot } '*catalog check failed for HPCHAStorage*'
+    Assert-Case ($mock.Starts -eq 4 -and $mock.Queries[-1] -eq 'HPCHAStorage' -and
+        !(Test-Path -LiteralPath (Join-Path $headRoot 'installation.json'))) 'partial schema blocks new head'
+    'PASS failed head MSI, blocked replay, partial SQL state on replacement head.'
 } finally {
     $env:COMPUTERNAME=$original
     Remove-Item -LiteralPath $root -Recurse -Force

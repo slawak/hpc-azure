@@ -102,18 +102,11 @@ function Invoke-HpcDispatch {
     if (![IO.File]::Exists("$stem.assignment")) { Write-HpcOnce "$stem.assignment" @{Deployment=$dep;Sequence=$seq} }
     $assigned = Read-HpcJson "$stem.assignment"
     if ($assigned.Deployment -cne $dep -or $assigned.Sequence -cne $seq) { throw 'Assignment changed.' }
-    $notify = [datetime]::MinValue
     $until = [datetime]::UtcNow.AddMinutes($TimeoutMinutes)
-    do {
-        Assert-HpcPlanTime $Plan
-        if ([datetime]::UtcNow -ge $until) { throw 'Observer timeout. Recheck the existing assignment.' }
-        if (Test-HpcAssignment $Site $node $seq $dep) { break }
-        if ($RequestPolicy -and [datetime]::UtcNow -ge $notify) {
-            Invoke-CMClientAction -DeviceId $Site.Devices.$node.ResourceId -NotificationType RequestMachinePolicyNow | Out-Null
-            $notify=[datetime]::UtcNow.AddMinutes(1)
-        }
-        Start-Sleep -Seconds 10
-    } while ($true)
+    $expires = [DateTimeOffset]::FromUnixTimeSeconds($Plan.Expires).UtcDateTime
+    if ($expires -lt $until) { $until = $expires }
+    Wait-HpcAssignment $Site $Packages.($Step.Kind) $node $seq $dep $until `
+        -RequestPolicy:$RequestPolicy -PreviouslyAccepted:([IO.File]::Exists("$stem.done"))
     Assert-HpcPlanTime $Plan
     $digest=Get-HpcDigest $evidence
     $receipt=Read-HpcJson $evidence

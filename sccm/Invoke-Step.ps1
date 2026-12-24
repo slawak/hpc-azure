@@ -31,7 +31,7 @@ try {
     foreach ($module in 'Envelope','Certificate','Health','Runtime') { . "$ops\Operations\$module.ps1" }
     $cluster = Read-HpcJson "$ops\Cluster.json"
     Assert-HpcProfile $cluster
-    if ($Phase -eq 'Verify') { Wait-HpcRebootServices }
+    Assert-HpcClientReady -AfterRestart:($Phase -eq 'Verify')
     Assert-HpcServerContext $cluster
     $root = Join-Path $env:ProgramData 'HPC-Operations'
     Initialize-HpcPrivateDirectory $root
@@ -43,6 +43,12 @@ try {
     } finally { $lock.Dispose() }
     exit 0
 } catch {
-    Write-Output ("HPC step failed in {0}, line {1}." -f [IO.Path]::GetFileName($_.InvocationInfo.ScriptName),$_.InvocationInfo.ScriptLineNumber)
+    # Only emit fixed reasons. Other exceptions may contain credentials.
+    $reason = 'StepFailed'
+    if ($_.Exception.Message -cin 'CcmExecTimeout','CcmExecUnavailable','DomainChannelTimeout') {
+        $reason = $_.Exception.Message
+    }
+    Write-Output ("HPC step failed in {0}, line {1}, phase={2}, reason={3}." -f
+        [IO.Path]::GetFileName($_.InvocationInfo.ScriptName),$_.InvocationInfo.ScriptLineNumber,$Phase,$reason)
     exit 1
 }

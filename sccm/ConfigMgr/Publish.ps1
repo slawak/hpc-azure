@@ -146,18 +146,7 @@ function Publish-HpcRelease {
         if ($assigned.DeploymentId -cne $deployment -or $assigned.SequenceId -cne $sequence) {
             throw 'Management deployment changed.'
         }
-        $notify = [datetime]::MinValue
-        do {
-            if ([datetime]::UtcNow -ge $expires) { throw 'Management deployment expired. Reconcile manually.' }
-            $success = Test-HpcAssignment $Site $node $sequence $deployment
-            if ([datetime]::UtcNow -ge $expires) { throw 'Management deployment expired. Reconcile manually.' }
-            if ($success) { break }
-            if ($RequestPolicy -and [datetime]::UtcNow -ge $notify) {
-                Invoke-CMClientAction -DeviceId $binding.ResourceId -NotificationType RequestMachinePolicyNow | Out-Null
-                $notify = [datetime]::UtcNow.AddMinutes(1)
-            }
-            Start-Sleep -Seconds 10
-        } while ($true)
+        Wait-HpcAssignment $Site $packages.Management $node $sequence $deployment $expires -RequestPolicy:$RequestPolicy
 
         Write-HpcOnce $Journal $packages
         return Read-HpcJson $Journal
