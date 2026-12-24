@@ -31,11 +31,16 @@ $plans=@{}
 $counts=@{operations=0;job=0}
 function Save-TestProof($Path,$Content) {
     if (!$IsWindows) { Write-LocalHpcFile $Path $Content; return }
-    # Keep the protected parent DACL when testing on the Windows runner.
+    # Windows hosted runners may give new files to the Administrators group.
+    # Set the same private owner and DACL used by the handoff checker.
     [IO.File]::WriteAllText($Path,$Content)
-    $acl=Get-Acl -LiteralPath $Path
-    $acl.SetAccessRuleProtection($true,$true)
-    Set-Acl -LiteralPath $Path -AclObject $acl
+    $acl=[Security.AccessControl.FileSecurity]::new()
+    $owner=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl.SetOwner($owner)
+    $acl.SetAccessRuleProtection($true,$false)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($owner,'FullControl','Allow'))
+    [IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($Path),$acl)
+    Assert-OperatorPrivate $Path
 }
 function Save-McmProgress($Context) { }
 function Save-Run10Record($Context,$Name,$Content) { $records[$Name]=$Content }
