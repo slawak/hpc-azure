@@ -8,7 +8,7 @@
 2. Compute-Knoten mit demselben HPC-Zertifikat installieren, neu starten und lokal prüfen. Der Scheduler muss alle Maschinen erkennen. Mit `Join` aufnehmen und freigeben. Die Abnahmejobs ausführen und ihre Ergebnisse sichern.
 3. Vor einem Zertifikatswechsel die neue Generation auf **allen** Zielmaschinen vorbereiten und prüfen. Neue Produktivaufträge organisatorisch sperren. `Drain` auf dem Head anfordern. Erst wenn alle Computes `Offline` sind, die Bindungen ändern.
 4. Compute-Knoten einzeln und zuletzt den Head umstellen. Jeden Knoten nach dem Wechsel neu starten und lokal prüfen. Alle Bindungen und den SQL-Zugriff des Heads kontrollieren. Solange ein Knoten fehlt oder die Generation uneinheitlich ist, keine Freigabe erteilen.
-5. Mit `Resume` die Computes wieder zulassen. Jobs erneut ausführen und Belege vergleichen. Bei Fehlern vor der Freigabe den Wartungszustand beibehalten, bei Fehlern danach erneut `Drain` anfordern. Die alte Generation bis zur abgeschlossenen Abnahme zur Wiederherstellung aufbewahren.
+5. Mit `Resume` die Computes wieder zulassen. Jobs erneut ausführen und Belege vergleichen. Bei Fehlern vor der Freigabe den Wartungszustand beibehalten. Nach einem Fehler bei oder nach `Resume` die Benutzerannahme geschlossen halten, die online geschalteten Geräte und laufenden Jobs erfassen und den Zustand mit dem HPC-Team absichern. Die alte Generation bis zur abgeschlossenen Abnahme zur Wiederherstellung aufbewahren.
 
 **Wichtig** `Drain` ändert den Scheduler-Zustand der Computes. Er hält die Dienste und die Auftragsannahme am Head aufrecht. Bereits wartende Benutzerjobs können beim Freigeben unmittelbar starten. Warteschlange und Benutzerzugriff vor der Wartung prüfen. Die HPC-Aktionen allein führen weder einen Zertifikatswechsel noch eine Rückkehr zur vorherigen Generation aus.
 
@@ -43,7 +43,7 @@ Für [Zustandswechsel](https://learn.microsoft.com/en-us/powershell/module/hpcpa
 | `Draining` | Auf `Offline` warten, keine Aufgabe erzwingen | Vor dem ersten Freigabebefehl abbrechen |
 | `Offline` | Zustand behalten | `Online` anfordern und auf `OK` warten |
 
-Nach einem Teilfehler den aktuellen Bestand prüfen. Das Skript setzt bereits erreichte Zielzustände voraus und ändert nur noch ausstehende Knoten. Es gibt keine automatische Rücknahme bereits erfolgreicher Einzelbefehle. Einen erneuten Versuch über einen neuen autorisierten Schritt beauftragen. Weder vorhandene Nachweise löschen noch eine alte Auftragskennung wiederverwenden.
+Nach einem Teilfehler den aktuellen Bestand prüfen. Das Skript setzt bereits erreichte Zielzustände voraus und ändert nur noch ausstehende Knoten. Es gibt keine automatische Rücknahme bereits erfolgreicher Einzelbefehle. `Drain` und `Resume` sind interne Aktionen eines Wechselplans. Die MCM-Steuerung bietet dafür keine einzelnen Reparaturaufträge an. Bei bloßem Beobachtungsverlust die ursprüngliche Zuweisung wie in [Operations, Abschnitt 8.4](Betrieb-Operations.md) abgleichen. Bei endgültigem Fehler sind eine gesonderte Wiederherstellung und die Klärung des Journals erforderlich. Nachweise und Sperren unverändert lassen.
 
 ## Abnahmejobs
 

@@ -17,7 +17,7 @@ Das Management-Paket steuert die Installation und den Zertifikatswechsel für ei
 
 Die Beispiele verwenden `OPS01` als Verwaltungsstation, `HN01` als Head, `CN01` und `CN02` als Computes sowie `CM01.hpc.test` als MCM- und Dateiserver. Sie folgen den [Cluster-](../examples/Cluster.json) und [Site-Beispielen](../examples/Site.json). Für acht Rechenknoten gibt es [Cluster-8.json](../examples/Cluster-8.json) und [Site-8.json](../examples/Site-8.json). Adressen, Geräte-IDs, Prüfsummen und Konten sind vor dem Bau durch reale, unabhängig bestätigte Werte zu ersetzen.
 
-**Einstieg nach Aufgabe.** Für eine neue Umgebung mit Abschnitt 2 beginnen. Für die nächste Zertifikatsgeneration auf einer bereits freigegebenen Revision ab Abschnitt 4 arbeiten. Für die erneute Prüfung eines bestehenden Clusters in Abschnitt 6 die bestätigte öffentliche Generation laden und `Validate` wählen. Bei einem abgebrochenen Auftrag zuerst Abschnitt 8 lesen.
+Für eine neue Umgebung mit Abschnitt 2 beginnen. Für eine neue Zertifikatsgeneration ab Abschnitt 4 arbeiten. Für die erneute Prüfung eines Clusters in Abschnitt 6 die bestätigte öffentliche Generation laden und `Validate` wählen. Abschnitt 7 zeigt die erzeugten Tasksequenzen. **Bei einer Störung zuerst den Stand gemäß Abschnitt 8 feststellen.** Abschnitt 9 unterscheidet den Zertifikatsrückwechsel, die Rückkehr zu früheren Skripten und die Wiederherstellung des Clusters.
 
 ## 2. Voraussetzungen und Grenzen der Berechtigungen
 
@@ -115,6 +115,21 @@ Die fertige Journaldatei enthält **direkt die drei Paketobjekte** mit ID, Revis
 ```powershell
 Get-HpcDigest $pub.Journal
 ```
+
+### 3.3 Die erste Tasksequenz auf OPS01 kontrollieren
+
+Für den ersten Start lädt der Administrator die Steuerung aus der geprüften Quellkopie. Der Controller legt die Pakete `HPC8364-<Release-ID>-Operations`, `HPC8364-<Release-ID>-Setup` und `HPC8364-<Release-ID>-Management` an. Er wartet insgesamt bis zu 15 Minuten auf die Verteilung mit passender Quellversion am vorgesehenen Verteilungspunkt (DP). Tritt hier ein Fehler auf, kann bereits ein Teil der Pakete existieren. Abschnitt 8.1 behandelt diesen Fall.
+
+Die folgende **eine** Tasksequenz gehört zur Veröffentlichung. Sie zählt bei der späteren Nummerierung der HPC-Planschritte nicht mit.
+
+| Kontrolle an der Site | Erwartetes Ergebnis |
+|---|---|
+| Name und Ziel | `HPC-MGMT-<Release-ID>` an die freigegebene Einzelsammlung für OPS01 |
+| Inhalt | Ein PowerShell-Schritt mit dem Namen `Install tools`. Paket-ID von Management und Skript `Install-Tools.ps1` mit `-Revision <Management-Revision>`. |
+| Wirkung | Der Client prüft Domäne, Station und Paketinhalt. Er legt eine lokale Kopie unter der Revision an oder prüft die bereits vorhandene Kopie erneut. Kein Setup auf einem HPC-Server, kein Neustart und kein Zertifikatsauftrag. |
+| Abnahme | Der MCM-Gerätestatus meldet Erfolg. Das Veröffentlichungsjournal enthält die drei Paketobjekte. Die lokale Kopie besteht die Inhaltsprüfung in Abschnitt 4. Für OPS01 entsteht kein HPC-Beleg in `Evidence`. |
+
+Die **Release-ID** bezeichnet den gemeinsamen Stand. Die **Revision** ist der SHA-256-Wert des Manifests eines einzelnen Pakets. Die **Paket-ID** vergibt MCM. Stimmen Name und Quellpfad, aber Revision oder Paket-ID weichen ab, die Freigabe zurückhalten.
 
 ## 4. Geprüfte Revision in jeder Sitzung laden
 
@@ -433,7 +448,7 @@ $plan | Format-List Id,Cluster,ReleaseId,Mode,Generation,Previous
 $plan.Steps | Format-Table Node,Action,Kind,Reboot,Id
 ```
 
-Für eine vollständige Ausführung von `Install`, `Stage`, `Rotate`, `Rollback` oder `Validate` genügt der folgende Aufruf. Bei einer Installation mit geplanter Zwischenkontrolle die anschließend beschriebene Variante **anstelle dieses Aufrufs** wählen.
+Die gemeinsamen Parameter für alle Varianten festlegen. Diese Definition startet keine Tasksequenz. Danach **genau eine** der folgenden Varianten wählen. Für den kontrollierten Rückwechsel mit zwei Prüfpunkten [Operations, Abschnitt 6.2](Betrieb-Operations.md) verwenden.
 
 ```powershell
 $run = @{
@@ -445,11 +460,16 @@ $run = @{
     PlanSha256  = $hash
     JournalRoot = 'D:\HpcState'
 }
+```
+
+**Vollständige Ausführung ohne Zwischenhalt.** Dieser Aufruf gibt alle verbleibenden Aktionen des genehmigten Plans bis zum Abschluss oder ersten Fehler frei. Für `Retire` gilt der gesonderte Aufruf weiter unten.
+
+```powershell
 $result = Invoke-HpcRollout @run
 $result | Format-List Plan,Mode,Confirmed,Complete,Generation,JobIds
 ```
 
-**Variante mit Zwischenkontrolle.** Nur die Definition von `$run` übernehmen. In einem Installationsplan für HN01, CN01 und CN02 umfasst `-Through 3` genau die drei vorbereitenden Schritte. Bei acht Computes gilt dafür `-Through 9`. Die Zahl bezeichnet den letzten einzuschließenden Schritt, gezählt ab eins. Bei einer anderen Planart vorher die Liste lesen. Ein Plan, der insgesamt drei Schritte hat, ist nach `-Through 3` vollständig abgeschlossen.
+**Installation mit Zwischenkontrolle.** Den vollständigen Aufruf oben überspringen. In einem Installationsplan für HN01, CN01 und CN02 umfasst `-Through 3` genau die drei vorbereitenden Schritte. Bei acht Computes gilt dafür `-Through 9`. Die Zahl bezeichnet den letzten einzuschließenden Schritt, gezählt ab eins. Bei einer anderen Planart vorher die Liste lesen. Ein Plan, der insgesamt drei Schritte hat, ist nach `-Through 3` vollständig abgeschlossen.
 
 ```powershell
 if ($plan.Mode -ne 'Install' -or $c.Computes.Count -ne 2) {
@@ -457,7 +477,11 @@ if ($plan.Mode -ne 'Install' -or $c.Computes.Count -ne 2) {
 }
 $partial = Invoke-HpcRollout @run -Through 3
 if ($partial.Complete -or $partial.Confirmed -ne 3) { throw 'Zwischenstand pruefen' }
-# Nach Kontrolle der drei Belege und vor Ablauf des Plans fortsetzen
+```
+
+Erst nach Kontrolle der drei Belege und vor Ablauf des Plans fortsetzen.
+
+```powershell
 $result = Invoke-HpcRollout @run
 ```
 
@@ -470,7 +494,38 @@ if ($plan.Mode -ne 'Retire') { throw 'Ausmusterungsplan erforderlich' }
 $result = Invoke-HpcRollout @run -ApproveRetire
 ```
 
-### 7.1 Ablauf in der Konsole verfolgen
+### 7.1 Vom Planschritt zur Tasksequenz
+
+Ein **Plan** ist die Reihenfolge aller Aktionen für die beteiligten Geräte. Jeder **Planschritt** betrifft genau eine Aktion auf einem Gerät und hat eine eigene Operations-ID. Der Controller erzeugt dafür genau eine MCM-Tasksequenz mit einem bis drei internen Schritten. So zählt ein Bindungswechsel einschließlich Neustart und Verifikation bei `-Through` als ein einziger Planschritt. Die nächste Tasksequenz entsteht erst nach Annahme der vorherigen.
+
+| Aktion im Plan | Paket | Schritte in der Tasksequenz |
+|---|---|---|
+| `Stage` | Operations | 1. `Install tools` kopiert die Betriebsskripte. 2. `Execute` stellt die Generation bereit und prüft sie. |
+| `Setup` | Setup | 1. `Execute` installiert die Rolle. 2. `Restart Windows` startet den Server neu. 3. `Verify` prüft Neustart und Ergebnis. |
+| `Switch` | Operations | 1. `Execute` ändert die Bindung. 2. `Restart Windows`. 3. `Verify` prüft die neue aktive Bindung und den Bootzeitpunkt. |
+| `Test`, `Check`, `SqlMachine`, `Configure`, `Join`, `Drain`, `Resume`, `Retire` | Operations | Jeweils nur `Execute` für die im Auftrag festgelegte Aktion. |
+| `Job`, `Automatic`, `Multi`, `Sweep` | Operations | Jeweils nur `Execute` auf dem Head. Ein `Job`-Schritt kann mehrere gezielte Scheduler-Jobs erzeugen. |
+
+[Get-HpcSequenceSteps](../ConfigMgr/Rollout.ps1) übersetzt den genehmigten Schritt. `Install tools` verwendet `Install-Tools.ps1 -Revision <Revision>`. Für `Execute` und `Verify` verwendet der Controller `Invoke-Step.ps1 -Revision <Revision> -OperationId <ID> -Phase Execute` beziehungsweise `-Phase Verify`. Die ID ist die 32-stellige Kennung des Planschritts. Die fachliche Aktion steht im signierten, verschlüsselten Auftrag. Ein Konto oder PFX-Pfad in den Parametern wäre eine Abweichung.
+
+Mit diesem Beispiel lässt sich der **Sollaufbau** eines beliebigen Planschritts nach der Vorabansicht in Abschnitt 7 anzeigen. Es liest den Plan und die Paketzuordnung ohne Zugriff auf die Site. Das Ergebnis muss beim Abgleich mit der Konsole identisch sein.
+
+```powershell
+$nr = Read-Host 'Nummer des Planschritts ab 1'
+$nr = [int]$nr
+if ($nr -lt 1 -or $nr -gt $plan.Steps.Count) { throw 'Nummer ausserhalb des Plans' }
+$step = $plan.Steps[$nr - 1]
+$step | Format-List Node,Action,Id,Kind,Revision,Reboot
+$expected = @(Get-HpcSequenceSteps -Step $step -Packages $packages)
+Assert-HpcSequenceSteps -Site $site -Steps $expected
+$expected | Format-List Kind,Name,PackageId,ScriptName,Arguments
+```
+
+Der [Provider](../ConfigMgr/Provider.ps1) erzeugt eine benutzerdefinierte Tasksequenz mit der Beschreibung `HPC8364 managed sequence`. Die [PowerShell-Schritte](https://learn.microsoft.com/powershell/module/configurationmanager/new-cmtssteprunpowershellscript) laufen unter SYSTEM im installierten Windows mit `AllSigned`, jeweils 45 Minuten Zeitlimit und ausschließlich Erfolgscode 0. Für Domänenaktionen startet der Client eine kurzlebige Aufgabe unter `SetupUser`. Der HPC-Installer darf intern 0 oder 3010 melden. `Execute` sichert diesen Code und meldet bei Erfolg 0 an MCM. Für beide Codes folgt der [native Neustart](https://learn.microsoft.com/powershell/module/configurationmanager/new-cmtsstepreboot) mit `-RunAfterRestart HardDisk`. Ein zusätzlicher Neustart per Skript würde die geregelte Fortsetzung gefährden.
+
+Die [Pflichtbereitstellung](https://learn.microsoft.com/powershell/module/configurationmanager/new-cmtasksequencedeployment) verwendet `Required`, `AsSoonAsPossible` und `NeverRerunDeployedProgram`. Sie verlangt den vollständigen lokalen Download vor dem Start, erlaubt keinen alternativen Verteilungspunkt per Fallback und übergeht keine Wartungsfenster. Sie bietet keinen manuellen Neustart der Sequenz im Software Center an. Das Ablaufdatum in UTC entspricht dem Ende der Genehmigung oder bei OPS01 dem Ende der Veröffentlichungsfrist.
+
+### 7.2 Ablauf in der Konsole verfolgen
 
 [Invoke-HpcRollout](../ConfigMgr/Rollout.ps1) bindet den Plan an Site, Pakete und Cluster. Pro Gerät und Aktion entsteht eine [Tasksequenz](https://learn.microsoft.com/en-us/intune/configmgr/osd/deploy-use/manage-task-sequences-to-automate-tasks) `HPC-<Operations-ID>`. In der MCM-Konsole unter **Softwarebibliothek → Betriebssysteme → Tasksequenzen** die referenzierte Paket-ID und das Ziel prüfen. Unter **Überwachung → Bereitstellungen** den Status für die konkrete Geräte-ID und die zugehörige Deployment-ID beobachten. Keine parallele Zuweisung über den Assistenten erstellen.
 
@@ -478,7 +533,17 @@ $result = Invoke-HpcRollout @run -ApproveRetire
 - **Rotation und Rückwechsel.** Vorher die Annahme produktiver Aufträge organisatorisch sperren und die Warteschlange prüfen. Die Steuerung prüft die aktive sowie die vorbereitete Generation auf allen Knoten. `Drain` lässt laufende Aufgaben auslaufen. Danach wechselt `Switch` einzeln die Computes und zuletzt den Head einschließlich Neustart. Erst nach den Bindungs- und SQL-Prüfungen folgen `Resume` und die Jobs. `Drain` sperrt die Jobannahme am Head nicht.
 - **Validierung und Ausmusterung.** Beide enden mit realen Jobs. Bei der Ausmusterung wird die aktive Bindung vor der Entfernung und erneut danach geprüft. Für die Sicherheitsbedingungen auf den Knoten gilt das [Operations-Handbuch](Betrieb-Operations.md).
 
-### 7.2 Betrieb freigeben
+**Beispiel für einen Abgleich.** Im Installationsplan für HN01, CN01 und CN02 ist Nummer 4 das Setup von HN01. Für diese Operations-ID muss die Konsole die drei Schritte aus der Zeile `Setup` unter derselben Tasksequenz anzeigen. Bei einem Rollback derselben Topologie ist Nummer 4 dagegen `Test` auf HN01. Immer Modus, Nummer und Operations-ID gemeinsam lesen.
+
+| Kennung | Herkunft und Kontrolle |
+|---|---|
+| Plan-ID | `$plan.Id` bestimmt den Unterordner im lokalen Journal. |
+| Operations-ID | `$step.Id` bestimmt den Namen `HPC-<ID>`, die Journaldateien und den Dateinamen von Auftrag und Beleg. |
+| Tasksequenz-ID | Das Feld `Sequence` in `<ID>.intent` muss zur Paket-ID der Tasksequenz in MCM und zu `_SMSTSPackageID` im Client passen. Die ID des referenzierten Inhaltspakets ist davon unabhängig. |
+| Deployment-ID | `Deployment` in `<ID>.assignment` muss zur MCM-Bereitstellung und zu `_SMSTSAdvertID` im Client passen. |
+| Ziel | `Site.json` liefert für den Knotennamen genau eine CollectionID und ResourceID. Beide mit der tatsächlich ausgewerteten Sammlung und der Gerätezeile der Bereitstellung abgleichen. |
+
+### 7.3 Betrieb freigeben
 
 Erst `Complete = True` und eine passende `accepted.json` verwenden. Eine erfolgreiche Veröffentlichung der Verwaltungswerkzeuge, ein abgeschlossener `Stage`-Plan oder die MCM-Statusanzeige allein belegen keine erfolgreiche HPC-Installation. Die [Belegprüfung](../ConfigMgr/Receipt.ps1) vergleicht unter anderem Knoten, Aktion, Revision, Generation, Rückgabecode, Deployment, Tasksequenz und erforderliche Bootzeitänderungen. Für `SqlMachine` sind sieben Datenbanken im Maschinenkontext nachzuweisen.
 
@@ -495,18 +560,136 @@ $accepted | Format-List Plan,Hash,Mode,Confirmed,Complete,Generation,JobIds,Chec
 
 Den Vorgang mit Freigabe, Paket- und Planwerten, Gerätestatus, fachlichen Belegen, Job-IDs, Prüfzeit und der bewerteten aktiven Generation abschließen. Status und Belege unabhängig archivieren. Ein kompromittierter Zielrechner könnte eigene Dateien auf der Austauschfreigabe manipulieren.
 
-## 8. Fehler, Wiederaufnahme und Nachweisgrenzen
+## 8. Fehler eingrenzen und Betrieb wiederherstellen
 
-| Beobachtung | Vorgehen |
+**Zuerst weitere Freigaben aussetzen.** Ein abgebrochener Konsolenprozess kann eine bereits empfangene MCM-Richtlinie oder einen laufenden Installer nicht zurückrufen. Die Konsole, das lokale Journal auf OPS01 und den tatsächlichen Gerätezustand abgleichen. UTC-Zeit, Plan, letzte bestätigte Aktion, betroffenen Server, IDs aus Abschnitt 7.2 und relevante Protokollausschnitte im geschützten Vorgang sichern. Keine Kennwörter, entschlüsselten Aufträge oder privaten Schlüssel in den Vorgang übernehmen.
+
+Bei falscher Zielgruppe sofort den Site-Verantwortlichen einschalten und die betroffene Bereitstellung anhalten lassen. Auf sämtlichen potenziellen Empfängern die bereits eingetroffenen Richtlinien und gestarteten Schritte prüfen. Betroffene Sammlungen bis zur Klärung für weitere Änderungen sperren.
+
+### 8.1 Unterbrochene Veröffentlichung auf OPS01
+
+Für das Beispiel gilt `$pub.Journal = 'D:\HpcPublication\Release-001.json'`. Die Steuerung hängt die folgenden Endungen an **den vollständigen Dateinamen** an, etwa `Release-001.json.intent.json`. Nie eine vorhandene Datei ersetzen, um eine Reservierung freizugeben.
+
+| Letzter belastbarer Befund | Nächste Aktion des MCM-Betreibers |
 |---|---|
-| Veröffentlichung abgebrochen | Nebenakten des Veröffentlichungsjournals prüfen. Nur `.reserved.json` bedeutet, dass Teilobjekte entstanden sein können. Bei vorhandener `.intent.json` und eindeutig bestehender Zuweisung mit identischen Parametern `Publish-HpcRelease @pub -Resume` beobachten. Die ursprüngliche Frist bleibt bestehen. |
-| Richtlinie oder Inhalt fehlt | Im MCM-Inhaltsstatus Ziel-DP und Quellversion prüfen. Auf dem Client `PolicyAgent.log`, `CAS.log` und `ContentTransferManager.log` auswerten. Auf die vorhandene Zuweisung warten. |
-| Beobachtungszeit überschritten | Aktive Bereitstellung und Restlaufzeit prüfen. Bei unverändertem, gültigem Plan und eindeutigem Zustand denselben Aufruf mit identischem Journalpfad wiederholen. Keine neue Ausgabe erzwingen. |
-| Nach Neustart fehlt die Bestätigung | `smsts.log`, Bootzeit, Dienststart von `CcmExec` und lokalen Neustartmarker prüfen. Ein erneuter Beobachtungsaufruf startet kein zweites Setup und erzeugt keine getrennte Verify-Zuweisung. Einen fehlgeschlagenen Schritt gesondert klären. |
-| Gemischte Zertifikatsbindungen | Produktionsfreigabe zurückhalten. Auf jedem Knoten Bindung, Schlüsselzugriff, Dienste und Bootstatus dokumentieren. Keinen gewöhnlichen Rollback-Plan gegen unterschiedliche Ausgangszustände starten. Wiederherstellung mit dem HPC- und PKI-Team entscheiden. |
-| Plan abgelaufen, Zuweisung unklar oder Beleg verändert | Keine weitere Aktion freigeben. Auf der Site laufende und bereits empfangene Richtlinien ermitteln. Journal, lokales Ergebnis und MCM-Status sichern. Den tatsächlichen Zustand vor einem neuen genehmigten Vorgang abgleichen. |
+| Keine Reservierung, Vorprüfung fehlgeschlagen | Ursache an Quelle, Inventar, Rechten oder Gerätezuordnung korrigieren. Erst nach Bestätigung, dass in der Site keine Teilobjekte angelegt wurden, die freigegebene Veröffentlichung aus Abschnitt 3 erneut starten. |
+| `.reserved.json` ohne `.intent.json` | Nach den drei Paketnamen und `HPC-MGMT-<Release-ID>` suchen. DP-Versionen, `distmgr.log` und `SMSProv.log` prüfen. Die Steuerung kann bereits erstellte Teile nicht automatisch übernehmen. Objekte und eventuelle Aufträge vor einer neuen Freigabe mit dem Site-Verantwortlichen bereinigen oder eindeutig stilllegen. |
+| `.intent.json` vorhanden | `SequenceId` und `ExpiresUtc` lesen. Der Eintrag entsteht vor der Zuweisung. In MCM genau eine dazugehörige Bereitstellung für die genehmigte OPS01-Sammlung bestätigen. Fehlt sie auch nach der Statusübermittlung oder sind mehrere vorhanden, anhalten. |
+| Zusätzlich `.assignment.json` | Die gespeicherte `DeploymentId` und `SequenceId` müssen zur tatsächlich ermittelten Zuweisung passen. Bei laufendem oder erfolgreichem Auftrag und gültiger Frist die Beobachtung fortsetzen. |
+| Das vollständige Journal liegt vor | Den Erfolg auf OPS01 prüfen und Abschnitt 4 ausführen. Eine erneute Veröffentlichung unter demselben Journalpfad ist gesperrt. |
 
-Unter `D:\HpcState` sperrt `rollout.lock` gleichzeitige Zugriffe. `active.json` bindet die Eingaben. Im Planordner belegen `.reserved`, `.intent`, `.assignment` und `.done` die vier Schritte von Reservierung bis Annahme. Keine dieser Dateien löschen, um einen Start zu erzwingen. Aktive Pflichtbereitstellungen vor Wiederverwendung einer Sammlung kontrolliert entfernen lassen.
+Nur für die beiden Fälle mit Startabsicht, eindeutiger Zuweisung und offener Frist in einer neuen Sitzung Abschnitt 3.1 ausführen und **nur die Definition** von `$pub` aus Abschnitt 3.2 übernehmen. Dann die bestehende Bereitstellung beobachten.
+
+```powershell
+$intent = Read-HpcJson "$($pub.Journal).intent.json"
+$intent | Format-List SequenceId,ExpiresUtc
+if (([datetimeoffset]$intent.ExpiresUtc).UtcDateTime -le [datetime]::UtcNow) {
+    throw 'Frist abgelaufen. Site und OPS01 manuell abgleichen.'
+}
+$packages = Publish-HpcRelease @pub -Resume
+```
+
+`-Resume` gilt nur für die Veröffentlichung. Es erzeugt keine weitere Zuweisung und verlängert die ursprünglich gespeicherte Frist nicht. Ein bereits endgültig fehlgeschlagener Clientauftrag erfordert eine eigene Fehlerbehandlung.
+
+### 8.2 Unterbrochenen HPC-Plan lesend untersuchen
+
+Unter `D:\HpcState` schützt ein exklusiv geöffnetes `rollout.lock` vor gleichzeitigem Zugriff. Die Datei darf auch nach dem Schließen noch vorhanden sein. `active.json` bindet die offene Ausführung an Plan, Site, Paketdaten und Clusterprofil. Die Unterverzeichnisse tragen die Plan-ID. Dort stehen pro Operations-ID folgende Dateien.
+
+| Suffix | Was der Eintrag beweist | Grenze der Wiederaufnahme |
+|---|---|---|
+| `.reserved` | Die Sequenzanlage wurde reserviert. | Ohne `.intent` den Namen in der Konsole suchen. Ein Absturz vor oder nach Anlage ist möglich. Der Controller legt keine zweite Sequenz an. |
+| `.intent` | Die Tasksequenz-ID ist gesichert. | Eine Zuweisung kann schon erfolgt sein. Der Controller sucht die ursprüngliche Zuordnung. Fehlt sie, stoppt er. |
+| `.assignment` | Eine eindeutige Deployment-ID wurde ermittelt. | Nur dieselbe Zuweisung weiter beobachten. Prüfen, ob der Client bereits arbeitet oder beendet hat. |
+| `.done` | MCM-Erfolg und fachlicher Gerätebeleg wurden zusammen akzeptiert. | Bei Wiederaufnahme muss der ursprüngliche Beleg unverändert vorhanden sein. Ein nachträglich veränderter Hash sperrt die Freigabe. |
+
+In einer frischen Windows-PowerShell-Sitzung Abschnitt 4 und die Vorabansicht aus Abschnitt 7 laden. Die Definition von `$run` übernehmen und den betroffenen Schritt nach Abschnitt 7.1 auswählen. Für die reine Diagnose eines abgelaufenen Plans den Plan mit `Read-HpcApprovedPlan` lesen und den Ablaufzeitpunkt dokumentieren. `Assert-HpcPlanTime` verweigert in diesem Fall die Ausführung. Das folgende Beispiel liest die Journaldateien und fragt den Provider ab. Es erzeugt keine Tasksequenz oder Zuweisung.
+
+```powershell
+$dir = Join-Path $run.JournalRoot $plan.Id
+$stem = Join-Path $dir $step.Id
+Get-ChildItem -LiteralPath $dir -Filter "$($step.Id).*" |
+    Select-Object Name,LastWriteTimeUtc,Length
+$intent = Read-HpcJson "$stem.intent"
+if ($intent.Id -cne $step.Id -or $intent.Node -cne $step.Node) {
+    throw 'Journal passt nicht zum Planschritt'
+}
+Connect-HpcSite -Site $site
+Push-Location -Path ($site.SiteCode + ':\')
+try {
+    $seq = $intent.Sequence
+    $dep = Get-HpcAssignment -Site $site -Node $step.Node -SequenceId $seq
+    if ([IO.File]::Exists("$stem.assignment")) {
+        $stored = Read-HpcJson "$stem.assignment"
+        if ($stored.Sequence -cne $seq -or $stored.Deployment -cne $dep) {
+            throw 'Zuweisung stimmt nicht mit dem Journal ueberein'
+        }
+    }
+    $ok = Test-HpcAssignment -Site $site -Node $step.Node -SequenceId $seq -DeploymentId $dep
+    [pscustomobject]@{Node=$step.Node; Sequence=$seq; Deployment=$dep; SiteSuccess=$ok}
+} finally { Pop-Location }
+```
+
+Fehlt die Startabsicht, endet die Diagnose beim Lesen von `.intent`. Dann die erste Tabellenzeile beachten. `Get-HpcAssignment` wartet bis zu etwa einer Minute auf eine eindeutige Zuweisung zur Zielsammlung. Bei fehlender Übereinstimmung den Widerspruch in der Site aufklären.
+
+`SiteSuccess = False` bedeutet, dass noch keine verwertbare Erfolgsmeldung vorliegt. Dazu gehören ein fehlender Status und die MCM-Statuswerte 2 oder 4. Bei Status 5, einer fremden Geräte-ID oder mehrdeutigen Ergebnissen wirft die Funktion einen Fehler. Nur Status 1 ergibt `True`. Zusätzlich muss der Controller den fachlichen Beleg unter `Evidence\<Knoten>\<Operations-ID>.json` prüfen. Eine positive Abfrage allein autorisiert weder einen Folgeschritt noch eine Produktivfreigabe.
+
+### 8.3 Wann darf ein Plan fortgesetzt werden?
+
+Bei einem reinen Beobachterabbruch, einer beabsichtigten Pause oder einem vorübergehenden Verbindungsfehler kann derselbe genehmigte Plan weiterlaufen. Voraussetzung sind eine offene Planfrist, unveränderte Eingaben sowie passende Zuweisungen und Belege für alle bereits ausgeführten Schritte. Auch die ursprünglichen CMS-Aufträge müssen verfügbar sein. Der Controller prüft ihre Hashwerte beim Wiederanlauf erneut.
+
+**Beispiel für einen Abbruch während der Head-Installation.** Die ersten drei Schritte eines Installationsplans für 1+2 sind bestätigt. Für Schritt 4 liegt die Startabsicht vor, und der Provider bestätigt genau die zugehörige Zuweisung. Der Client führt die Sequenz noch aus oder hat sie bereits erfolgreich beendet. Nach Abschnitt 8.2 im selben Prozess den Fortgang auf Schritt 4 begrenzen.
+
+```powershell
+if ($plan.Mode -ne 'Install' -or $c.Computes.Count -ne 2 -or $nr -ne 4 -or
+    $step.Action -ne 'Setup' -or $step.Node -ne $c.Head -or
+    ![IO.File]::Exists("$stem.intent")) { throw 'Falscher Wiederanlaufpunkt' }
+Assert-HpcPlanTime $plan
+$observed = Invoke-HpcRollout @run -Through 4
+$observed | Format-List Plan,Mode,Confirmed,Complete
+```
+
+Die Steuerung prüft die ersten drei Schritte erneut und beobachtet die vorhandene Zuweisung für Nummer 4. Bei Erfolg sind `Confirmed = 4` und `Complete = False` zu erwarten. Anschließend den Bootnachweis, die Rolle und die SQL-Prüfung mit dem [Setup-Handbuch](Betrieb-Setup.md) abgleichen. Erst nach Freigabe mit `$result = Invoke-HpcRollout @run` fortfahren. Ohne `-Through` kann der Controller unmittelbar die nächsten genehmigten Aktionen starten.
+
+Ein kleinerer Wert für `-Through` begrenzt nur die Prüfung des Plananfangs. Bereits verteilte Aufträge bleiben wirksam. Für die HPC-Ausführung gibt es keinen Schalter `-Resume`. Die gleichnamige Aktion `Resume` auf dem Head nimmt die Computes nach einem Zertifikatswechsel wieder online.
+
+### 8.4 Sperrfälle und Eskalation
+
+| Befund | Diagnose und Entscheidung |
+|---|---|
+| `WaitingContent` oder `WaitingRetry` | Paket- und Tasksequenzrichtlinie, Quellversion und DP-Zugriff über `PolicyAgent.log`, `CAS.log` und `ContentTransferManager.log` prüfen. Bei intakter Zuweisung die Clientauswertung abwarten. `-RequestPolicy` ist nur eine Richtlinienanforderung. |
+| `Execute` erfolgreich, Neustart oder `Verify` offen | `smsts.log` und `%ProgramData%\HPC-Operations\<ID>.restart` prüfen. Auf verspäteten Start von `CcmExec` und den Domänenkanal achten. Eine laufende Tasksequenz durch den Client fortsetzen lassen. Eine neue Verify-Sequenz hat andere IDs und darf den alten Marker nicht übernehmen. |
+| Endgültiger Fehler, Status 5 oder abweichende Bindung | Zielgerät, `<ID>.Execute`, gegebenenfalls `<ID>.Verify`, Worker-Fehlerdatei und lokale Ergebnisse sichern. Setup- und SQL-Teilzustände nach dem [Setup-Handbuch](Betrieb-Setup.md), Teilwechsel nach [Operations](Betrieb-Operations.md) bearbeiten. Keine zweite Zuweisung erzeugen. |
+| Site erfolgreich, Beleg fehlt oder ist verändert | Lokale `<ID>.json`, SMB-Verbindung und Rechte auf `Evidence` vergleichen. Bei vorübergehender Nichterreichbarkeit den unveränderten Originalbeleg nach Wiederherstellung erneut prüfen lassen. Fehlende Belege nicht selbst erzeugen oder durch Kopien ersetzen. |
+| Plan abgelaufen, offener Plan blockiert einen Folgeplan | Keine weitere Verteilung. Empfangene Richtlinien, tatsächliche Zustände und Zeitfenster mit MCM- und HPC-Verantwortlichen abgleichen. Eine abgelaufene Genehmigung lässt sich nicht durch längere Beobachtung erneuern. |
+| `accepted.json` und `active.json` desselben Plans gleichzeitig vorhanden | Ein Abbruch nach Abschluss und vor Freigabe der Sperre ist möglich. Abschluss und alle Nachweise sichern und unabhängig abgleichen. Der Plan kann nicht nochmals ausgeführt werden. |
+
+Für einen endgültig gescheiterten Plan gibt es keinen automatischen Abbruch mit Freigabe des Journals. Die verantwortlichen Betreiber müssen die Site gegen weitere Ausführung absichern, den konsistenten Ausgangszustand nachweisen und das weitere Verfahren zur Wiederherstellung gesondert freigeben. **Keine Sperrdatei entfernen, keinen alternativen Journalpfad verwenden und keine Pflichtbereitstellung duplizieren**, um einen neuen Plan zu erzwingen.
+
+## 9. Rollback und erneute Freigabe
+
+### 9.1 Zur früheren Zertifikatsgeneration zurückkehren
+
+Ein regulärer Rückwechsel ist ein **neuer, freigegebener Plan**. Das Beispiel nimmt an, dass zuvor A aktiv war und B inzwischen vollständig abgenommen ist. Ein Rückwechsel kommt etwa bei einer nachträglich festgestellten Unverträglichkeit der Anwendung mit B infrage. Die Paketfunktionen müssen B weiterhin sicher prüfen können.
+
+1. **Status feststellen.** Den abgeschlossenen Wechsel auf B in `accepted.json` und die zugehörigen MCM-Ergebnisse abgleichen. Kein offener Plan und keine ausstehende konkurrierende Ausführung. Auf allen Knoten die tatsächliche Bindung an B, auf dem Head zusätzlich die Clusterbindung prüfen. Die früheren Freigaben allein beweisen den aktuellen Zustand nicht.
+2. **Ziel bestätigen.** A muss mit derselben Generations-ID, demselben privaten Schlüssel und passender Staging-Quittung auf allen Mitgliedern verfügbar sein. Vertrauen, Restlaufzeit einschließlich `MinDays` und gegebenenfalls Sperrprüfung müssen passen. Ein gelöschtes, widerrufenes oder kompromittiertes A scheidet aus.
+3. **Auftrag ausgeben.** In PowerShell 7 Abschnitt 6.1, Alternative B verwenden. `Previous` ist B und `Generation` ist A. Die Metadaten der ursprünglichen A-Generation übernehmen. Ein erneuter Import erzeugt eine andere ID. In Abschnitt 6.2 neue Aufträge ausgeben und nach Abschnitt 6.3 unabhängig freigeben.
+4. **Vor Drain anhalten.** In Windows PowerShell den neuen Plan nach Abschnitt 7 einlesen und `$run` für den neuen Plan definieren. Mit `-Through 6` bei 1+2 beziehungsweise `-Through 18` bei 1+8 zuerst ausschließlich `Check` für B und `Test` für A auf allen Maschinen prüfen. Erst nach vollständigem Erfolg und Wartungsfreigabe denselben Plan weiterführen.
+5. **Rückwechsel abnehmen.** Nach `Drain` wechseln die Computes einzeln und der Head zuletzt. Pro `Switch` Neustart und `Verify` nachweisen. Erst nach Bindungs- und SQL-Prüfungen folgen `Resume` und die Jobabnahme. Die Fachanwendung anschließend mit A testen. Den neuen Plan und die neue Annahme archivieren. B bis zur getrennten Entscheidung über seine weitere Verwendung erhalten.
+
+Das [Operations-Handbuch, Abschnitt 6.2](Betrieb-Operations.md) enthält den vollständigen Ablauf mit Befehlen. Falls bereits ein Compute A und ein anderer B verwendet oder der Head widersprüchliche Bindungen zeigt, den regulären Rückwechsel sperren. In diesem Fall gilt die Störungsbehandlung im Operations-Handbuch. Eine MCM-Zuweisung lässt sich nicht als verteilte Transaktion zurücknehmen.
+
+### 9.2 Frühere Skriptrevision oder Clusterzustand wiederherstellen
+
+| Ziel | Unterstütztes Vorgehen |
+|---|---|
+| Frühere Verwaltungswerkzeuge verwenden | Eine genehmigte frühere Revision kann parallel unter `%ProgramFiles%\HPC-Certificate-Management` liegen. In einer frischen Sitzung die zugehörige Quelle, die genehmigte Release-Prüfsumme und das passende Veröffentlichungsjournal nach Abschnitt 4 laden. Den vorhandenen Stand zuerst lesend prüfen. |
+| Frühere Operations-Skripte einsetzen | Vor einer neuen Freigabe prüfen, ob der **gesamte** frühere Release einschließlich Operations auf allen Geräten vorhanden und mit Profil, Pins, aktiven Generationen und Journalformat kompatibel ist. MCM-Quellversion und DP-Stand müssen passen. Bei fehlender oder unbestätigter Kompatibilität einen korrigierten Stand bauen und gesondert testen. |
+| Fehlgeschlagenes HPC-Setup oder inkonsistente SQL-Schemata | Die Installation besitzt keinen automatischen Deinstallations- oder Datenbankrücklauf. Mit dem DBA die betroffenen Kataloge und Maschinen als zusammengehörigen Zustand sichern und die Wiederherstellung gemäß [Setup-Handbuch](Betrieb-Setup.md) planen. |
+
+`Rollback` ändert ausschließlich die HPC-Zertifikatsbindung. Die Auswahl einer anderen Management-Revision ändert für sich genommen keine lokale Operations-Kopie. Ein Austausch einzelner Skripte oder die Änderung einer bereits veröffentlichten Paketquelle würde die Revisionsprüfung ungültig machen. Einen noch offenen Plan immer unter seinem ursprünglichen Stand beurteilen.
+
+Nach Abschluss die Pflichtbereitstellungen vor Wiederverwendung einer Sammlung kontrolliert entfernen lassen. Die zugehörigen Belege und die dokumentierte Freigabe bleiben unabhängig archiviert.
 
 Die [Offline-Tests](../tests/Run.ps1) prüfen die Planlogik, echte Zertifikate, CMS und simulierte Site-Reaktionen. Das Zusammenspiel der realen Komponenten erfordert die [Windows-Abnahme](Run10.md). Die [Laborbelege](https://github.com/slawak/hpc-azure/commit/e02dbaeb4457cb4e7565b4204555f689af8103be) dokumentieren die Grundlage der Steuerung.
 

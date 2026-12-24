@@ -90,10 +90,10 @@ Invoke-HpcHealth -Cluster $cluster -VerifySql:$isHead
 
 | Befund | Sichere Fortsetzung |
 |---|---|
-| Vorprüfung fehlgeschlagen, kein Setup begonnen | Ursache korrigieren, etwa DNS, Kette, Rechte, Medienhash oder bereits vorhandene Daten. Erneut auf frischen Zustand prüfen. |
+| Vorprüfung fehlgeschlagen, kein Setup begonnen | DNS, Kette, Rechte, Medienhash und SQL-Bestand prüfen. Bei endgültigem Fehler den offenen Plan und die tatsächlich erreichten Schritte abgleichen. Ein korrigierter Vorabtest entsperrt die Bereitstellung nicht. |
 | `Code=-1`, beschädigte Datei oder unklares Setup-Ergebnis | Anhalten. ConfigMgr- und Setup-Protokolle sichern. Dienste und alle sieben Kataloge mit dem DBA untersuchen. Keine Datei löschen, um eine Wiederholung zu erzwingen. Im Labor aus frischem Zustand neu aufbauen. |
-| `0` oder `3010`, identische Bootzeit | Geplanten Neustart durchführen und Verify abwarten. Keine Neuinstallation. |
-| Neustart erfolgt, Verify fehlgeschlagen | Dienste, Bindung und SQL getrennt untersuchen. Nur die Prüfung wiederholen. Ein erneuter identischer Setup-Auftrag kann erst nach späterer Bootzeit und erfolgreichem Gesundheitscheck den vorhandenen Stand übernehmen. |
+| `0` oder `3010`, identische Bootzeit | Die native Fortsetzung der ursprünglichen Tasksequenz abwarten. Ist sie bereits fehlgeschlagen, zuerst den Zustand abgleichen. Keinen weiteren Neustart auf Verdacht auslösen. |
+| Neustart erfolgt, Verify fehlgeschlagen | Dienste, Bindung, Bootzeit und SQL mit den lesenden Diagnosen aus [Setup, Kapitel 8](Betrieb-Setup.md) prüfen. Die ursprüngliche Sequenz- und Bereitstellungs-ID bleibt verbindlich. Ein vorhandener Phasenmarker sperrt eine Wiederholung. Weder eine neue Verify-Sequenz zuweisen noch Setup wiederholen. |
 | Andere Generation oder abweichende Installation | Auftrag stoppen, Inventar und Bereitstellungsstand abgleichen. Für einen Zertifikatswechsel den [Rotationsablauf](NodeCert.md) verwenden. |
 
 ## Offline-Test

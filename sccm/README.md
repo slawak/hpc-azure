@@ -16,6 +16,17 @@ Das aktuelle Produkt heißt [Microsoft Configuration Manager](https://learn.micr
 
 Das **[Designhandbuch](docs/Design.md) · [PDF](docs/Design.pdf)** erläutert Topologie, Vertrauensgrenzen, Abhängigkeiten, Berechtigungen und Fehlerbehandlung.
 
+## Bei Störungen und Rückwechsel
+
+| Situation | Anlaufstelle |
+|---|---|
+| Die betroffene Tasksequenz in der Konsole finden | [Management, Abschnitte 7 und 8](docs/Betrieb-Management.md) erläutert die Zuordnung von Plan, Tasksequenz, Bereitstellung und Gerätebeleg. |
+| Setup, SQL-Initialisierung oder Neustart unterbrochen | [Setup, Abschnitte 5 und 8](docs/Betrieb-Setup.md) führt durch die einzelnen Installationsschritte, die Diagnose und den Wiederanlauf. |
+| Zertifikatswechsel abgebrochen, aktueller Stand unklar | [Operations, Abschnitt 8.4](docs/Betrieb-Operations.md#84-recovery-nach-einem-unterbrochenen-wechsel) unterscheidet den Verlust der Beobachtung vom Fehler am Gerät. Bei gemischten Bindungen keinen weiteren Wechsel beauftragen. |
+| Vollständig abgenommene Generation B auf A zurückführen | [Operations, Abschnitt 6.2](docs/Betrieb-Operations.md#62-rückwechsel-von-b-nach-a) beschreibt die Voraussetzungen, die Befehle und die Freigabe vor und nach den Neustarts. |
+
+Der [Entscheidungsbaum](docs/Recovery.png) fasst die Wahl zwischen Wiederaufnahme, Reparatur und Zertifikats-Rollback zusammen. `-Through` ist eine Ausführungsgrenze und kann Bereitstellungen anlegen. Ein aktiver Vorgang bleibt auch nach Zeitablauf gesperrt. Keine Auftragsdateien oder Marker löschen, um einen neuen Plan zu erzwingen.
+
 ## Vom Quellstand zum ersten Job
 
 1. **Stand übernehmen.** `sccm/` kann einzeln kopiert werden. Alle folgenden Kommandos starten in diesem Verzeichnis. Den freigegebenen Git-Commit und alle betrieblichen Prüfsummen getrennt dokumentieren.
@@ -68,9 +79,10 @@ Ein Wechsel besteht aus **Stage** und anschließend **Rotate**. Die alte Generat
 
 ## Handbücher neu erzeugen
 
-Die PDF-Quellen und die Grafik liegen in `docs/`. Zum Neuaufbau Python 3.10 oder höher, Pandoc 3, PyMuPDF, ReportLab 4 und DejaVu Sans einschließlich Mono verwenden. Graphviz ist nur nach Änderungen der Topologiequelle erforderlich. Die Verweise im PDF zeigen standardmäßig auf den Paketbranch. Beim Wechsel des Zielbranches dem Renderer die neue Dokumentenbasis über `--base` übergeben.
+Die PDF-Quellen und beide Diagramme liegen in `docs/`. Zum Neuaufbau Python 3.10 oder höher, Pandoc 3, PyMuPDF, ReportLab 4 und DejaVu Sans einschließlich Mono verwenden. Graphviz ist nur nach Änderungen der Diagrammquellen erforderlich. Die Verweise im PDF zeigen standardmäßig auf den Paketbranch. Beim Wechsel des Zielbranches dem Renderer die neue Dokumentenbasis über `--base` übergeben.
 
 ```sh
 dot -Tpng docs/Topologie.dot -o docs/Topologie.png
+dot -Tpng docs/Recovery.dot -o docs/Recovery.png
 python docs/render.py
 ```

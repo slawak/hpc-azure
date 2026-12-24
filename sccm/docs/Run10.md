@@ -39,13 +39,15 @@ Jede Tabellenzeile ist **ein eigener, zeitlich begrenzter Plan**. Zuerst die in 
 
 A bis E sind Kurzbezeichnungen für fünf verschiedene Generations-IDs, Zertifikate und Schlüssel. Zu jeder Generation die ID, den SHA-256-Wert des Blatts und den Windows-Thumbprint außerhalb des Journals festhalten. Die Beispiele verwenden die Trust-Option CA für C und E, sofern die externe Quelle eine CA-Kette liefert. Für eine selbstsignierte externe Quelle die abweichende Vertrauensentscheidung ausdrücklich genehmigen.
 
-### Prüfpunkte während der Installation
+### Prüfpunkte für Installation und Zertifikatswechsel
 
 - Bei 1+2 mit `-Through 3`, bei 1+8 mit `-Through 9` nach Stage anhalten. Auf jedem Rechner Operations-Revision, Maschinenspeicher und ACL prüfen. Es darf noch keine vom Paket gestartete HPC-Installation geben. Ohne `-Through` und mit unveränderten Parametern fortsetzen.
 - Nach dem Head-Setup den Bootnachweis, die Rollenbinärdatei und die Zuordnung aller sieben Datenbanken kontrollieren. Der Installer erhält den FQDN mit festem Port ohne den Präfix `tcp:`. Bei geändertem Schema oder abweichendem Dienstkonto anhalten.
 - Die eigenständige Prüfung als Computerkonto am Head muss sieben Datenbanken und eine aktive HPC-Dienstverbindung bestätigen. Das Setup-Konto allein genügt nicht.
 - Vor der ersten Rotation sicherstellen, dass der neue Operations-Auftrag bei leerem Clientcache über den DP funktioniert. Dafür nur die unterstützte Cacheverwaltung an einer unbenutzten Paketversion verwenden. Die installierte Kopie unter Programme und alle Zustandsbelege bleiben erhalten. Die Rotation darf keine erneute Verteilung des HPC-ZIP anfordern.
 - Während des Wechsels eine unterstützte Wartungssperre für Nutzeraufträge vorsehen. Die Zustände der Computes während Drain, der Reihenfolge der Neustarts und Resume protokollieren. Prüfen, dass ein einzelner noch nicht bestätigter Knoten den nächsten Wechsel verhindert.
+- Für Plan 04 [Operations, Abschnitt 6.2](Betrieb-Operations.md#62-rückwechsel-von-b-nach-a) verwenden. Die Freigaben vor `Drain` und vor `Resume` dokumentieren. Bei 1+2 müssen zuerst 6, danach 14, am Ende 19 Schritte bestätigt sein. Bei 1+8 sind es 18, 38 und 43. Zwischen den Haltepunkten immer denselben Rollback-Plan mit demselben Journal fortsetzen.
+- Vor Plan 05 die aktive Generation, die Bindungen auf dem Head und allen Computes und die Jobbelege aus Plan 04 mit Plan 01 vergleichen. Generations-ID und Zertifikatswerte müssen dem ursprünglichen A entsprechen. Die Testjobs müssen neu ausgeführt worden sein. Das noch vorhandene B für den erneuten Wechsel aufbewahren.
 - Nach jeder vollständigen Annahme mit Jobs die tatsächlichen Knoten und Identitäten im Scheduler vergleichen. Je ein gezielter Auftrag pro Compute, ein automatisch zugeordneter Job, acht parallele Aufgaben und ein Parameterlauf mit 32 Aufgaben müssen belegt sein.
 
 ## 3. Abbruchproben

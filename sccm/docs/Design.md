@@ -26,7 +26,7 @@ Die Pfeile zeigen die logische Übergabe. Sie ersetzen keine Firewallmatrix. MP 
 |---|---|
 | Herausgeber zur Site | Versionsgebundener UNC-Ordner. Site-Server und Betreiber lesen die freigegebenen Dateien. Nur der Herausgeber ändert die Quelle beim Bau eines neuen Stands. |
 | Konsole zum Provider | Das ConfigurationManager-Modul veröffentlicht Pakete und Tasksequenzen. Über den SMS Provider liest der Controller parallel die tatsächlichen Mitglieder, Versionen und Rückmeldungen. |
-| MCM zu Clients | Das operative Ziel ist genau ein Gerät je Bereitstellung. Alle Inhalte müssen vor Beginn lokal vorliegen. Die Richtlinie enthält Revisionshash, Vorgangs-ID und Phase. |
+| MCM zu Clients | Das operative Ziel ist genau ein Gerät je Bereitstellung. Alle Inhalte müssen vor Beginn lokal vorliegen. Die Richtlinie enthält Revisionshash, Operations-ID und Phase. |
 | OPS01 und Geräte zum Dateiserver | Der Betreiber schreibt signierte, verschlüsselte Aufträge. Jedes Computerkonto liest nur seine Aufträge und schreibt in den eigenen Belegordner. |
 | HPC untereinander | Der Scheduler auf dem Head steuert die Computes. Die beteiligten Dienste prüfen das gemeinsame HPC-Zertifikat und die Namensbindung. |
 | Head zu SQL | Integrierte Windows-Anmeldung und überprüftes TLS. Die Computes müssen beim Verbindungsversuch zum SQL-Port scheitern. |
@@ -78,9 +78,38 @@ Nur Stage überträgt bei Bedarf das gemeinsame PFX und dessen Kennwort. Das Job
 
 Kompromittiert ein Angreifer einen HPC-Knoten mit lokalen Administratorrechten, muss der Betreiber auch den gemeinsamen privaten Schlüssel sowie dort benutzte Zugangsdaten als gefährdet betrachten. Die Knoten gehören zu einer gemeinsamen Sicherheitszone. Für unterschiedliche Schutzbedarfe getrennte Cluster und Konten vorsehen. Nach Abnahme und Abschluss der Rückfragen verschlüsselte Aufträge kontrolliert entfernen. Belege ohne Geheimnisse und gesicherte Schlüsselbestände nach dem organisationsweiten Aufbewahrungsplan behandeln. Nach einem Abbruch explizit nach übrig gebliebenen Aufträgen, temporären Aufgaben und Tickets suchen.
 
-## 5. Zustandsübergänge und Sperren
+## 5. Tasksequenzen und Wiederanlauf
 
-### 5.1 Vom Plan zur Zuweisung
+### 5.1 Was eine Tasksequenz ausführt
+
+Ein Plan ist die geordnete Liste aller Aktionen für einen Cluster. **Eine Planzeile erzeugt eine eigene MCM-Tasksequenz für genau einen Rechner.** Ein Neustart und seine Kontrolle sind Schritte innerhalb derselben Tasksequenz. Die separate Erstverteilung der Verwaltungswerkzeuge zählt nicht zu den Planzeilen.
+
+Die Konsole zeigt `HPC-MGMT-<Release-ID>` für die Veröffentlichung und `HPC-<Operations-ID>` für eine Planzeile. Der Modus, etwa `Rollback`, steht im freigegebenen Plan. Wer einen Fehler sucht, nimmt daraus die ID der betroffenen Zeile und gleicht sie mit Journal, Tasksequenz und Bereitstellung ab. Die Plan-ID bezeichnet dagegen das gesamte Wartungsvorhaben.
+
+| Anlass | Paket und Ziel | Schritte in der MCM-Konsole |
+|---|---|---|
+| Veröffentlichung | Management auf OPS01 | `Install tools` kopiert die geprüften Werkzeuge. Für die Annahme zählt der Status der MCM-Bereitstellung. |
+| Stage | Operations auf jedem Mitglied | `Install tools` prüft oder installiert die lokale Revision. `Execute` stellt die Generation bereit und prüft sie auf genau diesem Rechner. |
+| Setup | Setup auf einem Mitglied | `Execute` prüft zunächst das Zertifikat und installiert die Rolle. `Restart Windows` startet das installierte Windows. `Verify` prüft Bootzeit und Betriebszustand. |
+| Switch | Operations auf einem Mitglied | `Execute` prüft Ausgang und Ziel, dann ändert es die Bindung. `Restart Windows` und `Verify` sind Teil derselben Sequenz. |
+| Alle weiteren Aktionen | Operations auf dem jeweiligen Ziel | `Execute` führt eine einzelne Aktion aus. Das gilt auch für `Check`, `Test`, `Drain`, `SqlMachine`, `Resume` und die vier Jobaktionen. |
+
+[Publish.ps1](../ConfigMgr/Publish.ps1) erzeugt die Erstverteilung. Für die Planzeilen liefert [Get-HpcSequenceSteps](../ConfigMgr/Rollout.ps1) dem [Provider](../ConfigMgr/Provider.ps1) die einzelnen Schritte. `Install tools` ruft `Install-Tools.ps1` auf. `Execute` und `Verify` rufen `Invoke-Step.ps1` mit derselben Revision und Vorgangs-ID und der jeweiligen Phase auf. `Restart Windows` ist der native [MCM-Neustartschritt](https://learn.microsoft.com/en-us/intune/configmgr/osd/understand/task-sequence-steps#restart-computer). Die PowerShell-Schritte verwenden `AllSigned`, jeweils 45 Minuten Zeitlimit und ausschließlich 0 als Erfolgscode für MCM.
+
+Die folgende Tabelle zählt Tasksequenzen je Plan. Die letzten beiden Spalten zählen nur die enthaltenen Neustarts. Die große Topologie wiederholt die Geräteschritte für alle acht Computes. Aktionen am Head wie `Join` oder `Job` bleiben einzelne Sequenzen, auch wenn sie mehrere Knoten betreffen.
+
+| Planmodus | TS bei 1+2 | TS bei 1+8 | Neustarts bei 1+2 | Neustarts bei 1+8 |
+|---|---:|---:|---:|---:|
+| Install | 16 | 34 | 3 | 9 |
+| Stage | 3 | 9 | 0 | 0 |
+| Rotate | 19 | 43 | 3 | 9 |
+| Rollback | 19 | 43 | 3 | 9 |
+| Validate | 8 | 14 | 0 | 0 |
+| Retire | 14 | 32 | 0 | 0 |
+
+**Beispiel für einen Rückwechsel bei 1+2.** Die achte Sequenz im Plan schaltet den ersten Compute um. Sie enthält drei MCM-Schritte. Die neunte Sequenz für den zweiten Compute entsteht erst, wenn die achte im Provider erfolgreich ist und der zugehörige Abschlussbeleg die Prüfung bestanden hat. Im Fehlerfall deshalb immer Planzeile und internen Schritt zusammen angeben.
+
+### 5.2 Vom Plan zur Zuweisung
 
 [Plan.ps1](../ConfigMgr/Plan.ps1) erzeugt einen geordneten Plan mit zufälliger Vorgangs-ID pro Knoten und Aktion. Der öffentliche Plan enthält die Hashwerte der Umschläge und die öffentlichen Zertifikatsmerkmale. Der Betreiber überprüft Plan, Geräte, Zeitpunkt und Zielgeneration und gibt den Hash über einen getrennten Weg weiter. Die technische Kontrolle vergleicht den Hash. Die organisatorische Trennung der freigebenden Personen muss die Betriebsorganisation durchsetzen.
 
@@ -94,19 +123,46 @@ Kompromittiert ein Angreifer einen HPC-Knoten mit lokalen Administratorrechten, 
 | Nach Erfolg und Belegprüfung | `.done` | Bereits bestätigte Schritte beim Fortsetzen erneut prüfen und Änderungen am Beleg ablehnen. |
 | Nach dem letzten Schritt | `accepted.json` | Der Plan ist abgeschlossen. Eine neue fachliche Ausführung erfordert einen neuen Plan. |
 
-Eine unterbrochene Beobachtung lässt sich mit identischen Eingaben fortsetzen. `-Through` begrenzt die Prüfung auf einen Präfix. Dieser Parameter löst keinen Rückwechsel aus. Ein Maschinenfehler, ein unerklärter Zustandswechsel oder eine abgelaufene Genehmigung erfordern eine bewusste Betriebsentscheidung. Niemals zur Fehlerbehebung einfach Sperren oder Installationsbelege löschen.
+Bei einer genehmigten Pause bleiben die Belege und Auftragsdateien aller bisherigen Aktionen erforderlich. Die Veröffentlichungsdateien der Management-Werkzeuge haben eigene Namen und ein eigenes Journal. Nur bei dieser Erstverteilung gibt es den Parameter `-Resume`. Die Aktion `Resume` innerhalb der Rotation setzt hingegen die Computes wieder online.
 
-### 5.2 Vom Client zum Neustartbeleg
+### 5.3 Vom Client zum Neustartbeleg
 
 [Runtime.ps1](../Operations/Runtime.ps1) beansprucht die Phase mit einer exklusiv neu angelegten Datei. Bei Setup und Switch legt die erfolgreiche Execute-Phase den vorherigen Bootzeitpunkt, die Vorgangskennung, die Geräte- und Zertifikatsbindung sowie die beiden MCM-IDs ab. Das Setup darf 0 oder 3010 melden. Der Tasksequenzschritt gibt nach sicherem Speichern 0 zurück. MCM startet Windows in beiden Fällen über den nativen Neustartschritt neu.
 
 Nach der Fortsetzung wartet Verify begrenzt auf den Dienst CcmExec und den sicheren Domänenkanal. Der neue Bootzeitpunkt muss größer sein. Erst die Prüfung der Rolle, Dienste, Bindung und gegebenenfalls SQL-Verbindungen erzeugt den Abschlussbeleg. Eine neu zugewiesene Sequenz mit anderer ID gilt nicht als Fortsetzung. Bei beschädigter lokaler Historie oder nach einem System-Restore muss der tatsächliche Zustand neu bewertet werden.
 
-### 5.3 Fachliche Abnahme
+### 5.4 Fachliche Abnahme
 
 Der Provider kontrolliert den Gerätestatus der konkreten Bereitstellung über [SMS_ClassicDeploymentAssetDetails](https://learn.microsoft.com/en-us/intune/configmgr/develop/reference/core/servers/configure/sms_classicdeploymentassetdetails-server-wmi-class). [Receipt.ps1](../ConfigMgr/Receipt.ps1) prüft unabhängig davon Struktur und Inhalt des Maschinenbelegs. Für Jobs zählen positive eindeutige IDs, tatsächliche Benutzeridentität und Zielknoten, Exitcodes und Rechenergebnisse. Die Auswertung in Lauf 10 prüft die Eindeutigkeit zusätzlich über die Plangrenzen hinweg.
 
 Ein Schriftzug „Erfolgreich“ in der Konsole allein reicht nicht. Ebenso wenig darf eine JSON-Datei ohne passenden Providerstatus den nächsten Schritt auslösen. Die Belege sind über Berechtigungen und Hashvergleich abgesichert. Sie sind keine kryptografische Fernattestierung eines kompromittierten Computers. Für revisionssichere Speicherung zeitnah in ein unabhängig verwaltetes Archiv überführen.
+
+### 5.5 Welche Wiederherstellung ist möglich?
+
+Die erste Entscheidung betrifft den Zustand des **laufenden Auftrags**. Das Zurücksetzen eines Fensters in der Konsole oder das Beenden des Steuerprozesses beendet keine bereits zugestellte Pflichtbereitstellung. Zuerst laufende Aufträge ermitteln und neue produktive Arbeit sperren. A bezeichnet die bisherige Generation und B die neue.
+
+![Entscheidung über Wiederaufnahme, Reparatur oder Rückwechsel](Recovery.png)
+
+Die linke Abzweigung gilt ausschließlich für einen eindeutig zugeordneten, noch offenen Vorgang. Ein fremder aktiver Plan, widersprüchliche Belege oder eine bereits abgeschlossene Rotation mit verbliebener Sperre erfordern die mittlere Abzweigung.
+
+| Befund | Entscheidung und sichere Grenze |
+|---|---|
+| Betreiberprozess beendet, Freigabe gültig, ursprüngliche Zuweisung eindeutig | Die gleiche Konfiguration, denselben Plan samt Hash und dasselbe Journal verwenden. Zum Fortsetzen zunächst nur die betroffene Zeile als Obergrenze setzen. Vorher anhand der Konsole sicherstellen, dass sie bereits zugewiesen wurde. |
+| MCM meldet laufenden Neustart | Originalsequenz weiterarbeiten lassen. Lokale Phasenmarker, Bootzeit und `smsts.log` abgleichen. Keine zweite Zuweisung und kein zusätzliches Verify erzeugen. |
+| Gerät meldet Fehler, Auftrag ist abgelaufen oder Status und Belege widersprechen sich | Belege und letzten Status sichern. Fehlende Geräte oder SQL-Zuordnungen durch die zuständigen Teams klären. Die Automatik setzt weder diese Sperre zurück noch entfernt sie bereits ausgeführte Änderungen. |
+| Der Wechsel ist endgültig fehlgeschlagen und nur einige Knoten verwenden B | Keine Produktivfreigabe. Die Bindungen je Gerät und am Scheduler erfassen. Mit HPC, MCM und PKI eine konsistente Wiederherstellung festlegen. Ein allgemeiner Rückwechsel setzt eine einheitliche aktive Generation voraus. |
+| Alle Mitglieder verwenden B, aber Resume oder eine Jobprüfung ist gescheitert | Wartungszustand wieder absichern und Warteschlange prüfen. Selbst bei gültigem A verhindert der offene Plan einen neuen Rollback. Die Ursache des fehlenden Abschlusses separat behandeln. |
+| B ist abgenommen, alle Mitglieder sind einheitlich, A ist noch geeignet | Neuen Plan vom Typ `Rollback` genehmigen. Der Plan prüft B als derzeit aktive und A als bereitgestellte Generation, bevor er Änderungen zulässt. |
+
+**Wichtig für den Wiederanlauf.** `-Through` erlaubt dem Controller, bis einschließlich dieser Zeile **neue** Zuweisungen anzulegen. Zum ausschließlich lesenden Abgleich die [Diagnose im Management-Handbuch](Betrieb-Management.md) verwenden. Der Controller prüft bei jedem Wiederaufruf die früheren Zuweisungen, Auftragsdateien, Verteilungspunktversionen und Belege erneut. Ein schon angenommener `Check` wird dadurch nicht erneut auf dem Gerät ausgeführt. Bei längeren Pausen den Ist-Zustand vor der Fortsetzung nochmals prüfen.
+
+### 5.6 Wenn der reguläre Weg endet
+
+1. **Eindämmen.** Offene Richtlinien und lokale Aufgaben erfassen. Den Zugang für Produktivjobs gesperrt halten. Bei einem Fehler nach `Resume` können die Computes bereits online sein. Den tatsächlichen Scheduler-Zustand ermitteln und Änderungen mit der Betriebsleitung abstimmen.
+2. **Beweise sichern.** Den letzten bestätigten und den ersten unbestätigten Schritt dokumentieren. Pro Knoten gehören UTC-Zeit, Sequenz- und Bereitstellungs-ID, Bootzeit, Zertifikatsbindungen, öffentlicher Blattwert und Dienststatus in die Störungsakte. Auftragsinhalte, Schlüssel und Kennwörter bleiben außerhalb der Akte.
+3. **Wiederherstellungsziel wählen.** Für eine Teilinstallation Windows-Zustand und SQL-Kataloge gemeinsam bewerten. Für einen Teilwechsel prüfen, welche Schlüsseleinträge und Vertrauensketten auf allen Rechnern nutzbar sind. Der technische Verantwortliche legt den konsistenten Zielzustand und das getestete standortspezifische Reparatur- oder Sicherungsverfahren fest.
+4. **Übergang freigeben.** Das Paket besitzt keinen allgemeinen Abbruch- oder Entsperrbefehl. Bei einer unumkehrbar fehlgeschlagenen Zuweisung endet der unterstützte automatische Wiederanlauf. Sperren und Marker beibehalten. Weder auf ein zweites Journal ausweichen noch fehlende Belege konstruieren. Im isolierten Labor bei Bedarf einen frischen Ausgangsstand aufbauen und die Abnahme neu beginnen.
+5. **Dienst wieder freigeben.** Die Wiederherstellung getrennt dokumentieren. Erst bei geklärter Auftragslage und konsistenten Bindungen eine neue genehmigte Prüfung zulassen. Dienste, sieben Kataloge, Onlinezustand der Computes und tatsächliche Jobs müssen erfolgreich sein. Ein reparierter Zwischenstand ist kein bestandener automatischer Testlauf.
 
 ## 6. Zertifikatslebenszyklus
 
@@ -129,9 +185,26 @@ Für eine bestehende Unternehmens-PKI ist eine CA-Ausstellung der bevorzugte Weg
 
 Selbstsignierte Zertifikate vereinfachen ein isoliertes Labor. Das öffentliche Blatt wird dabei zum expliziten lokalen Vertrauensanker. Ein automatisches Sperrverfahren einer Unternehmens-CA steht nicht zur Verfügung. Austausch, Vertrauensentzug und Inventarpflege liegen beim Betreiber. Bei externen Verfahren sind Herkunft, Fingerabdruck, Besitz des privaten Schlüssels und Zuständigkeit für dessen spätere Löschung gesondert nachzuweisen. Das Paket löscht keine extern übernommenen Schlüssel.
 
+### 6.2 Was der Rollback rückgängig macht
+
+`Rollback` stellt die Bindung an ein **noch vorhandenes** früheres HPC-Zertifikat wieder her. Ein Bediener übergibt den ursprünglichen öffentlichen Datensatz von A als `Generation` und den von B als `Previous`. Die Reihenfolge der Geräte bleibt gleich. Nur die Richtung des Wechsels wird umgekehrt. Ein erneuter Import desselben Blatts mit neuer Generations-ID ersetzt die gespeicherte A-Quittung nicht.
+
+| Entscheidung | Konsequenz für die Wiederherstellung |
+|---|---|
+| A und B gültig, A liegt mit Schlüssel und passender Quittung auf allen Knoten vor | Neue Auftrags-IDs und neue Genehmigung. Aktives B prüfen, Ziel A testen, Computes entleeren, Computes einzeln und zuletzt den Head umstellen. |
+| A wurde entfernt, gesperrt oder unterschreitet die Mindestrestlaufzeit | Das Rollback-Ziel ist nicht mehr verfügbar. Bei gesundem B eine neue geeignete Generation gesondert vorbereiten und rotieren. |
+| Aktives B ist nicht mehr vertrauenswürdig oder kompromittiert | Reguläre Prüfungen dürfen nicht umgangen werden. Den Notfallprozess für HPC und PKI einsetzen und betroffene Zugangsdaten prüfen. |
+| Falsche Skriptrevision, fehlerhafte MSI-Installation oder beschädigte Datenbanken | Die Rückkehr zu A ändert weder Softwareversion noch Datenbankschema. Die jeweiligen Verantwortlichen entscheiden über ein geeignetes Release oder die Wiederherstellung eines zusammengehörigen System- und Datenbankstands. |
+
+Der [ausführliche Rückwechsel in Operations](Betrieb-Operations.md) enthält die PowerShell-Befehle, Pausen und die Freigabeprüfung. Die ursprüngliche Generation erst nach vereinbarter Rückfallfrist und unabhängiger Löschfreigabe stilllegen. Das [Abnahmeverfahren](Run10.md) wechselt ausdrücklich von A nach B, zurück auf A und wieder auf B.
+
 ## 7. Übertragung der Laborergebnisse und Änderungsstrategie
 
-Der [Laborstand bis Schritt 20](https://github.com/slawak/hpc-azure/commit/e02dbaeb4457cb4e7565b4204555f689af8103be) dokumentiert die gezielten Jobs, die automatische Zuteilung, acht parallele Tasks und den Parameterlauf mit der ersten Generation. Die [Aufteilung der ursprünglichen Schritte](https://github.com/slawak/hpc-azure/blob/e02dbaeb4457cb4e7565b4204555f689af8103be/mcm/common/Plan.ps1) liefert die Reihenfolge für Installation und Wechsel. Die neue Paketierung ordnet diese Aufgaben geräteweise und verlangt für jeden Wechsel die komplette Jobprüfung.
+Der [Arbeitslastnachweis bis Schritt 20](https://github.com/slawak/hpc-azure/commit/e02dbaeb4457cb4e7565b4204555f689af8103be) dokumentiert die gezielten Jobs, die automatische Zuteilung, acht parallele Tasks und den Parameterlauf mit der ersten Generation. Die [anschließenden Laborbelege bis Schritt 24](https://github.com/slawak/hpc-azure/commit/d2dcbcc9158ddbc33d52a15e51219ae80246911b) bestätigen zusätzlich den SQL-Zugriff über das Computerkonto, die Bereitstellung der neuen Zertifikate auf allen drei Knoten, die Wartungspause und den Wechsel des ersten Computes.
+
+**Beispiel für die Entscheidung während der Umstellung.** Der erste Compute hat bereits die neue Bindung. Die übrigen Geräte sind noch nicht als umgestellt bestätigt. Dieser Zwischenstand ist für sich genommen kein Fehler. Solange die ursprüngliche Ausführung intakt ist, bleibt der Cluster im Wartungsfenster. Bei einem Abbruch ermittelt der Betreiber zunächst die tatsächlichen Bindungen auf dem zweiten Compute und dem Head. Ein Rückwechsel mit der neuen Generation als einheitlichem Ausgangszustand wäre zu diesem Zeitpunkt nicht belegt.
+
+Die Laborschritte und die Planzeilen der Pakete haben unterschiedliche Nummern. Bei 1+2 ist der Wechsel des ersten Computes im neuen `Rotate`-Plan die achte Zeile. Die [Aufteilung der ursprünglichen Schritte](https://github.com/slawak/hpc-azure/blob/e02dbaeb4457cb4e7565b4204555f689af8103be/mcm/common/Plan.ps1) liefert die Reihenfolge für Installation und Wechsel. Die neue Paketierung ordnet diese Aufgaben geräteweise und verlangt für jeden Wechsel die komplette Jobprüfung.
 
 | Erkenntnis | Umsetzung im Paket |
 |---|---|
@@ -163,4 +236,4 @@ Die Tabelle ordnet typische Änderungswünsche den Quellen und dem erforderliche
 - [Management](Betrieb-Management.md) beschreibt Site-Rollen, Veröffentlichung, PKI, externe Zertifikate und Freigaben.
 - [Operations](Betrieb-Operations.md) führt durch Regelbetrieb, Rotation, Rückwechsel, Stilllegung und Störungen.
 - [Prüfplan für Lauf 10](Run10.md) enthält Abnahmekriterien, Negativproben und die maschinelle Auswertung.
-- [Topologiequelle](Topologie.dot) und [PDF-Erzeugung](render.py) halten die Grafiken und Handbücher reproduzierbar.
+- [Topologie](Topologie.dot), [Entscheidungsbaum](Recovery.dot) und [PDF-Erzeugung](render.py) halten die Grafiken und Handbücher reproduzierbar.

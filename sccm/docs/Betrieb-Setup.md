@@ -273,7 +273,39 @@ Veröffentlichen Sie gemäß [Management-Handbuch](Betrieb-Management.md) alle d
 
 Die Verwaltung erstellt den Plan per [Orders.ps1](../Management/Orders.ps1) unter PowerShell 7.4 oder neuer. Der nachfolgende MCM-Aufruf läuft in einer eigenen erhöhten **Windows PowerShell 5.1 x64** auf der zugelassenen Verwaltungsstation. Laden Sie dort die genehmigten Eingaben erneut. Verwenden Sie die bestätigte Release-Datei, das fertige Veröffentlichungsjournal mit den drei Paketobjekten und das freigegebene Site-Profil. Der Initialisierungsblock im Management-Handbuch prüft die Eingaben und stellt `$site`, `$c`, `$release` und `$packages` bereit.
 
-### 5.3 Kontrolliert starten und fortsetzen
+### 5.3 Welche Tasksequenzen der Installationsplan erzeugt
+
+**Jeder Planschritt erhält eine eigene MCM-Tasksequenz für genau einen Rechner.** Der Koordinator legt sie einzeln an. Erst wenn der Provider den Erfolg der Bereitstellung für dieses Gerät meldet und der zugehörige Ergebnisbeleg die Prüfung bestanden hat, gibt der Koordinator den nächsten Schritt frei. Die 16 Schritte des folgenden Beispiels sind deshalb auch 16 Tasksequenzen. In der Konsole erscheinen sie nach und nach unter **Softwarebibliothek → Betriebssysteme → Tasksequenzen**.
+
+Die separate Tasksequenz `HPC-MGMT-<Release-ID>` hat vorher die Verwaltungswerkzeuge auf OPS01 mit `Install tools` installiert. Sie gehört zur Veröffentlichung und zählt im Installationsplan nicht mit. Die folgenden Tasksequenzen heißen `HPC-<Operations-ID>`. Die Nummer links beschreibt die Position im Plan. Die Operations-ID steht im Feld `Id` des jeweiligen Schritts. Die Paket-ID der Tasksequenz und die ID ihrer Bereitstellung vergibt MCM zusätzlich.
+
+| Nr. | Aktion und Gerät | Was vor dem nächsten Schritt feststehen muss |
+|---|---|---|
+| 1–3 | `Stage` auf HN01, CN01, CN02 | Jeweils die passende Operations-Revision, dieselbe Zertifikatsgeneration, der private Maschinenschlüssel und das vorgesehene Vertrauen sind vorhanden. |
+| 4 | `Setup` auf HN01 | Der Head ist neu gestartet. Dienste und aktive Bindung stimmen. Das Setupkonto erreicht alle sieben Kataloge und die gespeicherten Zuordnungen passen. |
+| 5 | `Configure` auf HN01 | Enterprise-Netz, Installationskonto und Jobrolle sind eingerichtet. Die Wiederverwendung von Anmeldedaten ist gesperrt. Der Head ist für Benutzerjobs offline und hat keine Nebenrolle. |
+| 6–7 | `Setup` auf CN01, dann CN02 | Jeder Compute verweist auf HN01, startet neu und besteht die Rollen-, Dienst- und Bindungsprüfung. Der SQL-Port bleibt gesperrt. |
+| 8–10 | `Check` auf HN01, CN01, CN02 | Jeder Rechner meldet die erwartete aktive Zertifikatsbindung. Die lokalen Rollen und Dienste stimmen. |
+| 11 | `SqlMachine` auf HN01 | Der Head erreicht als Computerkonto die sieben Kataloge. Mindestens eine SQL-Verbindung eines HPC-Dienstes wurde beobachtet. |
+| 12 | `Join` auf HN01 | Beide Computes sind im erwarteten Inventar, als Compute registriert, online und gesund. Die Benutzerfreigabe bleibt bis zur Gesamtprüfung gesperrt. |
+| 13 | `Job` auf HN01 | Der Scheduler hat je einen Job auf CN01 und CN02 ausgeführt. Geräte und Jobidentität stimmen. |
+| 14 | `Automatic` auf HN01 | Ein Job mit einer Rechenaufgabe nutzt einen automatisch gewählten Compute. |
+| 15 | `Multi` auf HN01 | Acht Aufgaben liefern die erwarteten Ergebnisse und nutzen beide Computes. |
+| 16 | `Sweep` auf HN01 | Alle 32 Parameterwerte wurden auf den beiden Computes verarbeitet. Die Quadrate stimmen und der Plan kann abgeschlossen werden. |
+
+Die [Planerstellung](../ConfigMgr/Plan.ps1) verwendet die Reihenfolge aus dem Clusterprofil. Die [Jobsteuerung](../Operations/Cluster.ps1) läuft auf dem Head. Deshalb ist bei den Schritten 13 bis 16 HN01 das Ziel der Tasksequenz, während die Rechenaufgaben auf den Computes laufen. Für andere Clustergrößen die Nummern aus der Vorschau in Abschnitt 5.4 übernehmen.
+
+**Aufbau in der MCM-Konsole.** [Get-HpcSequenceSteps](../ConfigMgr/Rollout.ps1) erzeugt die folgenden Schrittnamen. Der [Provider](../ConfigMgr/Provider.ps1) setzt sie in native Schritte der Typen *Run PowerShell Script* und *Restart Computer* um.
+
+| Aktion im Installationsplan | Paket | Native Schritte in Ausführungsreihenfolge |
+|---|---|---|
+| `Stage` | Operations | `Install tools` startet [Install-Tools.ps1](../Install-Tools.ps1) mit der Operations-Revision. `Execute` startet [Invoke-Step.ps1](../Invoke-Step.ps1) für die Zertifikatsbereitstellung. |
+| `Setup` | Setup | `Execute` startet [Invoke-Step.ps1](../Invoke-Step.ps1) für das lokale Setup. `Restart Windows` startet das installierte Windows von der Festplatte. `Verify` ruft dasselbe Skript mit identischer Revision und Operations-ID in der Prüfphase auf. |
+| Alle übrigen Aktionen | Operations | Nur `Execute` mit [Invoke-Step.ps1](../Invoke-Step.ps1). Die jeweilige Aktion steht im signierten, gerätebezogenen Auftrag. Es gibt keinen gesonderten Neustart. |
+
+Der Client lädt den Inhalt vorab lokal. MCM startet die Pflichtbereitstellung sobald zulässig und wiederholt sie nicht automatisch. Die Skriptschritte verwenden `AllSigned`, akzeptieren ausschließlich den Rückgabecode 0 und haben je 45 Minuten Zeit. Die lokale Domänenaufgabe hat eine eigene kürzere Grenze gemäß Abschnitt 6.1. Die standardmäßig 90 Minuten Beobachtungszeit des Koordinators pro Zuweisung und die Gültigkeitsdauer des Gesamtplans sind davon unabhängig.
+
+### 5.4 Kontrolliert starten und fortsetzen
 
 Wechseln Sie in das installierte Management-Verzeichnis der freigegebenen Revision. Erst den Plan einlesen, den unabhängigen Prüfwert bestätigen und die Reihenfolge mit der Freigabe vergleichen. Die Plan-Datei enthält keine privaten Schlüssel.
 
@@ -286,8 +318,21 @@ $path = Read-Host 'Absoluter Pfad zur genehmigten Plandatei'
 $hash = (Read-Host 'Freigegebener SHA-256 des Plans').ToLowerInvariant()
 $plan = Read-HpcApprovedPlan $c $release $path $hash
 if ($plan.Mode -cne 'Install') { throw 'Expected an install plan' }
-$plan.Steps | Select-Object Node, Action, Kind, Reboot, Id
+for ($i = 0; $i -lt $plan.Steps.Count; $i++) {
+    $step = $plan.Steps[$i]
+    $native = @(Get-HpcSequenceSteps -Step $step -Packages $packages)
+    [pscustomobject]@{
+        Nr = $i + 1
+        Ziel = $step.Node
+        Aktion = $step.Action
+        Paket = $step.Kind
+        Name = "HPC-$($step.Id)"
+        Schritte = $native.Name -join ' > '
+    }
+}
 ```
+
+Diese Vorschau liest den freigegebenen Plan und die Paketzuordnung. Sie schreibt nichts in die Site. Vergleichen Sie später die Namen und die Schritte mit den tatsächlich erzeugten Tasksequenzen. Bei einer Abweichung die Bereitstellung anhalten und die Revision prüfen.
 
 Der folgende Aufruf **startet reale Pflichtbereitstellungen** bis einschließlich der letzten Zertifikatsbereitstellung. Bei einem Head und zwei Computes entspricht dies `-Through 3`. Mit acht Computes sind es neun Schritte. `-RequestPolicy` ist optional und setzt das passende MCM-Recht voraus.
 
@@ -389,14 +434,75 @@ Read-HpcJson (Join-Path $journal 'accepted.json')
 
 Sichern Sie zusätzlich die DBA-Übergabe, die freigegebene Firewallmatrix, den Versionsstand und das Wiederherstellungskonzept. Speichern Sie keine entschlüsselten Aufträge oder Kennwörter in der Abnahmedokumentation. Die vertraulichen Auftragsdateien nach Abschluss gemäß Aufbewahrungsregel behandeln.
 
-## 8. Fehler eingrenzen und sicher fortfahren
+## 8. Fehlerfälle und Wiederherstellung
 
 **Bei einem unbekannten Ausführungsstand die nächste Freigabe stoppen.** Ein abgelaufenes Beobachtungsfenster beendet keine bereits laufende Tasksequenz. Prüfen Sie immer zuerst den aktiven Client, die ursprüngliche Zuweisung und das Journal. Eine neue Plan-ID oder das Löschen von Markern ist keine Reparatur.
+
+### 8.1 Den letzten sicheren Punkt feststellen
+
+Auf der Verwaltungsstation die geprüften Eingaben und den Plan wie in Abschnitt 5.4 laden. Für die Diagnose nur den Block zum Einlesen ausführen. Den mit dem ursprünglichen Auftrag vereinbarten Journalpfad verwenden. Diese Abfrage zeigt, welche Dateien zu welchem Planschritt vorliegen. Sie verändert weder die Site noch das Journal.
+
+```powershell
+$journal = Join-Path 'D:\HpcState' $plan.Id
+if (!(Test-Path -LiteralPath $journal -PathType Container)) {
+    throw 'Journalpfad und Plan-ID pruefen'
+}
+for ($i = 0; $i -lt $plan.Steps.Count; $i++) {
+    $step = $plan.Steps[$i]
+    $stem = Join-Path $journal $step.Id
+    $phases = @('reserved','intent','assignment','done' |
+        Where-Object { Test-Path -LiteralPath "$stem.$_" })
+    [pscustomobject]@{
+        Nr = $i + 1
+        Ziel = $step.Node
+        Aktion = $step.Action
+        Id = $step.Id
+        Vorhanden = $phases -join ', '
+    }
+}
+```
+
+Wählen Sie die erste offene Nummer aus. Stimmen Sie die Werte aus `<ID>.intent` für `Sequence` sowie `<ID>.assignment` für `Deployment` mit **Überwachung → Bereitstellungen** in MCM ab. Auf dem Zielgerät dieselben IDs, Uhrzeit und Schrittnamen in `smsts.log` prüfen. Bei einem abweichenden Gerät, einem fehlenden Zwischeneintrag vor späteren Erfolgen oder mehreren Zuweisungen anhalten und die MCM-Administration hinzuziehen.
+
+| Letzter Stand | Zulässige Fortsetzung |
+|---|---|
+| Nach einem geplanten Halt liegen alle bisherigen `.done` vor. Die nächste Nummer hat keine Dateien. | Unveränderten Plan innerhalb seines Zeitfensters gemäß Abschnitt 5.4 fortsetzen. Die vorigen Zuweisungen und Belege werden erneut überprüft. |
+| Nur `.reserved` vorhanden | Die Sequenz kann bereits angelegt worden sein. In MCM anhand von `HPC-<ID>` prüfen. Der Koordinator erstellt für diese Reservierung keine zweite Sequenz. Fall zur Klärung übergeben. |
+| `.intent` vorhanden, `.assignment` fehlt | Die Zuweisung kann schon wirksam sein. Nur bei genau einer passenden Bereitstellung den vorhandenen Vorgang erneut beobachten. Bei fehlender oder mehrdeutiger Zuweisung anhalten. |
+| `.assignment` vorhanden, `.done` fehlt | Bei laufendem oder noch nicht gemeldetem Client warten. Bei Erfolg den unveränderten Gerätebeleg und SMB-Zugriff prüfen. Bei gemeldetem Fehler die betroffene Phase untersuchen. |
+| Alle `.done` vorhanden | Bei fehlender `accepted.json` den gültigen Plan nach Kontrolle aller Originalbelege nochmals auswerten. Bei vorhandener `accepted.json` den Abschluss aus Abschnitt 7.2 prüfen. Keine Wiederholung starten. |
+
+**Beispiel für einen abgebrochenen Beobachter.** Für das Beispiel 1+2 ist das Head-Setup Nummer 4. Die ursprüngliche Zuweisung ist eindeutig, die Site meldet keinen Fehler und alle Eingaben aus `$run` in Abschnitt 5.4 sind unverändert. Begrenzen Sie den Wiederanlauf auf die bereits beauftragte Nummer. So wird `Configure` noch nicht freigegeben.
+
+```powershell
+$nr = 4
+if ((Join-Path $run.JournalRoot $plan.Id) -ine $journal -or
+    $run.PlanPath -ine $path -or $run.PlanSha256 -cne $hash) {
+    throw 'Journal oder Plan weicht von der Diagnose ab'
+}
+$step = $plan.Steps[$nr - 1]
+if ($step.Node -ne $c.Head -or $step.Action -ne 'Setup') {
+    throw 'Position des Head-Setups pruefen'
+}
+for ($i = 0; $i -lt $nr; $i++) {
+    $intent = Join-Path $journal "$($plan.Steps[$i].Id).intent"
+    if (!(Test-Path -LiteralPath $intent -PathType Leaf)) {
+        throw 'Keine gesicherte Startabsicht. Zuerst MCM pruefen.'
+    }
+}
+Assert-HpcPlanTime $plan
+Invoke-HpcRollout @run -Through $nr -Verbose
+```
+
+Der letzte Befehl nutzt den echten Koordinator. **`-Through` begrenzt nur die Schrittzahl.** Bei einem noch nicht beauftragten Schritt kann der Koordinator eine neue Pflichtbereitstellung erzeugen. Deshalb müssen alle Startabsichten bis zum gewählten Schritt vorliegen und die Journalpfade übereinstimmen. Ein separates `-Resume` gibt es für `Invoke-HpcRollout` nicht.
+
+### 8.2 Störungen am Zielgerät
 
 | Befund | Prüfung und Entscheidung |
 |---|---|
 | Client wartet auf Inhalt oder Richtlinie | In `PolicyAgent.log`, `CAS.log` und `ContentTransferManager.log` die Richtlinien für Sequenz und Paket vergleichen. Verteilungspunkt, Boundary Group und Quellversion kontrollieren. Auf die bestehende Zuweisung warten. |
 | Hash, Herausgeber oder Release stimmen nicht | Quelle, Manifest, Zertifikatskette und Paketversion abgleichen. Veränderte Pakete sperren. Keine Signaturprüfung abschalten. |
+| Fehler in `Install tools` oder `Stage` | Im ersten Fall die lokale Operations-Revision und Zugriffsrechte kontrollieren. Im zweiten Fall den Empfänger, das Zeitfenster, den Zertifikatsbestand und `certificate-<Generations-ID>.json` prüfen. Bei einem teilweise erfolgten Import keinen Schlüssel auf Verdacht entfernen. |
 | Geplante Aufgabe startet nicht | Stapelanmeldung, lokale Rechte, Gruppenrichtlinien, Aufgabenplanung und Zeitfenster prüfen. Bei unklarem Ausgang nach einer noch laufenden Aufgabe `Hpc-<ID>-<Phase>` suchen. |
 | SQL-Vorprüfung scheitert | FQDN, Zieladresse, TLS-Kette, Domänenlogin, Datenbankbenutzer, Rechte und Bestand in allen sieben Katalogen prüfen. Keine Tabellen löschen. |
 | Fehler im Modellimport oder `Code=-1` | `smsts.log` und Installerprotokolle sichern. Mit dem DBA die sieben Schemata auf Teiländerungen prüfen. Den Installer nicht erneut starten. Im Labor aus frischem Zustand neu bereitstellen. |
@@ -407,16 +513,69 @@ Sichern Sie zusätzlich die DBA-Übergabe, die freigegebene Firewallmatrix, den 
 Die lokalen Statusdateien finden Sie unter `%ProgramData%\HPC-Operations`. Der bei einer Störung vorhandene Worker-Fehlerbeleg nennt Datei, Zeile und Fehlertyp. Der Schutz des Verzeichnisses muss erhalten bleiben.
 
 ```powershell
+$ErrorActionPreference = 'Stop'
 $state = Join-Path $env:ProgramData 'HPC-Operations'
+$id = Read-Host 'Operations-ID aus dem freigegebenen Plan'
+if ($id -cnotmatch '\A[0-9a-f]{32}\z') { throw 'Operations-ID pruefen' }
 Get-ChildItem -LiteralPath $state -Force |
+    Where-Object { $_.Name -like "*$id*" -or $_.Name -eq 'installation.json' } |
     Select-Object Name, LastWriteTime, Length
-Get-Content -LiteralPath (Join-Path $state 'installation.json') -Raw |
-    ConvertFrom-Json | Select-Object Node, Role, Build, Boot, Code
-Get-CimInstance Win32_OperatingSystem | Select-Object LastBootUpTime
+$boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+$boot.ToUniversalTime().Ticks
+foreach ($file in 'installation.json', "$id.restart", "$id.json") {
+    $pathLocal = Join-Path $state $file
+    if (Test-Path -LiteralPath $pathLocal -PathType Leaf) {
+        Get-Content -LiteralPath $pathLocal -Raw -Encoding UTF8 |
+            ConvertFrom-Json | Select-Object Node, Action, Role, Build, Code,
+                BeforeBoot, Boot, Thumbprint, SequenceId, DeploymentId
+    }
+}
 Get-Service CcmExec, Netlogon
 ```
 
-Ein identischer Setup-Aufruf kann einen vorhandenen Erfolg nur nach späterer Bootzeit und erneuter positiver Prüfung übernehmen. Verbrauchte Operations-IDs bleiben gesperrt. Die lokale `installation.json` ist ein Schutz vor einer zweiten Installation. Sie ersetzt weder den MCM-Status noch den vollständigen Betriebsnachweis.
+Die drei Dateien haben unterschiedliche Felder. Ein leeres Anzeigefeld kann deshalb normal sein. `installation.json` beschreibt die Installation des Rechners. `<ID>.restart` enthält `BeforeBoot` erst nach erfolgreicher Ausführungsphase. `<ID>.json` enthält nach abgeschlossener Verifikation beide Zeitpunkte. Die Dateien `<ID>.Execute` und `<ID>.Verify` markieren bereits den **Beginn** einer Phase. Sie belegen keinen Erfolg. Temporäre `.request`-Dateien nicht öffnen oder in Supporttickets übernehmen.
+
+### 8.3 Nach abgebrochenem Setup oder Teiländerungen an SQL
+
+1. **Systeme sichern.** Die MCM-Administration prüft, welche Zuweisungen aktiv oder bereits beim Client angekommen sind. Laufende Setup-, MSI- und Worker-Prozesse auf dem betroffenen Gerät feststellen. Vor einer Wiederherstellung ausschließen, dass eine noch aktive Zuweisung den wiederhergestellten Zustand erneut verändert.
+2. **Umfang klären.** Fehlt `installation.json` auf einem unberührten Server, kann die Vorprüfung bereits vor dem Installerstart abgebrochen sein. Mit dem Protokoll und dem tatsächlichen Dienst- und Rollenbestand abgleichen. `Code=-1` bedeutet, dass der Installerstart reserviert wurde und kein bestätigter Abschluss gespeichert ist. Das ist kein MSI-Rückgabecode. Auch ein Abbruch nach erfolgreicher Installation, aber vor Abschluss der Registry-Prüfung, kann diesen Zustand hinterlassen.
+3. **SQL und Head gemeinsam bewerten.** Bei einem Head-Fehler prüft der DBA alle sieben Kataloge, einschließlich der beiden HA-Kataloge, auf Benutzerobjekte und die Kontrolltabellen aus Abschnitt 4.2. Fehlende oder nur teilweise angelegte Schemata dokumentieren. Keinesfalls einzelne Tabellen löschen, das Vorbereitungsprogramm erneut auf die Instanz anwenden oder `Code` manuell ändern.
+4. **Konsistent wiederherstellen.** Für eine reine Neuinstallation im Labor den Head und den vollständigen vorbereiteten Datenbankbestand gemeinsam auf einen nachweislich zusammengehörigen Stand vor der Installation zurückführen oder isoliert neu bereitstellen. Konten, leere Kataloge, Rechte und TLS gemäß Abschnitt 4 erneut abnehmen. Bei bestehenden Nutzdaten entscheidet der Wiederherstellungsverantwortliche mit dem DBA über ein getestetes Verfahren für den Gesamtbestand. Ein defekter Compute allein rechtfertigt kein Zurücksetzen der Head-Datenbanken.
+5. **Neuen Versuch freigeben.** Den fehlerhaften Vorgang mit Protokollen und Journal archivieren. Die Pakete besitzen keinen automatischen Befehl zum Verwerfen eines offenen Rollouts und keine Funktion zum beliebigen Überspringen fehlerhafter Schritte. Vor einem neuen freigegebenen Versuch müssen alle offenen Zuweisungen, die Sperre des alten Plans, der Maschinenbestand und die Zertifikatsgeneration im Wiederherstellungsverfahren geklärt sein.
+
+Ein späterer, gesondert genehmigter Setup-Auftrag kann einen vorhandenen Erfolg nur bei gleicher Rolle, gleichem Build und derselben Generation nach späterer Bootzeit und erneuter positiver Prüfung übernehmen. Verbrauchte Operations-IDs bleiben gesperrt. Die lokale `installation.json` ersetzt weder den MCM-Status noch den Betriebsnachweis.
+
+### 8.4 Neustart oder Rückmeldung fehlt
+
+**Der Installer hat 0 oder 3010 geliefert.** Prüfen Sie zuerst, ob `<ID>.restart` zu genau dieser Tasksequenz und Bereitstellung gehört. Fehlt der Marker, können Ausführung und lokale Ergebnissicherung auseinandergefallen sein. Keine manuelle Neustartfolge als Ersatz erzeugen. Bei vorhandenem Marker und gleicher Bootzeit ist noch kein Neustart nachgewiesen. Über `smsts.log` den Stand von `Restart Windows` prüfen und MCM die laufende Sequenz fortsetzen lassen.
+
+**Die Bootzeit ist gestiegen.** Vor dem Abschluss des Auftrags wartet `Verify` auf `CcmExec` und versucht bis zu 24-mal im Abstand von fünf Sekunden den sicheren Domänenkanal zu bestätigen. Zeit, DNS, Netlogon und Zugang zur Auftragsfreigabe prüfen. Bei einer fehlgeschlagenen Verifikation Abschnitt 7.1 verwenden. Eine getrennte Tasksequenz mit neuer ID kann den ursprünglichen Neustartmarker nicht verwenden. Ein bereits beanspruchtes `Verify` lässt sich mit derselben Operations-ID ebenfalls nicht erneut starten.
+
+**Das Gerät meldet Erfolg, der Koordinator aber keinen Abschluss.** Lokale Datei `<ID>.json` und den ursprünglichen Beleg unter `<Exchange>\Evidence\<Gerät>\<ID>.json` vergleichen. Der Knoten schreibt die lokale Kopie zuerst. Der Betreiber kann den SHA-256-Wert beider Dateien an den jeweiligen Speicherorten getrennt mit `Get-FileHash` prüfen. Bei vorübergehendem Leseproblem den Zugriff auf das Original wiederherstellen und nach Abschnitt 8.1 fortsetzen. Fehlt das Original, weichen die Dateien ab oder meldet MCM einen Fehler, keine Kopie als Ersatz einstellen. Belege sichern und den Vorgang als ungeklärt behandeln.
+
+### 8.5 Head eingerichtet, Cluster oder Jobs fehlerhaft
+
+Auf HN01 in derselben erhöhten Sitzung wie in Abschnitt 7.1 das tatsächliche Inventar lesen. Der folgende Block verändert keine Knoten. Bei fehlender Topologie kann die letzte Abfrage einen Fehler melden.
+
+```powershell
+if ($env:COMPUTERNAME -ne $c.Head) { throw 'Nur auf dem Head ausfuehren' }
+. "$base\Operations\Cluster.ps1"
+Import-HpcHeadCommands $c
+Get-HpcNode -Scheduler $c.Head |
+    Select-Object NetBiosName, DomainName, ManagementIpAddress,
+        NodeRole, NodeState, HealthState, Template
+Get-HpcClusterProperty -Scheduler $c.Head -Parameter -Name DisableCredentialReuse
+Get-HpcNetworkTopology -Scheduler $c.Head
+```
+
+| Fehlerphase | Diagnose und Freigabegrenze |
+|---|---|
+| `Configure` | Bei fehlender Enterprise-Topologie die eindeutige Netzwerkkarte zur Profiladresse prüfen. Bei abweichender Topologie oder fremdem Installationskonto mit dem Clusterverantwortlichen klären. Keine bestehende Konfiguration überschreiben. Der Scheduler muss laufen, obwohl HN01 für Rechenaufträge offline ist. |
+| `Check` oder `SqlMachine` | Die Bindungsprüfung aus dem [Operations-Handbuch](Betrieb-Operations.md) am betroffenen Gerät verwenden. Bei erfolgreichem Benutzertest und gescheiterter Maschinenprobe gezielt `HN01$`, dessen SQL-Rechte sowie die aktive Dienstverbindung prüfen. |
+| `Join` | Namen, AD-Domäne, Adressen und Vorlagen beider Computes abgleichen. Bei fehlender Management-IP muss der FQDN eindeutig zur Profiladresse auflösen. Eine bereits laufende Vorlagenzuweisung prüfen. Keine doppelte Zuweisung und kein erzwungenes Online-Schalten unbekannter Knoten. |
+| `Job` bis `Sweep` | Die im Scheduler vorhandenen Testjobs nach ID, Zeitpunkt und Ziel abgleichen. Bei Schritt 13 kann der erste Job bereits erfolgreich sein, obwohl der zweite scheitert. `RunAsUser`, Prozessidentität, Platzierung, Exitcodes und Rechenergebnisse kontrollieren. Nur den betroffenen Testauftrag untersuchen, keine fremden Jobs beenden. |
+
+Ein bereits funktionsfähiger Cluster mit unvollständiger Abnahme bleibt für Benutzer gesperrt. Nach dokumentierter Klärung und Abschluss des alten Vorgangs kann bei vollständig eingerichteten, gesunden Knoten ein **neuer** `Validate`-Plan die Betriebsfähigkeit nachweisen. Er richtet keine Topologie ein, nimmt keine fehlenden Computes auf und ergänzt keine historischen Installationsbelege. Für eine durchgängige Erstabnahme gemäß [Lauf 10](Run10.md) ist bei manueller Reparatur ein neuer sauberer Versuch erforderlich.
 
 ## 9. Prüfumfang vor der nächsten Freigabe
 

@@ -1,0 +1,21 @@
+digraph Recovery {
+  graph [rankdir=TB, bgcolor="white", nodesep=0.28, ranksep=0.34, pad=0.07, dpi=185, ordering=out]
+  node [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=12, color="#356078", fontcolor="#12344A", fillcolor="#E9F2F7", margin="0.14,0.10"]
+  edge [color="#365C70", penwidth=1.1, arrowsize=0.65, fontname="DejaVu Sans", fontsize=10, fontcolor="#214C62"]
+  start [label="Rückkehr von B auf A erwogen\nAuftragsannahme sperren und Belege sichern",fillcolor="#10334F",fontcolor="white"]
+  open [label="Ist die Rotation abgeschlossen\nund der Journalpfad frei?"]
+  resume [label="Nur Beobachtung unterbrochen?\nPlan gültig, Auftrag eindeutig,\nkeine Störung am Client?"]
+  sound [label="Überall B aktiv und gültig?\nA auf allen Knoten verfügbar,\nvertrauenswürdig und lange genug gültig?"]
+  observe [label="Gleichen Plan fortsetzen\nund Abschluss neu bewerten", fillcolor="#CAEFE8",color="#257369"]
+  stop [label="Anhalten und Zustand abgleichen\nReparatur oder Restore separat planen", fillcolor="#FCE9D6",color="#A65922"]
+  rollback [label="Neuen Rollback-Plan freigeben\nAktiv B, Ziel A", fillcolor="#CAEFE8",color="#257369"]
+  start -> open
+  open -> resume [label=" Nein"]
+  open -> sound [label=" Ja"]
+  resume -> observe [label=" Ja"]
+  resume -> stop [label=" Nein"]
+  sound -> stop [label=" Nein"]
+  sound -> rollback [label=" Ja"]
+  {rank=same; resume; sound}
+  {rank=same; observe; stop; rollback}
+}
