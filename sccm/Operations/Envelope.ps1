@@ -96,6 +96,27 @@ function Find-HpcTransportCertificate {
     return $found[0]
 }
 
+# Unknown commands, extra properties and any non-empty secret are private by default.
+function Test-HpcPublicOrder($Order) {
+    $fields='Action,Cluster,Expires,Generation,Id,Issued,JobPassword,Node,Pfx,PfxPassword,Previous,Revision,SetupPassword'
+    if (($Order.PSObject.Properties.Name | Sort-Object) -join ',' -cne $fields -or
+        $Order.Action -cnotin 'Test','SqlMachine','Stage' -or $null -ne $Order.Previous -or
+        $Order.Generation -isnot [pscustomobject] -or
+        ($Order.Generation.PSObject.Properties.Name | Sort-Object) -join ',' -cne 'Id,LeafSha256,Name,Source,Thumbprint,Trust' -or
+        ($Order.Action -ceq 'Stage' -and $Order.Generation.Source -cne 'ExistingStore')) { return $false }
+    foreach ($key in 'Pfx','PfxPassword','SetupPassword','JobPassword') {
+        if ($Order.$key -isnot [string] -or $Order.$key.Length) { return $false }
+    }
+    foreach ($key in 'Id','Node','Cluster','Revision','Action') {
+        if ($Order.$key -isnot [string] -or $Order.$key -cnotmatch '^[A-Za-z0-9._-]{1,128}\z') { return $false }
+    }
+    foreach ($key in 'Id','LeafSha256','Name','Source','Thumbprint','Trust') {
+        if ($Order.Generation.$key -isnot [string] -or $Order.Generation.$key -cnotmatch '^[A-Za-z0-9._-]{1,128}\z') { return $false }
+    }
+    return ($Order.Issued -is [long] -or $Order.Issued -is [int]) -and
+        ($Order.Expires -is [long] -or $Order.Expires -is [int])
+}
+
 function Protect-HpcOrder {
     [CmdletBinding()]
     param(
@@ -115,18 +136,26 @@ function Protect-HpcOrder {
         $plain = [Text.Encoding]::UTF8.GetBytes($json)
         $json = $null
         if ($plain.Length -gt 480KB) { throw 'Order too large.' }
-        $content = [Security.Cryptography.Pkcs.ContentInfo]::new($plain)
-        $aes = [Security.Cryptography.Pkcs.AlgorithmIdentifier]::new(
-            [Security.Cryptography.Oid]::new('2.16.840.1.101.3.4.1.42')) # AES-256-CBC
-        $cms = [Security.Cryptography.Pkcs.EnvelopedCms]::new($content,$aes)
-        $cms.Encrypt([Security.Cryptography.Pkcs.CmsRecipient]::new($Recipient))
-        $header = [ordered]@{
-            Format = 'HPC-Order-1'
-            RecipientSha256 = Get-HpcEnvelopeSha256 $Recipient
-            Encrypted = [Convert]::ToBase64String($cms.Encode())
-        } | ConvertTo-Json -Compress
-
-        # Sign the destination and the entire ciphertext. The endpoint must
+        # Classify the exact serialized value, never a caller-provided sensitivity flag.
+        if (Test-HpcPublicOrder (ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($plain)))) {
+            $header = [ordered]@{
+                Format = 'HPC-Signed-1'
+                RecipientSha256 = Get-HpcEnvelopeSha256 $Recipient
+                PublicOrder = [Convert]::ToBase64String($plain)
+            } | ConvertTo-Json -Compress
+        } else {
+            $content = [Security.Cryptography.Pkcs.ContentInfo]::new($plain)
+            $aes = [Security.Cryptography.Pkcs.AlgorithmIdentifier]::new(
+                [Security.Cryptography.Oid]::new('2.16.840.1.101.3.4.1.42')) # AES-256-CBC
+            $cms = [Security.Cryptography.Pkcs.EnvelopedCms]::new($content,$aes)
+            $cms.Encrypt([Security.Cryptography.Pkcs.CmsRecipient]::new($Recipient))
+            $header = [ordered]@{
+                Format = 'HPC-Order-1'
+                RecipientSha256 = Get-HpcEnvelopeSha256 $Recipient
+                Encrypted = [Convert]::ToBase64String($cms.Encode())
+            } | ConvertTo-Json -Compress
+        }
+        # Sign the destination and the entire payload. The endpoint must
         # authenticate this outer layer BEFORE it invokes any private key.
         $signedContent = [Security.Cryptography.Pkcs.ContentInfo]::new([Text.Encoding]::UTF8.GetBytes($header))
         $signed = [Security.Cryptography.Pkcs.SignedCms]::new($signedContent,$false)
@@ -174,22 +203,27 @@ function Unprotect-HpcOrder {
         $utf8 = [Text.UTF8Encoding]::new($false,$true)
         $header = ConvertFrom-Json -InputObject $utf8.GetString($signed.ContentInfo.Content)
         Assert-HpcEnvelopeKey $Recipient Encrypt -RequirePrivate
-        if ($header.Format -cne 'HPC-Order-1' -or
-            $header.RecipientSha256 -cne (Get-HpcEnvelopeSha256 $Recipient)) { throw 'Wrong recipient.' }
-
-        $cms = [Security.Cryptography.Pkcs.EnvelopedCms]::new()
-        $cms.Decode([Convert]::FromBase64String($header.Encrypted))
-        if ($cms.RecipientInfos.Count -ne 1 -or $cms.RecipientInfos[0].Type -ne 'KeyTransport' -or
-            $cms.ContentEncryptionAlgorithm.Oid.Value -ne '2.16.840.1.101.3.4.1.42') {
-            throw 'Unexpected CMS parameters.'
-        }
-        $extra = [Security.Cryptography.X509Certificates.X509Certificate2Collection]::new()
-        $null = $extra.Add($Recipient)
-        $cms.Decrypt($cms.RecipientInfos[0],$extra)
-        $plain = $cms.ContentInfo.Content
+        if ($header.RecipientSha256 -cne (Get-HpcEnvelopeSha256 $Recipient)) { throw 'Wrong recipient.' }
+        if ($header.Format -ceq 'HPC-Signed-1') {
+            $plain = [Convert]::FromBase64String($header.PublicOrder)
+        } elseif ($header.Format -ceq 'HPC-Order-1') {
+            $cms = [Security.Cryptography.Pkcs.EnvelopedCms]::new()
+            $cms.Decode([Convert]::FromBase64String($header.Encrypted))
+            if ($cms.RecipientInfos.Count -ne 1 -or $cms.RecipientInfos[0].Type -ne 'KeyTransport' -or
+                $cms.ContentEncryptionAlgorithm.Oid.Value -ne '2.16.840.1.101.3.4.1.42') {
+                throw 'Unexpected CMS parameters.'
+            }
+            $extra = [Security.Cryptography.X509Certificates.X509Certificate2Collection]::new()
+            $null = $extra.Add($Recipient)
+            $cms.Decrypt($cms.RecipientInfos[0],$extra)
+            $plain = $cms.ContentInfo.Content
+        } else { throw 'Unknown order format.' }
         if ($plain.Length -gt 480KB -or $plain[0] -ne 123) { throw 'Expected an order object.' }
         $order = ConvertFrom-Json -InputObject $utf8.GetString($plain)
         if ($order -isnot [pscustomobject]) { throw 'Missing order.' }
+        if ($header.Format -ceq 'HPC-Signed-1' -and !(Test-HpcPublicOrder $order)) {
+            throw 'Confidential order requires encryption.'
+        }
         return $order
     } catch {
         throw 'CMS order rejected. Check pins, key access, validity and message integrity.'

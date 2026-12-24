@@ -64,7 +64,11 @@ function Install-McmSupport($Request) {
         $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
         Write-McmPinnedBytes $dest ([Convert]::FromBase64String($entry.Value))
     }
-    if ($Request.Node -ceq 'CA01') { return [pscustomobject]@{ready=$true} }
+    if ($Request.Node -ceq 'CA01') {
+        if (!$run10) { throw 'CA transport is restricted to Run 10.' }
+        $transport=Get-GuestTransport @{action='Transport';lab_id=$Request.LabId}
+        return [pscustomobject]@{ready=$true;der=$transport.der}
+    }
     Set-Service seclogon -StartupType Automatic
     Start-Service seclogon
     $answer=@{ready=$true}
@@ -202,7 +206,7 @@ function Get-McmStationArguments($Request) {
     $data=$Request.Payload
     if ($Request.Node -cne 'OPS01' -or $Request.Identity -cne 'HPCLAB\McmAdmin' -or
         $Request.RunId -isnot [string] -or $Request.RunId -cnotmatch '\A[0-9a-f]{32}\z' -or
-        $data.Action -isnot [string] -or $data.Action -cnotin 'Publish','Client','Issue','Dispatch' -or
+        $data.Action -isnot [string] -or $data.Action -cnotin 'Publish','Client','Issue','Dispatch','Update','Uninstall','Restore','VerifyRestore' -or
         $data.ApprovalSha256 -isnot [string] -or $data.ApprovalSha256 -cnotmatch '\A[0-9a-f]{64}\z') {
         throw 'Invalid station request.'
     }

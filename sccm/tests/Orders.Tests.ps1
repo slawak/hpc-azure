@@ -91,6 +91,16 @@ function Test-Plan($Mode,$Active,$Prior,[int]$Expected) {
         $sendKey = $step.Action -eq 'Stage' -and $Active.Source -ne 'ExistingStore'
         $needsSetup = $step.Action -notin 'Stage','Test','SqlMachine'
         $needsJob = $step.Action -in 'Job','Automatic','Multi','Sweep'
+        $cms = [Security.Cryptography.Pkcs.SignedCms]::new()
+        $cms.Decode([Convert]::FromBase64String($envelope))
+        $header = [Text.Encoding]::UTF8.GetString($cms.ContentInfo.Content) | ConvertFrom-Json
+        $private = $sendKey -or $needsSetup -or $needsJob
+        if (($header.Format -ceq 'HPC-Order-1') -ne $private) { throw "Wrong confidentiality for $($step.Action)." }
+        if (!$private) {
+            $unknown=$order.PSObject.Copy()
+            $unknown|Add-Member NoteProperty AdditionalSecret 'test'
+            if (Test-HpcPublicOrder $unknown) { throw 'Unknown payload was declassified.' }
+        }
         $expectedKey = if ($sendKey) { [Convert]::ToBase64String($Active.Pfx) } else { '' }
         $expectedPassword = if ($sendKey) { [Net.NetworkCredential]::new('', $Active.Password).Password } else { '' }
         $setupValue = if ($needsSetup) { $script:setup.GetNetworkCredential().Password } else { '' }
@@ -111,7 +121,7 @@ function Test-Plan($Mode,$Active,$Prior,[int]$Expected) {
         $check.OperationId = [guid]::NewGuid().ToString('N')
         Assert-Rejection { Assert-HpcOrder @check } 'not valid'
     }
-    "PASS $Mode ($($Active.Source)), $Expected actual signed and encrypted orders."
+    "PASS $Mode ($($Active.Source)), $Expected signed orders with payload-dependent encryption."
 }
 
 $cluster = Read-HpcJson "$PSScriptRoot/../examples/Cluster.json"

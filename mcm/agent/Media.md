@@ -2,31 +2,16 @@
 
 ## Freigabe für Lauf 10
 
-Lauf 10 hat zwei eigene Registrierungsvarianten. Beide setzen nach geprüfter Lizenzfreigabe die temporäre SQL-Administration auf SQL01 und das Signieren der vier Pakete mit dem isolierten Laborschlüssel auf OPS01 voraus. Eine ältere Freigabe für den CM01-Signierer oder unsignierte Skripte gilt dafür nicht. Die VM CA01 ist unabhängig von der Codesignatur. Nur eine der folgenden Varianten im WSL-Betreiberterminal vor der Lease ausführen.
+Der [Betreiberprozess für Lauf 10](../../run10/README.md) nimmt ein privates Verzeichnis als Quelle. Dieses darf auf einer eingebundenen Freigabe liegen. Die MCM-Tasksequenz benötigt weder Download noch Zugriff auf den Blobcontainer.
 
-**Download auf den VMs** verwendet die geprüften Bezugsquellen der Variante A für die Site. SQL01 und OPS01 laden das v8364-Vollmedium von Microsoft und prüfen unabhängig voneinander den fest vorgegebenen SHA-256-Wert.
+1. Die vier Verzeichnisse aus Variante B mit den für das isolierte Labor freigegebenen Medien für **SQL Server 2022 Evaluation** und **Configuration Manager 2509 Evaluation** vorbereiten. Die Versions- und Lizenzbedingungen vorab klären. Der Verweis auf SQL Standard im Abschnitt zu Lauf 08 gilt dort für das ältere Profil.
+2. Mit [New-McmArchives.ps1](New-McmArchives.ps1) die Archive und die Datei `blobs.json` ohne URLs erzeugen. Ihre SHA-256-Prüfsumme unabhängig festhalten. Keine extern signierten Skripte und keine Schlüssel hinzufügen.
+3. Das [HPC-Originalmedium](../../research/medium.md) als `Hpc.zip` und die [Microsoft-MSI für PowerShell 7.4.13 x64](https://github.com/PowerShell/PowerShell/releases/tag/v7.4.13) als `Tools.msi` neben die vier ZIPs legen. Beide Prüfsummen sind vorgegeben.
+4. Im WSL-Betreiberterminal die [Vorprüfung](../../run10/README.md#vorprüfung-und-separater-start) ausführen. Für die spätere Bereitstellung einen privaten Container mit den in Variante B beschriebenen Betreiberrechten verwenden. CM01, SQL01, OPS01 und CA01 benötigen HTTPS zum Blob-Endpunkt.
 
-```powershell
-./mcm/agent/Register-McmMedia.ps1 -Run10 -ApproveOps01Signer -VmEvaluation -AcceptLicenseTerms -ApproveTemporarySqlAdmin
-```
+[Media.ps1 im Betreiberbereich](../../run10/operator/Media.ps1) lädt die sechs geprüften Dateien beim Start unter einem neuen Präfix hoch. Die befristeten Lese-URLs gelten für je ein Objekt. Der Agent übergibt sie ausschließlich verschlüsselt an die Ziel-VM. 10A prüft den ZIP- und Baumhash der vier Site-Archive. SQL01 und OPS01 kontrollieren das unveränderte HPC-Archiv. CA01 und OPS01 kontrollieren bei Bedarf Hash und Herstellersignatur des PowerShell-Installers. Ein direkter Download vom Hersteller während der Tasksequenz ist ausgeschlossen.
 
-**Private Blobs** verwenden die vier vorbereiteten Site-Archive aus Variante B sowie das unveränderte [HPC-Vollmedium](../../research/medium.md) als fünftes ZIP. Für Lauf 10 entfällt der Schritt 2 zur externen Signatur. Bei Schritt 3 die Zeilen für `signed.json`, `$scriptJson` und `$bundleHash` auslassen und nur `blobs.json` gegen den separat gesicherten Hash prüfen. Vor der Upload-Schleife das Original unter `$drop/Hpc.zip` bereitstellen und die Liste erweitern.
-
-```powershell
-$blobs.Hpc = @{
-    Sha256 = '30D5949C3994812D93AEFF7DD518F5FB421E9BAF1A375F0CDD901831B32FE04F'
-    Uri = ''
-}
-$names = 'Sql','SqlModule','Site','Prerequisites','Hpc'
-```
-
-Die fünf ZIPs über denselben Upload und dieselbe SAS-Schleife bereitstellen. In Schritt 4 die Restlaufzeit auf beispielsweise elf Stunden setzen. Alle fünf privaten HTTPS-Links müssen bis zehn Stunden nach Lease-Beginn gelten. Bei der erstmaligen Übergabe an den Agenten müssen noch mindestens acht Stunden des Fensters verbleiben. Die Obergrenze von zwölf Stunden pro SAS bleibt bestehen. Statt Schritt 5 die eigene Freigabe für Lauf 10 verwenden.
-
-```powershell
-./mcm/agent/Register-McmMedia.ps1 -Run10 -ApproveOps01Signer -BlobsPath $inputJson -AcceptLicenseTerms -ApproveTemporarySqlAdmin
-```
-
-SQL01 und OPS01 erhalten den Leselink für `Hpc.zip` jeweils in einem eigenen verschlüsselten Umschlag. Der Agent prüft beide Empfangsbelege vor der SQL-Freigabe. Bei der Blob-Variante ist ein Ausweichen auf den öffentlichen HPC-Download ausgeschlossen. Alle Archive müssen in 10A lokal vorliegen. Die separate PowerShell-Installation auf CA01 und OPS01 benötigt Zugriff auf das freigegebene Installationspaket. Spätere HPC-Operationen verwenden den lokalen Bestand.
+Die Quelle bleibt nach Abschluss unverändert. Die Bereinigung löscht nur selbst hochgeladene Objekte mit passendem ETag. Gelöschte oder aufbewahrte Versionen unterliegen den Richtlinien des Speicherkontos. Das Ablaufdatum der SAS bleibt unabhängig vom Laufende.
 
 Die folgenden Abschnitte beschreiben den bisherigen Lauf 08 und die gemeinsamen Schritte für den Medienaufbau.
 

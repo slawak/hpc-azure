@@ -12,7 +12,9 @@ Alle VMs verwenden Windows Server 2025 Datacenter Gen2, Secure Boot, vTPM und be
 
 ## Abweichungen für den kombinierten Lauf 10
 
-Für [Lauf 10](../../sccm/docs/Run10.md) gilt der eigene [Zugriffsablauf](../agent/access/Access.md#lauf-10). Die übrigen Beispiele hier zeigen Lauf 08. Die Gruppen behalten ihre bisherigen Präfixe und erhalten für Lauf 10 zusätzlich den Marker `hpcRun=10`. Terraform, Azure Policy, Quotenprüfung und Agent erwarten dieselbe Topologie.
+Für [Lauf 10](../../sccm/docs/Run10.md) gilt der eigene [Zugriffsablauf](../agent/access/Access.md#lauf-10). Die übrigen Beispiele hier zeigen Lauf 08. Die einzige neu angelegte Gruppe erhält `hpcRun=10`, `hpcCleanup=Agent` und `hpcImageVersion`. Die Vorprüfung ermittelt die verfügbare Version des [Windows-Images in der Region](https://learn.microsoft.com/rest/api/compute/virtual-machine-images/list). Die Lease, Azure Policy und der Terraform-Plan binden diese Version für alle neun VMs. Bestehende Belegung in Sweden Central und neue 28 vCPUs dürfen bei der Vorprüfung zusammen 30 vCPUs nicht überschreiten. Der Test reserviert keine Kapazität für parallele Änderungen am Abonnement.
+
+Die Lease von 48 Stunden begrenzt den Zugang. Sie löst keine Löschung aus. Bei einem fehlgeschlagenen Agentenabbau muss die Aufsicht den [manuellen Notabbau](../agent/access/Access.md#manueller-notabbau) übernehmen. Kosten werden nur geschätzt und dokumentiert. Eine Guthabenabfrage oder Änderung des Ausgabenlimits findet in Lauf 10 nicht statt.
 
 | Zusätzliche Maschine | Adresse | Größe | Aufgabe |
 |---|---|---|---|

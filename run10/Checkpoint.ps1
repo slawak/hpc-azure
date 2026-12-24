@@ -65,6 +65,7 @@ function Copy-Run10PhaseEvidence($Context,$Phase,$Target) {
         foreach ($letter in $Context.Clients.ToCharArray()) { $names+="Client-$letter" }
     }
     if ($Phase -ceq '10E') {
+        $names+='Package-Update','Package-Uninstall','Package-Restore','Package-VerifyRestore'
         foreach ($name in (Get-Run10Trials).Keys) {
             foreach ($kind in 'Proof','Trial','Observation') { $names+="$kind-$name" }
         }
@@ -72,7 +73,7 @@ function Copy-Run10PhaseEvidence($Context,$Phase,$Target) {
     foreach ($name in $names) {
         $file=Get-OperatorPath "$($Context.Results)/$name.json"
         $record=Read-OperatorJson $file
-        if ($Phase -eq '10E') {
+        if ($Phase -eq '10E' -and !$name.StartsWith('Package-')) {
             $kind,$trial=$name.Split('-')
             $approved=Read-OperatorJson "$($Context.Results)/Trial-$trial.json"
             if ($kind -eq 'Proof' -and (Get-FileHash -LiteralPath $file).Hash -ine $approved.hash) { throw 'Changed trial proof.' }
@@ -86,6 +87,19 @@ function Copy-Run10PhaseEvidence($Context,$Phase,$Target) {
     }
 }
 
+function Assert-Run10PackageReply($Result,$RunId,$Action,[switch]$Progress) {
+    if ($Result.ready -isnot [bool] -or !$Result.ready -or $Result.RunId -cne $RunId -or
+        $Result.Action -cne $Action -or $Result.Digest -cnotmatch '^[a-f0-9]{64}\z' -or
+        $Result.Packages -ne 4 -or $Result.Complete -isnot [bool] -or
+        $Result.Assignments -notin (0..8) -or $Result.Complete -ne ($Result.Assignments -eq 8) -or
+        (!$Progress -and !$Result.Complete) -or $Result.Build -cne '6.3.8364.0' -or
+        $Result.Revision -ne 2) { throw "Unconfirmed package lifecycle step $Action." }
+    if ($Result.Complete) {
+        . "$PSScriptRoot/../sccm/ConfigMgr/LifecycleEvidence.ps1"
+        Assert-HpcLifecycleReply $Result
+    }
+}
+
 function Assert-Run10Snapshot($Root,[string]$Phase,$RunId,$Digest) {
     if ($Phase -cnotin '10A','10B','10C','10D','10E' -or $Digest -cnotmatch '^[a-f0-9]{64}\z') { throw 'Invalid phase or digest.' }
     $file=Get-OperatorPath "$Root/Accepted-$Phase.json"
@@ -96,6 +110,25 @@ function Assert-Run10Snapshot($Root,[string]$Phase,$RunId,$Digest) {
     $s=Read-OperatorJson "$Root/$Phase/Summary.json"
     if ($s.Phase -cne $Phase -or $s.RunId -cne $RunId) { throw 'Foreign summary.' }
     if ($Phase -eq '10E') {
+        $packages=@{}
+        $unique=@{}
+        foreach ($action in 'Update','Uninstall','Restore','VerifyRestore') {
+            $result=Read-OperatorJson "$Root/$Phase/Package-$action.json"
+            Assert-Run10PackageReply $result $RunId $action
+            foreach ($item in $result.Details) {
+                $key=$item.PackageId+$item.Revision+$item.SourceVersion
+                if ($packages[$item.Kind] -and $packages[$item.Kind] -cne $key) { throw 'Package drift between lifecycle phases.' }
+                $packages[$item.Kind]=$key
+                foreach ($id in "TS-$($item.Sequence)","AD-$($item.Deployment)") {
+                    if ($unique[$id]) { throw 'Reused lifecycle assignment.' }
+                    $unique[$id]=$true
+                }
+            }
+            foreach ($job in $result.Jobs) {
+                if ($unique["Job-$job"]) { throw 'Reused package verification job.' }
+                $unique["Job-$job"]=$true
+            }
+        }
         foreach ($trial in (Get-Run10Trials).Keys) {
             foreach ($kind in 'Proof','Trial','Observation') {
                 if (!$a.files["$kind-$trial.json"]) { throw 'Missing trial evidence.' }
@@ -133,14 +166,24 @@ function Save-Run10Cursor($Context) {
 }
 
 function Restore-Run10Cursor($Context) {
-    # Never re-enter Apply, a partial directory bootstrap, an open SQL grant or a fault injection.
+    # Never re-enter Apply, an open grant or an ambiguous destructive probe.
     Assert-OperatorPrivate $Context.Record
     $state=Read-OperatorJson $Context.Record
     if ($state.Binding -cne $Context.State.Binding -or $state.Run10Deadline -ne $Context.Manifest.expiresUtc -or
         $state.SqlOpen -isnot [bool] -or $state.SqlOpen -or
-        ($state.Finished -join ',') -cnotin '10A','10A,10B','10A,10B,10C','10A,10B,10C,10D' -or
-        (Get-ChildItem -LiteralPath $Context.Results -Filter 'Request-*.json' | Where-Object Name -NotMatch '^Request-10[A-D]\.json$')) {
+        ($state.Finished -join ',') -cnotin '','10A','10A,10B','10A,10B,10C','10A,10B,10C,10D' -or
+        (Get-ChildItem -LiteralPath $Context.Results -Filter 'Request-*.json' | Where-Object Name -NotMatch '^Request-(10[A-D]|SavePackages|RestorePackages|CheckBaseline)\.json$')) {
         throw 'No safe automatic continuation for this checkpoint.'
+    }
+    if (!$state.Finished.Count) {
+        if ($state['Cursor'] -or $state['Current'] -or $state['PackageSteps'] -or
+            [IO.File]::Exists("$($Context.Results)/Accepted-10A.json")) { throw 'Ambiguous bootstrap cursor.' }
+        $Context.State=$state
+        return
+    }
+    if ($state['PackageSteps']) {
+        $prefix=(@('Update','Uninstall','Restore','VerifyRestore')|Select-Object -First $state.PackageSteps.Count) -join ','
+        if ($state.Finished[-1] -cne '10D' -or ($state.PackageSteps -join ',') -cne $prefix) { throw 'Lifecycle cursor drift.' }
     }
     $c=$state.Cursor
     foreach ($phase in $state.Finished) {

@@ -14,8 +14,8 @@ function New-McmAccessRecord($TenantId,$SubscriptionId,$LeaseId,$Expiry,$TimerGr
         if ($Run10Tags['hpcRun'] -cne '10') { throw 'Expected a Run 10 lease.' }
         $record.run10 = $true
         $record.mediaUntil = [long]$Expiry - 38*3600
-        $record.estimatedHourlyUsd = [decimal]$Run10Tags['hpcHourlyUsd']
-        $record.remainingUsd = [decimal]$Run10Tags['hpcRemainingUsd']
+        $record.imageVersion = $Run10Tags['hpcImageVersion']
+        if (!(Test-McmGroupMode $record $Run10Tags)) { throw 'Invalid Run 10 group marker.' }
     }
     $record.accessEpoch = Get-McmAccessDeadline $record
     $record
@@ -33,13 +33,6 @@ function Get-McmManualContext($Record) {
                 hpcExpiry=[string]$Record.accessEpoch; hpcCleanup='Manual'
             }
         }
-    }
-}
-
-function Assert-McmProbeGroup($Context) {
-    $probe = Invoke-AdminArm GET $Context.Paths.Probe '2022-09-01'
-    if ($probe.id -ine $Context.Paths.Probe -or $probe.properties.provisioningState -ne 'Succeeded') {
-        throw 'Check the existing rg-hpc-test-probe boundary group.'
     }
 }
 
@@ -75,7 +68,7 @@ function Assert-McmAccessRecord($Record,$TenantId,$SubscriptionId,$LeaseId) {
         throw 'Control record belongs to a different or invalid lease.'
     }
     $ids = @($Record.tenantId,$Record.subscriptionId,$Record.lease,$Record.grant,$Record.role,$Record.marker)
-    if (!$Record['manualCleanup']) { $ids += $Record.timerGrant }
+    if (!$Record['manualCleanup'] -and !$Record['run10']) { $ids += $Record.timerGrant }
     if ($Record.principalId) { $ids += $Record.principalId }
     if ($Record.applicationId -or $Record.clientId -or $Record.principalId) {
         $ids += @($Record.applicationId,$Record.clientId)
@@ -92,7 +85,7 @@ function Assert-McmAccessRecord($Record,$TenantId,$SubscriptionId,$LeaseId) {
 function Assert-McmEmptyGroup($Record,$Context) {
     $resources = Invoke-AdminArm GET "$($Context.Paths.Lab)/resources" '2021-04-01'
     $known = @(Get-McmAccessIds $Record)
-    if (!$Record['manualCleanup']) { $known += $Context.Binding.grant }
+    if (!$Record['manualCleanup'] -and !$Record['run10']) { $known += $Context.Binding.grant }
     if ($resources['nextLink'] -or $resources.value -isnot [array] -or
         @($resources.value | Where-Object { !$_.id -or $_.id -notin $known }).Count) {
         throw 'Lab must be empty. Inspect resources before proceeding.'
@@ -100,10 +93,10 @@ function Assert-McmEmptyGroup($Record,$Context) {
 }
 
 function Assert-McmAccessLease($Record,$Context,[switch]$Empty) {
-    if ($Record['manualCleanup']) {
+    if ($Record['manualCleanup'] -or $Record['run10']) {
         $group = Invoke-AdminArm GET $Context.Paths.Lab '2022-09-01'
         Assert-McmGroup $group $Context $Context.Paths.Lab
-        if (!(Test-McmGroupMode $Record $group.tags)) { throw 'Unexpected timer on manual lab.' }
+        if (!(Test-McmGroupMode $Record $group.tags)) { throw 'Unexpected cleanup mode.' }
         Assert-McmProbeGroup $Context
         if ($Empty) { Assert-McmEmptyGroup $Record $Context }
         return
@@ -134,7 +127,7 @@ function New-McmAgentManifest($Record,$Fingerprint) {
     }
     if ($Record['manualCleanup']) { $manifest.manualCleanup = $true }
     if ($Record['run10']) {
-        foreach ($name in 'run10','mediaUntil','estimatedHourlyUsd','remainingUsd') {
+        foreach ($name in 'run10','mediaUntil','imageVersion') {
             $manifest[$name] = $Record[$name]
         }
     }
@@ -286,6 +279,11 @@ function Remove-McmAccess($Record,$Context,$Paths) {
         Remove-AdminObject $Context.Paths.Lab '2022-09-01'
     }
     if ($Record.principalId) { Remove-McmGuard $Record }
+    if ($Record['run10']) {
+        $Record.phase = 'Cleaned'
+        Save-McmControl $Record $Paths
+        return
+    }
     if (Invoke-AdminArm GET $Context.Paths.Control '2022-09-01' -Optional) {
         & "$PSScriptRoot/../../infra/Remove-McmLease.ps1" -LeaseId $Record.lease -SubscriptionId $Record.subscriptionId `
             -TenantId $Record.tenantId -Confirm:$false

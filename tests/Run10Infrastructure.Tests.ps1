@@ -60,6 +60,25 @@ foreach ($failOn in 'DC01/Directory','Restart','OPS01/Member','DC01/Seal') {
     if ($events[-1] -ne 'DC01/Fallback') { throw "No emergency seal for $failOn." }
 }
 
+# CA01 is not domain joined. It still needs a private transport key for the Tools SAS.
+& {
+    . "$PSScriptRoot/../mcm/agent/sandbox/Sandbox.ps1"
+    . "$PSScriptRoot/../mcm/agent/Workflow.ps1"
+    $lab=@{lab_id='hpcmcm08-01234567'}
+    $c=@{Lab=$lab;State=@{Run10Deadline=1;Transport=@{}}}
+    $rsa=[Security.Cryptography.RSA]::Create(2048)
+    $req=[Security.Cryptography.X509Certificates.CertificateRequest]::new(
+        "CN=Transport-$($lab.lab_id)-CA01",$rsa,'SHA256',[Security.Cryptography.RSASignaturePadding]::Pkcs1)
+    $cert=$req.CreateSelfSigned([datetimeoffset]::UtcNow.AddMinutes(-5),[datetimeoffset]::UtcNow.AddDays(1))
+    try {
+        $der=[Convert]::ToBase64String($cert.RawData)
+        function Invoke-McmRemote { @{ready=$true;der=$der} }
+        Invoke-McmBootstrap $c CA01
+        if ($c.State.Transport.CA01.Pin -cne $cert.Thumbprint) { throw 'Unpinned CA01 media target.' }
+        $c.State.Transport.CA01.Pin='F'*40
+        Assert-Blocked { Invoke-McmBootstrap $c CA01 } 'Changed CMS'
+    } finally { $rsa.Dispose();$cert.Dispose() }
+}
 # Build and re-read the real one-shot command from a simulated DC scheduler.
 & {
     . "$PSScriptRoot/../mcm/bootstrap/Join.ps1"
@@ -101,12 +120,14 @@ foreach ($name in 'Site','Sql','SqlModule','Prerequisites') {
     $ctx.Media.Blobs[$name]=@{Sha256='e'*64;TreeSha256='d'*64
         Uri=$ctx.Media.Blobs.Hpc.Uri.Replace('Hpc.zip',"$name.zip")}
 }
+$ctx.Media.Blobs.Tools=@{Sha256='B5C32EC7902748648624F97C70A6D5637D93E9DB4F21F9713868D7933E419EFB'
+    Uri=$ctx.Media.Blobs.Hpc.Uri.Replace('Hpc.zip','Tools.msi')}
 Assert-Run10Media $ctx.Media $ctx.Manifest
 $evaluation=$ctx.Media.Clone()
 $evaluation.Remove('Blobs')
 $evaluation.VmEvaluation=$true
 $evaluation.Recipe=(Get-FileHash "$PSScriptRoot/../mcm/agent/Online.ps1").Hash
-Assert-Run10Media $evaluation $ctx.Manifest
+Assert-Blocked { Assert-Run10Media $evaluation $ctx.Manifest } 'private blobs'
 $evaluation.ApproveOps01Signer=$false
 Assert-Blocked { Assert-Run10Media $evaluation $ctx.Manifest } 'Incomplete'
 $ctx.Media.Blobs.Hpc.Sha256='0'*64

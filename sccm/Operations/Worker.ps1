@@ -48,7 +48,14 @@ try {
         }
         . (Join-Path $request.Content 'Setup\Install.ps1')
         $null = Invoke-HpcNodeCertificate @cert -Action Test
-        $installed = Invoke-HpcSetup @cert -MediaPath (Join-Path $request.Content 'v8364.zip')
+        $recover=[bool]$setup.PSObject.Properties['Maintenance']
+        if ($recover) {
+            $saved=Read-HpcJson "$env:ProgramData\HPC-Lifecycle\Setup-removed.json"
+            if ($order.RestoreRun -cne $setup.Maintenance.RunId -or $saved.RunId -cne $order.RestoreRun -or
+                $saved.Revision -cne $order.Revision -or $saved.Node -ine $order.Node -or
+                $order.Generation.Thumbprint -ine $setup.Maintenance.Thumbprint) { throw 'Wrong recovery authorization.' }
+        } elseif ($order.PSObject.Properties['RestoreRun']) { throw 'Unapproved recovery package.' }
+        $installed = Invoke-HpcSetup @cert -Reinstall:$recover -MediaPath (Join-Path $request.Content 'v8364.zip')
         $result.Code = $installed.Code
     } else {
         $health = Invoke-HpcHealth -Cluster $cluster -VerifySql:$isHead

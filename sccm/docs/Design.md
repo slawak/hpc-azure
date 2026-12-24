@@ -30,7 +30,7 @@ Die Pfeile zeigen die logische Übergabe. Sie ersetzen keine Firewallmatrix. MP 
 | Konsole zum Provider | Das ConfigurationManager-Modul veröffentlicht Pakete und Tasksequenzen. Über den SMS Provider liest der Controller parallel die tatsächlichen Mitglieder, Versionen und Rückmeldungen. |
 | MCM zu Clients | Das operative Ziel ist genau ein Gerät je Bereitstellung. Alle Inhalte müssen vor Beginn lokal vorliegen. Die Clientsequenz enthält Revision und Phase. Für Aufträge des Clusters kommt die Operations-ID hinzu. |
 | CL01 zum Head | Ein normales Benutzerkonto reicht Jobs ein. CL01 benötigt keine Verbindung zu den Computes, zum Auftragsverzeichnis oder zur SQL-Instanz. |
-| OPS01 und Clusterknoten zum Dateiserver | Der Betreiber schreibt signierte, verschlüsselte Aufträge. Jedes Computerkonto liest nur seine Aufträge und schreibt in den eigenen Belegordner. |
+| OPS01 und Clusterknoten zum Dateiserver | Der Betreiber schreibt signierte und bei vertraulichen Inhalten verschlüsselte Aufträge. Jedes Computerkonto liest nur seine Aufträge und schreibt in den eigenen Belegordner. |
 | HPC untereinander | Der Scheduler auf dem Head steuert die Computes. Die beteiligten Dienste prüfen das gemeinsame HPC-Zertifikat und die Namensbindung. |
 | Head zu SQL | Integrierte Windows-Anmeldung und überprüftes TLS. Die Computes müssen beim Verbindungsversuch zum SQL-Port scheitern. |
 

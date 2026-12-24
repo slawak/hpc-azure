@@ -8,9 +8,10 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot/../sccm/Common.ps1"
 . "$PSScriptRoot/../sccm/ConfigMgr/Plan.ps1"
 . "$PSScriptRoot/../run10/Controller.ps1"
+. "$PSScriptRoot/Run10PackageFixture.ps1"
 $now=[datetimeoffset]::UtcNow.ToUnixTimeSeconds()
 $m=@{run10=$true;expiresUnix=$now+172800;expiresUtc=$now+171900;mediaUntil=$now+36000
-    estimatedHourlyUsd=2;remainingUsd=110;runId=('c'*32);labId='hpcmcm08-01234567'}
+    imageVersion='26100.1234.250101';timerGrant=$null;runId=('c'*32);labId='hpcmcm08-01234567'}
 Assert-Run10Budget $m 10A $now
 foreach ($minutes in 119,120,121,209) {
     Assert-Blocked { Assert-Run10Budget $m 10E ($m.expiresUtc-$minutes*60) -Step } 'fit'
@@ -20,8 +21,7 @@ Assert-Blocked { Assert-Run10Budget $m 10A ($now+5*3600) } 'fit'
 Assert-Blocked { Assert-Run10Budget $m 10D ($now+32*3600) } 'fit'
 Assert-Blocked { Assert-Run10Budget $m 10E ($now+46*3600) -Step } 'fit'
 Assert-Blocked { Assert-Run10Budget ($m+@{manualCleanup=$true}) 10A } 'timed'
-$bad=$m.Clone();$bad.remainingUsd=50
-Assert-Blocked { Assert-Run10Budget $bad 10A } 'cost'
+Assert-Run10Budget $m 10A # No billing inputs required.
 $site=@(Get-McmSiteSchedule -Run10)
 if ('CL01/Client' -notin $site -or 'OPS01/Bootstrap' -notin $site -or 'CM01/Package' -in $site -or
     $site[-1] -ne 'CM01/Validate' -or ($site | Sort-Object -Unique).Count -ne $site.Count) { throw 'Site schedule.' }
@@ -87,6 +87,10 @@ function Invoke-McmRemote($Context,$Node,$Action,$Payload) {
     if ($Payload.Action -in 'Client','Publish') {
         $events.Add($Payload.Action)
         return @{ready=$true;Digest='a'*64}
+    }
+    if ($Payload.Action -in 'Update','Uninstall','Restore','VerifyRestore') {
+        $events.Add($Payload.Action)
+        return New-TestRun10PackageReply $m.runId $Payload.Action
     }
     $i=$Payload.Number
     if ($Payload.Action -eq 'Issue') {
@@ -164,7 +168,8 @@ try {
 } finally { [IO.Directory]::Delete($ctx.Results,$true) }
 $ctx.Results='fake'
 if (($events -like 'Archived-*').Count -ne 13 -or ($events -like 'First-*').Count -ne 3 -or $counts.operations -ne 164 -or $ctx.Jobs.Count -ne 65 -or $ctx.Clients -cne 'BCDE' -or $ctx.ClientTasks -ne 172 -or
-    ($events -like 'Snapshot-*').Count -ne 5 -or ($events -like 'Trial-*').Count -ne 13 -or
+    ($events -like 'Snapshot-*').Count -ne 5 -or ($events -like 'Trial-*').Count -ne 12 -or
+    ($events -join ',') -cnotlike '*,Snapshot-10D,Boundary,Update,Uninstall,Restore,VerifyRestore,Trial-BadPfx,*' -or
     $events[-1] -cne 'Snapshot-10E') { throw 'Run 10 counts or ordering.' }
 if (($events -join ',') -cnotlike '*,Share-Open,Share-Seal,Share-Exchange,Probe-CL01,Probe-HN01,Snapshot-10A,*') {
     throw 'Invalid provisioning sequence.'
@@ -185,10 +190,10 @@ function Invoke-McmTerraform($Paths,$Manifest,$Action) {
     if ($Action -eq 'Apply') { throw 'Interrupted apply.' }
 }
 $events.Clear()
-Assert-Blocked { Invoke-Run10Lab @{Work='fake';Media='fake'} $m } 'Interrupted apply'
+Assert-Blocked { Invoke-Run10Lab @{Work='fake';Media='fake';Handoff='fake'} $m } 'Interrupted apply'
 if (($events -join ',') -cne 'Plan,Apply,Boundary,Destroy') { throw 'Missing controlled teardown after failure.' }
 $events.Clear()
 function Get-Run10Integration { throw 'Missing approved integration.' }
-Assert-Blocked { Invoke-Run10Lab @{Work='fake';Media='fake'} $m } 'approved integration'
+Assert-Blocked { Invoke-Run10Lab @{Work='fake';Media='fake';Handoff='fake'} $m } 'approved integration'
 if ($events.Count) { throw 'Terraform started despite missing prerequisites.' }
-'PASS 10A-E, 13 compiled plans, 164 steps, four client gates, 65 jobs, 13 fault gates, budget and teardown.'
+'PASS 10A-E, 13 compiled plans, 164 steps, four client gates, 65 jobs, 12 fault gates, package lifecycle, deadlines and teardown.'

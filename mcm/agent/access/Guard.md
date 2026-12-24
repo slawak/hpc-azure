@@ -4,6 +4,10 @@ Der Betreiber gibt dem Agenten für `McmStandard24` genau eine frisch markierte 
 
 **Das Labor ist vollständig unter Kontrolle des Agenten.** Managed Run Command erlaubt administrative Skripte auf allen sieben VMs, einschließlich DC01, CA01 und CM01. Deshalb gehören ausschließlich kurzlebige Testdaten, Schlüssel und Konten in dieses Labor. Keine Vertrauensstellung, Produktionszertifikate oder Verbindung zu anderen Netzen einrichten.
 
+## Unterschiede in Lauf 10
+
+Für [Lauf 10](Access.md#lauf-10) bleiben die 36 Aktionen der Standardrolle unverändert. Die Richtlinie bindet zusätzlich die ermittelte Image-Version und die beiden D2s-v5-VMs CL01 und OPS01. Die erlaubten neun Namen und VM-Größen ergeben 28 vCPUs. Die Netzprüfung erwartet 23 Regeln. Der Betreiber prüft die bestehende Gruppe `rg-hpc-test-probe` als Negativziel. Die Laborgruppe trägt `hpcRun=10` und `hpcCleanup=Agent`. Der Agent baut Arbeitsressourcen selbst ab. Bei seinem Ausfall muss die Aufsicht manuell eingreifen. Es gibt keine Steuergruppe und keinen Timer. Die folgenden Abschnitte beschreiben den Ablauf für Lauf 08.
+
 ## 1. Was Azure durchsetzt
 
 Die [benutzerdefinierte Rolle](https://learn.microsoft.com/azure/role-based-access-control/custom-roles-rest) und die Policy werden im Abonnement definiert. Die Rolle ist nur für `rg-hpcmcm08-<acht Zeichen der Lease-ID>` zuweisbar. Der Betreiber weist beide Objekte nur dieser Gruppe zu. Jede neue Lease erhält eigene Objekt-IDs.

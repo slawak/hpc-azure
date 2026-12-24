@@ -158,6 +158,7 @@ try {
         }
         if ($Machine) { Assert-Case ($Query.Contains("'ALTER'),-1) <> 0")) 'machine permission check' }
         Assert-Case ($Query.Contains('OBJECT_ID')) 'expected schema'
+        if ($mock['MissingSchema'] -eq $Database) { return 0 }
         return 1
     }
     function Invoke-SetupCase([string]$StateRoot=$root) {
@@ -271,6 +272,20 @@ try {
     Assert-Case ($mock.Starts -eq 4 -and $mock.Queries[-1] -eq 'HPCHAStorage' -and
         !(Test-Path -LiteralPath (Join-Path $headRoot 'installation.json'))) 'partial schema blocks new head'
     'PASS failed head MSI, blocked replay, partial SQL state on replacement head.'
+    $G | Add-Member Source 'ExistingStore'
+    $restore=@{Cluster=$C;Generation=$G;MediaPath=$zip;StateRoot=$headRoot;Reinstall=$true}
+    Expect-Failure { Invoke-HpcSetup @restore } '*recovery target*'
+    $C.Domain='hpc.test'
+    $mock.MissingSchema='HPCScheduler'
+    $mock.Code=0
+    Expect-Failure { Invoke-HpcSetup @restore } '*Recovery database absent*'
+    Assert-Case ($mock.Starts -eq 4) 'no destructive fresh install fallback'
+    $mock.MissingSchema=''
+    $mock.Queries=@()
+    $headArgs+='-KeepData'
+    $recovery=Invoke-HpcSetup @restore
+    Assert-Case ($recovery.Code -eq 0 -and !$recovery.Reused -and $mock.Starts -eq 5 -and $mock.Queries.Count -eq 7) 'reinstall'
+    'PASS recovery requires isolated existing store and all seven populated catalogs. Head setup preserves data.'
 } finally {
     $env:COMPUTERNAME=$original
     Remove-Item -LiteralPath $root -Recurse -Force

@@ -231,6 +231,9 @@ function Assert-HpcSequenceSteps {
             } elseif ($step.ScriptName -ceq 'Invoke-Client.ps1' -and
                 $step.Arguments -cmatch '^-Revision [0-9a-f]{64} -Phase (Execute|Verify)\z') {
                 'Client' + $Matches[1]
+            } elseif ($step.ScriptName -ceq 'Invoke-Lifecycle.ps1' -and
+                $step.Arguments -cmatch '^-Revision [0-9a-f]{64} -Phase (Update|Remove|Removed|VerifyRestore|RemoveTools)\z') {
+                'Package' + $Matches[1]
             } else {
                 throw 'Unapproved script or arguments.'
             }
@@ -239,14 +242,15 @@ function Assert-HpcSequenceSteps {
     $pattern = $phases -join ' '
     # Keep the optional Client sequence separate from all cluster sequences.
     # A new stand-alone Verify assignment could not own the original boot marker.
-    $allowed = 'Install','Execute Restart Verify','ClientExecute ClientRestart ClientVerify'
+    $allowed = 'Install','Execute Restart Verify','ClientExecute ClientRestart ClientVerify',
+        'PackageUpdate','PackageRemove Restart PackageRemoved','PackageRemoveTools','PackageVerifyRestore'
     if ($pattern -cnotin $allowed -or
         @($Steps.Name | Sort-Object -Unique).Count -ne $Steps.Count) {
         throw 'Invalid task sequence order or duplicate step name.'
     }
     # Reboot must end in verification of exactly the same package and operation.
     if ($Steps.Count -eq 3 -and ($Steps[-3].PackageId -cne $Steps[-1].PackageId -or
-        ($Steps[-3].Arguments -creplace ' Execute\z',' Verify') -cne $Steps[-1].Arguments)) {
+        ($Steps[-3].Arguments -creplace ' Execute\z',' Verify' -creplace ' Remove\z',' Removed') -cne $Steps[-1].Arguments)) {
         throw 'Verification and execution do not match.'
     }
 }

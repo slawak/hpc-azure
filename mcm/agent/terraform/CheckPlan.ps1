@@ -13,8 +13,13 @@ function Get-McmTfTopology($Manifest) {
     $compute = "$scope/providers/Microsoft.Compute"
     $ips = @{DC01=4; CA01=5; CM01=6; SQL01=7; HN01=10; CN01=11; CN02=12}
     $run10 = [bool]$Manifest['run10']
+    $image = 'latest'
     $extraPasswords = @()
     if ($run10) {
+        if ($Manifest['imageVersion'] -isnot [string] -or $Manifest.imageVersion -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') {
+            throw 'Run 10 requires a fixed image version.'
+        }
+        $image = $Manifest.imageVersion
         $ips.CL01=8
         $ips.OPS01=9
         $extraPasswords = @('hpcsubmit','hpcdenied')
@@ -54,7 +59,7 @@ function Get-McmTfTopology($Manifest) {
     $passwords = foreach ($key in (@($ips.Keys) + $extraPasswords + 'dsrm','join','job','pfx','setup','mcm_join','mcm_admin')) {
         'random_password.lab["{0}"]' -f $key
     }
-    @{Scope=$scope;Run10=$run10;Ids=$ids;Links=$links;Nodes=$nodes;Passwords=@($passwords)}
+    @{Scope=$scope;Run10=$run10;Image=$image;Ids=$ids;Links=$links;Nodes=$nodes;Passwords=@($passwords)}
 }
 
 # The same checks cover Terraform's snake_case and ARM's camelCase representations.
@@ -143,7 +148,7 @@ function Assert-McmTfCreate($Address,$Values,$Topology) {
                 $v.admin_username -cne 'hpclabadmin' -or !$v.provision_vm_agent -or $v['custom_data'] -or $v['user_data'] -or
                 $os.name -cne "os-$($node.Name)" -or $os.disk_size_gb -ne $node.Capacity -or $os.storage_account_type -ne 'StandardSSD_LRS' -or
                 $image.publisher -ne 'MicrosoftWindowsServer' -or $image.offer -ne 'WindowsServer' -or $image.sku -ne '2025-datacenter-g2' -or
-                $image.version -ne 'latest' -or ($v['network_interface_ids'] -and ($v.network_interface_ids -join ',') -ne $node.Nic)) {
+                $image.version -cne $Topology.Image -or ($v['network_interface_ids'] -and ($v.network_interface_ids -join ',') -ne $node.Nic)) {
                 throw "Unexpected VM profile $name."
             }
         }
@@ -181,7 +186,7 @@ function Assert-McmTfPlan($Plan,$Manifest,[switch]$Destroy) {
         $Plan.variables.subscription_id.value -ine $Manifest.subscriptionId -or
         $Plan.variables.resource_group_name.value -cne $Manifest.resourceGroup -or
         $Plan.variables.run10.value -isnot [bool] -or $Plan.variables.run10.value -ne $topology.Run10 -or
-        $Plan.variables.enable_bastion.value -ne $false -or $Plan.variables.image_version.value -cne 'latest') {
+        $Plan.variables.enable_bastion.value -ne $false -or $Plan.variables.image_version.value -cne $topology.Image) {
         throw 'Invalid Terraform plan or scope.'
     }
     $allowed = @($topology.Ids.Keys) + @($topology.Links.Keys) + $topology.Passwords

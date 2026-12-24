@@ -1,6 +1,8 @@
 # Lauf 08 mit dem Sandbox-Agenten
 
-Für [Lauf 10 mit neun VMs](../../run10/README.md) gelten eine eigene Lease und der Einstieg `-Action Run10`. Die folgenden Schritte betreffen den früheren Lauf 08.
+Für [Lauf 10 mit neun VMs](../../run10/README.md) gelten eine eigene Lease und der Einstieg `-Action Run10`. Der Agent baut das Labor nach der Abnahme ab. **Ein unabhängiger Timer existiert in diesem Profil nicht.** Scheitert der Abbau, muss die Aufsicht über den [manuellen Notabbau](access/Access.md#manueller-notabbau) eingreifen. Die [Einzelbefehle für Lauf 10](access/Access.md#lauf-10) beschreiben den Ablauf von der Vorprüfung bis zur Bereinigung.
+
+Die folgenden Schritte betreffen den früheren Lauf 08.
 
 Der Agent baut ein neues Azure-Labor mit sieben Windows-Servern auf. Configuration Manager (MCM) verteilt HPC Pack 2019 Update 3, Build 8364. Die Aufgabe ist erfüllt, wenn beide Compute-Knoten mit zwei Generationen von CA-Zertifikaten Jobs ausführen, die Nachweise geprüft sind und der Betreiber den Abbau bestätigt hat.
 

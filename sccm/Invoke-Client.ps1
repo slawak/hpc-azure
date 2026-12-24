@@ -19,6 +19,7 @@ try {
     if ($manifest.Kind -cne 'Client' -or $manifest.Operations -cne '') { throw 'WrongClientManifest' }
     . "$PSScriptRoot\Client\Profile.ps1"
     $files = @(Get-HpcClientPackageFiles)
+    if ($manifest.PSObject.Properties['Maintenance']) { $files += @('Invoke-Lifecycle.ps1','Lifecycle.ps1') }
     if ($manifest.Files.Count -ne $files.Count -or @($files | Where-Object { $_ -cnotin $manifest.Files.Path }).Count) {
         throw 'WrongClientManifest'
     }

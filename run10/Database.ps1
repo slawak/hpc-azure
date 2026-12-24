@@ -16,7 +16,6 @@ function Invoke-Run10DatabaseGuest($Request) {
         $source=Read-GuestEnvelope $Request.Payload.Envelope $Request.Payload.Recipient
         if ($source.RunId -cne $Request.RunId -or $source.Node -cne $Request.Node) { throw 'Wrong media recipient.' }
         $uri=switch -CaseSensitive ($source.Mode) {
-            Evaluation { 'https://download.microsoft.com/download/382cfed8-60e9-49d3-b98f-56e7d7da7dca/HPCPack2019Update3-Full-v8364.zip' }
             Blob {
                 if ($source.Uri -cnotmatch '^https://[a-z0-9]{3,24}\.blob\.core\.windows\.net/' -or
                     $source.Sha256 -ine $pin) { throw 'Unapproved HPC archive.' }
@@ -42,12 +41,8 @@ function Initialize-Run10Databases($Context) {
     }
     Assert-Run10Media $Context.Media $Context.Manifest
     foreach ($node in 'SQL01','OPS01') {
-        $source=@{RunId=$Context.Manifest.runId;Node=$node;Mode='Evaluation'}
-        if (!$Context.Media.VmEvaluation) {
-            $source.Mode='Blob'
-            $source.Uri=$Context.Media.Blobs.Hpc.Uri
-            $source.Sha256=$Context.Media.Blobs.Hpc.Sha256
-        }
+        $source=@{RunId=$Context.Manifest.runId;Node=$node;Mode='Blob'
+            Uri=$Context.Media.Blobs.Hpc.Uri;Sha256=$Context.Media.Blobs.Hpc.Sha256}
         $receipt=Invoke-McmRemote $Context $node Run10SqlMedia $source
         Assert-McmOk $receipt
         if ($receipt.node -cne $node -or $receipt.sha256 -ine '30D5949C3994812D93AEFF7DD518F5FB421E9BAF1A375F0CDD901831B32FE04F') {

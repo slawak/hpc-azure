@@ -22,7 +22,7 @@ variable "image_version" {
 }
 
 variable "resource_group_name" {
-  description = "Fresh group created and protected by the operator's Run 08 expiry workflow."
+  description = "Fresh group created by the operator for the selected lease profile."
   type        = string
   nullable    = false
 
@@ -40,7 +40,7 @@ variable "enable_bastion" {
 }
 
 variable "run10" {
-  description = "Use only with the nine-machine, timed Run 10 operator lease."
+  description = "Use only for a nine-machine Run 10 lease with supervised agent cleanup."
   type        = bool
   default     = false
   nullable    = false

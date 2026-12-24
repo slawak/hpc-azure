@@ -6,6 +6,8 @@ param(
     [Parameter(Mandatory,ParameterSetName='Client')][string]$ClientPath,
     [string]$MediaPath, [string]$OutputDirectory,
     [string]$SigningThumbprint, [string]$TimeStampServer,
+    # Set only for the second build of the isolated, explicitly approved lab.
+    [pscustomobject]$Maintenance,
     [switch]$CheckOnly
 )
 Set-StrictMode -Version Latest
@@ -44,6 +46,17 @@ if ($clientOnly) {
         Setup=@($common,'Media.ps1','Invoke-Step.ps1','Setup/Install.ps1')
         Management=@($common,'Install-Tools.ps1','Operations/Certificate.ps1','Operations/Envelope.ps1',
             'Management/Hpc.Pki.ps1','Management/Orders.ps1','ConfigMgr/Provider.ps1','ConfigMgr/Publish.ps1','ConfigMgr/Plan.ps1','ConfigMgr/Receipt.ps1','ConfigMgr/Rollout.ps1')
+    }
+}
+if ($Maintenance) {
+    if ($Maintenance.RunId -cnotmatch '^[a-f0-9]{32}\z' -or
+        $Maintenance.Thumbprint -notmatch '^[a-f0-9]{40}\z' -or
+        $Maintenance.Expires -isnot [long] -and $Maintenance.Expires -isnot [int] -or
+        $Maintenance.Expires -le [datetimeoffset]::UtcNow.ToUnixTimeSeconds() -or
+        $cluster.Domain -ine 'hpc.test' -or $cluster.Name -cne 'HPC8364') { throw 'Invalid maintenance profile.' }
+    foreach ($kind in @($files.Keys)) {
+        if ($Maintenance.Previous.$kind.Revision -cnotmatch '^[a-f0-9]{64}\z') { throw 'Missing predecessor.' }
+        $files[$kind] += @('Invoke-Lifecycle.ps1','Lifecycle.ps1')
     }
 }
 $inputs = @($files.Values | ForEach-Object { $_ })
@@ -98,7 +111,14 @@ foreach ($kind in $files.Keys) {
     Write-HpcOnce "$out/$config" $cluster
     $entries += @{Path=$config;Hash=Get-HpcDigest "$out/$config"}
     $ops = if ($kind -in 'Operations','Client') { '' } else { $release.Operations.Revision }
-    Write-HpcOnce "$out/Manifest.json" @{Id=$release.Id;Kind=$kind;Operations=$ops;Files=$entries}
+    $manifest=[ordered]@{Id=$release.Id;Kind=$kind;Operations=$ops;Files=$entries}
+    if ($Maintenance) {
+        $manifest.Maintenance=[ordered]@{
+            Revision=2; RunId=$Maintenance.RunId; Expires=$Maintenance.Expires
+            Previous=$Maintenance.Previous.$kind.Revision; Thumbprint=$Maintenance.Thumbprint
+        }
+    }
+    Write-HpcOnce "$out/Manifest.json" $manifest
     $rev = Get-HpcDigest "$out/Manifest.json"
     $null = Confirm-HpcContent $out $rev
     $release[$kind]=@{Revision=$rev}
@@ -114,6 +134,15 @@ if ($clientOnly) {
 }
 Write-HpcOnce "$dest/Release.json" $release
 $result = [ordered]@{Id=$release.Id;Path=$dest;ReleaseSha256=Get-HpcDigest "$dest/Release.json"}
+# Authenticate the complete list of manifest hashes separately from each
+# package. Never evaluate this detached approval as code.
+$approval = "$dest/ReleaseApproval.ps1"
+[IO.File]::WriteAllText($approval,("# Release SHA256 " + $result.ReleaseSha256),[Text.Encoding]::Unicode)
+$params = @{FilePath=$approval;Certificate=$signer;HashAlgorithm='SHA256'}
+if ($TimeStampServer) { $params.TimeStampServer=$TimeStampServer }
+$sig = Set-AuthenticodeSignature @params
+if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $SigningThumbprint -or
+    ($TimeStampServer -and !$sig.TimeStamperCertificate)) { throw 'Invalid release manifest signature.' }
 if ($clientOnly) {
     $result.UserCheckSha256 = $kitHash
     $result.ProfileSha256 = Get-HpcDigest "$dest/Client/Client.json"

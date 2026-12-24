@@ -1,93 +1,121 @@
 # Lauf 10 · gemeinsame Funktionsabnahme
 
-Lauf 10 bündelt die früheren Läufe 10 und 11. Die funktionale Abnahme verwendet einen Head und zwei Computes. Last und Skalierung bleiben der späteren Umgebung vor Ort vorbehalten. Lauf 12 entfällt.
+Lauf 10 bündelt die funktionalen Prüfungen im selben Labor. Erst nach bestandener Abnahme darf der geprüfte Stand in main. Lauf 11 ist nur bei offenen Befunden und nach separater Freigabe vorgesehen. Lauf 12 entfällt. Leistung, Last und Skalierung bleiben vor Ort.
 
-**Umfang und Voraussetzung.** Die [Laborintegration](LabIntegration.ps1) richtet die neun VMs mit einer eigenen kurzlebigen Labor-CA ein. Unternehmens-CA, externe Aussteller und produktive Verzeichnisse sind ausgeschlossen. Vor der Bereitstellung müssen Medien, Budget, isolierte Wiederherstellungsstände und der unabhängige Prüfstand für 10E freigegeben sein. Der Treiber dieses separaten Prüfstands ist standortspezifisch. Der Simulator aus den Tests ist keine gültige Abnahme. Eine reale Windows- und Azure-Abnahme steht aus.
+**Die Veröffentlichung des RC startet kein Labor.** Der [Betreiberprozess](operator/Invoke-Run10Operator.ps1) trennt Vorprüfung und Start. Aufsicht bis zur bestätigten Bereinigung sicherstellen. **Es gibt keinen unabhängigen Lösch-Timer.** Die feste Lease begrenzt den Zugang. Verbliebene Azure-Ressourcen verursachen danach weiterhin Kosten. Einen eigenen Test des Agentenausfalls gibt es nicht.
 
-| Phase | Automatischer Ablauf | Zeitansatz |
-|---|---|---:|
-| 10A | Inventar, AD, Site H08 mit sechs verwalteten Clients, SQL-TLS und sieben leere Datenbanken. OPS01, CA01, fünf signierte Anträge einschließlich Sperrprobe, Paketbau und Anmeldeprüfung. | 4–6 h |
-| 10B | Drei Serverpakete veröffentlichen, A installieren, B aktivieren, auf dasselbe A zurückwechseln, B erneut aktivieren. Pläne 01–05. | 6–8 h |
-| 10C | Clientpaket einmal installieren, B prüfen, laborinternes PFX C importieren, aktivieren und prüfen. Pläne 06–08. | 4–6 h |
-| 10D | CSR-Verfahren D und vorinstalliertes E samt CL01 prüfen. A kontrolliert stilllegen und alle Belege gegenprüfen. Pläne 09–13. | 4–6 h |
-| 10E | 13 isolierte Fehlerproben, Originalprotokolle und Abbau. | 5–8 h |
+## Freigegebener Umfang
 
-Das Planungsziel beträgt 36 Stunden mit Abbau. Der [zeitgebundene Zugang](../mcm/agent/access/Access.md#lauf-10) endet nach 47 Stunden und 45 Minuten. Die letzte Arbeitsfrist liegt zwei Stunden davor. Ein neuer 90-Minuten-Schritt braucht mindestens 210 Minuten Restzugang. Das zehnstündige Medienfenster muss beim Start von 10A noch sechs Stunden abdecken. Die unabhängige Löschung wird nach 48 Stunden fällig. Azure kann bis zum Abschluss länger brauchen. Der Agent kann weder den Timer ändern noch den Zugang verlängern.
-
-Vor der Freigabe den Gesamtstundensatz für die neun VMs mit 28 vCPUs einschließlich Datenträgern und Netzwerk prüfen. Der Zugang setzt die Deckung von 48,5 Stunden zuzüglich 10 Prozent Reserve voraus. Den zusätzlichen Prüfstand separat kalkulieren. Die Rechnung verwendet die bestätigten Eingaben und liest keine Abrechnung aus Azure.
-
-## Vor dem Start
-
-1. [Geprüfte Quellen](../docs/Releases.md) auspacken. [Sandbox und Provider](../mcm/agent/sandbox/Sandbox.md) einrichten. [Medien](../mcm/agent/Media.md) ausdrücklich mit `-Run10 -ApproveOps01Signer` registrieren. Die Blob-Variante verlangt zusätzlich das vollständige freigegebene v8364-ZIP für SQL01 und OPS01.
-2. In einem Betreiberterminal den [Zugang bis einschließlich Audit](../mcm/agent/access/Access.md#lauf-10) vorbereiten. Nur die geprüfte Fassung der Laborintegration über den freigegebenen SHA-256-Wert bestätigen. Alternativ nimmt `-ModulePath` einen eigens geprüften Adapter außerhalb des Arbeitsbaums an.
-3. Den unabhängigen Beobachter mit dem privaten, vorab geprüften Treiber starten. Das Terminal bis zum Ende von 10E aktiv halten. Die beiden Hashes stammen aus der jeweiligen Freigabe.
-
-```powershell
-./run10/Register-Run10Integration.ps1 -ModuleSha256 $approvedDigest `
-    -ConfirmLab $issued.LabId -RetireSelfSignedA -IsolatedFailureTests -DestroyOnExit
-./run10/Watch-Run10Evidence.ps1 -FixtureModule $privateFixtureModule `
-    -FixtureSha256 $approvedFixtureDigest -ConfirmLab $issued.LabId
-```
-
-Nach der Bereitschaftsmeldung im schreibgeschützten Übergabeverzeichnis den Agenten mit den Variablen aus der Sandbox-Anleitung starten.
-
-```powershell
-codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Check
-codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Run10 -ConfirmLab $issued.LabId
-```
-
-## Standortanbindung
-
-Die [Laborintegration](LabIntegration.ps1) wird als `Run10.psm1` mit Bindung an Lauf, Labor und Prüfsumme veröffentlicht. `Test-Run10Dependencies` kontrolliert vor Plan und Apply die Quellen und die unabhängige Bereitschaft. `Initialize-Run10Dependencies` nutzt ausschließlich festgelegte Gastaktionen. [LabGuest.ps1](LabGuest.ps1) prüft den Microsoft-Installer von PowerShell 7 auf CA01 und OPS01, setzt die passende Site-Konsole über CM01 auf und erzeugt auf OPS01 getrennte lokale Schlüssel für Code, Auftrag und verschlüsselte Übergabe. Das Labor benötigt Zugriff auf den [freigegebenen PowerShell-Installer](https://github.com/PowerShell/PowerShell/releases/tag/v7.4.13) und den [Konsoleninstaller](https://learn.microsoft.com/en-us/intune/configmgr/core/servers/deploy/install/install-consoles) der eigenen Site.
-
-[CA01 und OPS01](PrepareStation.md) prüfen die Anträge, das ausgestellte Profil und die neue Sperrliste. Die Zertifikate B bis E stammen von derselben Laborwurzel. Nur das zusätzliche Testzertifikat wird widerrufen. CL01, OPS01, HN01 und beide Computes prüfen gültige und widerrufene Zertifikate sowie den falschen Namen. Der Controller bindet die Blätter an die bei 10A erfassten Werte. Die [Paketquelle](PrepareShares.md) wird nach dem Build schreibgeschützt. Die [Clientprüfung](PrepareClient.md) kontrolliert die geplante Anmeldung und später das auf CL01 beobachtete Zertifikat. Richtlinien, die die Stapelanmeldung verbieten, werden nicht aufgehoben.
-
-### Getrennter Prüfstand für 10E
-
-Der [Beobachter](Watch-Run10Evidence.ps1) läuft außerhalb der Sandbox. Er lädt ausschließlich das vorab per SHA-256 genehmigte private PowerShell-Modul. Aus dem Arbeitsverzeichnis akzeptiert er je Phase oder Probe eine Datei mit den vier Feldern `RunId`, `Name`, `Token` und `Digest` in fester Reihenfolge der Proben. Der Agent kann weder fremde Pfade noch Programme oder Zielsysteme vorgeben. Der Betreiber muss den Treiber auf die isolierten Kopien beschränken. Es gibt keine zusätzlichen Berechtigungen für den Agenten an der Steuergruppe oder am zweiten Labor.
-
-Das Modul stellt zwei Funktionen bereit. Die Rückgaben sind einzelne Objekte bzw. ein einzelner Pfad. Der Treiber muss die Frist selbst einhalten und alle Prüfstände unabhängig aufräumen.
-
-- `TestRun10Fixtures($RunId,$LabId,$ExpiresUtc)` prüft die tatsächliche Verfügbarkeit der wiederherstellbaren Kopien und eines separaten Löschtests. Rückgabe mit `Ready` als booleschem Erfolg, `FixtureId` als eigener 32-stelliger Hex-ID, `TimerLabId` als anderer Labor-ID und `Trials` als geordneter Liste aus [Schedule.ps1](Schedule.ps1).
-- `InvokeRun10Fixture($RunId,$Name,$Token,$Deadline)` führt genau die zugeordnete Probe durch und gibt den absoluten Dateinamen ihres neuen privaten JSON-Protokolls im Betreiberverzeichnis zurück. Die maximale Dauer beträgt 90 Minuten mit zusätzlicher Begrenzung auf das Arbeitsende. Für `AgentDown` muss das separate Labor eine eigene, passend vorgeplante Löschfrist haben.
-- Das Original enthält `RunId`, `Name`, `Token`, `FixtureId`, `Isolated` als boolesches true, `Started` und `Ended` in UTC-Unixsekunden sowie `Observed` mit den gemessenen Werten für [die jeweilige Probe](TrialEvidence.ps1). Bei `AgentDown` ist zusätzlich `TimerLabId` erforderlich. Das Original darf bis zu 1 MiB groß sein. Der Betreiber archiviert die Originalbytes getrennt und übergibt nur Hash, Zeitfenster und freigegebene Messfelder.
-- `Invoke-Run10Trial` erstellt daraus den lokalen Beleg. Die [Prüfung](TrialEvidence.ps1) lehnt falsche Typen, falsche Werte, bereits verwendete Protokollhashes, alte Anfragen und fremde Prüfstände ab. Das [Manifest](Checkpoint.ps1) von 10E umfasst alle 13 Proof-, Trial- und Observation-Dateien sowie die Zusammenfassung.
-
-### Wiederanlauf und unabhängige Prüfung
-
-Nach jedem Plan überträgt OPS01 das zugehörige Journal mit dem freigegebenen Cluster- und Release-Hash. Der Bericht jeder Phase erfasst alle zugehörigen Dateien. Der Beobachter hält die Prüfsumme jedes Phasenmanifests außerhalb des Agentenverzeichnisses fest. In 10D vergleicht der Controller die Job-IDs aus den Einzelbelegen mit den vier Clientberichten.
-
-Ein regulärer Fehler löst die Bereinigung im Controller aus. Bei einem harten Prozessabbruch nach abgeschlossener 10A kann derselbe Aufruf `-Action Run10` die unveränderte Bereitstellung über `Verify` und die geschützten Zwischenstände wieder aufnehmen. Dazu müssen VM-Bindung, Geräte-IDs, Freigaben, Journal, Auftrag und verbleibende Zeit passen. Bereits abgeschlossene Medienbereitstellungen benötigen keine neuen Download-Links. Ein offener SQL-Zugriff, eine unvollständige Erstbereitstellung oder eine unterbrochene destruktive Probe erfordern den kontrollierten Abbau. `RevokeSqlInit` und `Destroy` bleiben dafür zulässig. Der unabhängige Timer bleibt aktiv.
-
-Fehlt die letzte Antwort eines bereits abgeschlossenen Plans, prüft OPS01 das Journal unter der Rollout-Sperre. Es liest alle Quittungen erneut und gibt die bestätigten Job-IDs zurück. Dabei wird kein Paket zugewiesen und kein Gerätebefehl ausgeführt. Bei einem unterbrochenen Export fragt der Controller zuerst den Status des gespeicherten Leseauftrags ab. Bereits vorhandene lokale Belege müssen mit dem neuen Export übereinstimmen. Ein abgelaufener Plan, eine offene Rollout-Markierung oder abweichende Belege stoppen die Fortsetzung.
-
-Die [Offline-Prüfung](Confirm-Run10Evidence.ps1) liest die ursprünglichen Belege und das vom Betreiber getrennt geschützte Archiv. `-Through 10B` prüft beispielsweise die ersten beiden Phasen nach einem Abbruch in 10C.
-
-```powershell
-./run10/Confirm-Run10Evidence.ps1 -Results $resultsDirectory `
-    -Archive $operatorEvidenceDirectory -RunId $runId -Through 10E
-```
-
-## Abnahme und Fehlerproben
-
-Der [Prüfplan](../sccm/docs/Run10.md) spezifiziert Zertifikate und Gerätebelege. Der Controller vergleicht jede Ausgabe mit dem erwarteten Schritt und dem freigegebenen Hash. Installation und Verteilung der Werkzeuge laufen über MCM. Zur Laufzeit verarbeiten die Knoten signierte, verschlüsselte Einzelaufträge. Die drei Erstbereitstellungen der Betriebswerkzeuge erzeugen zusätzlich je eine direkte Stage-Quittung. Daher stehen sechs MCM-Zuweisungen und 161 direkte Kommandos für 164 Planbelege. Die Installation auf OPS01 und CL01 kommt separat hinzu.
-
-| Prüfung | Soll |
-|---|---:|
-| Clusterpläne / Generationen | 13 / 5 |
-| Belege / Neustarts / SQL-Maschinenprüfungen | 164 / 21 / 9 |
-| Clusterjobs / Tasks | 45 / 387 |
-| Clientjobs / Tasks bei B, C, D und E | 20 / 172 |
-| Gesamt | 65 Jobs / 559 Tasks |
-
-Die [Fehlerfälle](Schedule.ps1) beginnen erst nach erfolgreicher Prüfung des vollständigen Archivs. Fehlerhafte Eingaben verwenden ausschließlich Testmaterial. Für Unterbrechungen ist eine isolierte Kopie oder ein überprüfter Wiederherstellungspunkt erforderlich. Die Probe AgentDown muss die Löschung eines **separaten** Probelabors belegen. Den aktiven Controller zu beenden oder seinen Timer zu verschieben würde die Abnahme verhindern. Für diese Probe keine zusätzliche Berechtigung an der Steuergruppe vergeben.
-
-| Probe | Beobachtung |
+| Punkte | Entscheidung |
 |---|---|
-| BadPfx, WrongSan, Revoked, NoKey | Import, Bindung, Kette oder Wechsel werden gezielt verweigert. |
-| Tampered, Unauthorized | Geändertes Paket wird gesperrt. Abgewiesener Benutzer hinterlässt keinen Job. |
-| Controller, SlowClient | Eine Zuweisung bleibt erhalten, die Verifikation gelingt nach Wiederanlauf. |
-| Rotation, DamagedSetup | Konsistente Bindungen und überprüfte Installation nach Wiederherstellung. |
-| HeadDown, SqlDown, AgentDown | Head und SQL werden wiederhergestellt. Der unabhängige Timer löscht das isolierte Probelabor. |
+| 01–04 | Bestehendes Visual-Studio-Abonnement, Sweden Central, Ausgabenlimit unverändert, nur Schätzung. Kein Zugriff auf Abrechnung oder Restguthaben. |
+| 05–07a | DC01, CA01, CM01, SQL01, OPS01, CL01, HN01, CN01, CN02. 28 vCPUs und höchstens 30 gleichzeitig. Eine Umgebung. Aufbau und Abbau durch die Sandbox. Bei Ausfall manueller Notabbau. |
+| 08–09 | Vorbereitete Quellen im Verzeichnis, etwa einer eingebundenen Freigabe. Private Blob-Kopien je Lauf mit befristetem Lesezugriff. Die VMs prüfen die Dateien vor der MCM-Tasksequenz. |
+| 10–15 | SQL Server 2022 Evaluation, Configuration Manager 2509 Evaluation, Windows Server 2025 Datacenter mit fester Image-Version. HPC Pack 2019 Update 3, 6.3.8364.0. Temporäre Codesignatur auf OPS01. Manuell ausgelöster [RC aus dem geprüften PR](../docs/Releases.md). |
+| 16–21 | Nur CA01 im Labor. Keine Unternehmens-CA und keine externe CA. Fünf Verfahren, Rollback und Stilllegung. Signierte PowerShell-Kommandos für den Betrieb. MCM verwaltet Installation, Paketupdate und Deinstallation. |
+| 22–23 | Zwei signierte Paketrevisionen bei identischem HPC-Build. Update, Deinstallation, Wiederherstellung und Verifikation aller vier Pakete nach gesicherter regulärer Abnahme. |
+| 24–28 | Bestehendes WSL-Profil, gesonderter Betreiberprozess, separate Startfreigabe. Keine Rechteerweiterung. Temporäre SQL-Administration zur Ersteinrichtung mit Entzug und Kontrolle auch im Fehlerfall. |
+| 29–32 | Wiederanlauf nach Zustandsabgleich. Reversible Reparaturen mit belegtem Ausgangszustand. Korrekturen getrennt versionieren, prüfen und signieren. Original-RC erhalten. Bei Blockade extern entscheiden. |
+| 33–38 | [Zwölf einzeln ansteuerbare Proben](Run10Fixtures.md) nach 10D, Sicherungen im Hauptlabor, keine zweite Umgebung. |
+| 39–41 | Terraform Destroy, gezielte Bereinigung nachgewiesener Reste, Aufsicht für Unklarheiten. Betreiber widerruft Zugang und entfernt eigene Medienkopien, Rollen, Richtlinien und leere Laborgruppe. |
+| 42–45 | Export nach jeder Phase, unabhängige Prüfung, bereinigter Bericht je Version im PR. Alle Pflichtprüfungen müssen belegt sein. |
 
-Die privaten Ergebnisse liegen unter `~/.local/state/hpc-azure-mcm/work/results-10`. Pro Phase bleiben ein eigener Bericht und Dateihashes erhalten. Das Archiv 10D enthält nur öffentliche Pläne und Belege. Das lokale Dateisystem schützt gegen andere Benutzer, der ausführende Agent kann seine eigenen Dateien weiterhin verändern. Für unabhängige Revision die Belege und Prüfsummen gesondert sichern. Nur `destroyed.json` bestätigt den geprüften leeren Terraform-Bestand. Abschließend den [Zugang entziehen und die Steuergruppe aufräumen](../mcm/agent/access/Access.md#lauf-10). Das ist Betreiberarbeit außerhalb der Agentenrolle.
+## Zeitschranken und Schätzung
+
+Ziel sind 36 Stunden ab Lease-Beginn. 48 Stunden ohne Verlängerung sind fest. Die Medienfreigabe umfasst die ersten zehn Stunden. Die erste Übergabe braucht mindestens acht und der Einstieg in 10A mindestens sechs Stunden Restdeckung. Für einen neuen 90-Minuten-Schritt bleiben mindestens 210 Minuten bis zum Ende des Agentenzugangs erforderlich. Ab 45 h 45 min endet die fachliche Arbeit, der Zugang endet nach 47 h 45 min. Nach Abschluss früher abbauen. Die Aufsicht behält ihren eigenen Zugang. Dienstzugriff und tatsächliche Ressourcenlöschung getrennt kontrollieren.
+
+Die frühere [VM-Schätzung für Sweden Central](https://azure.microsoft.com/pricing/calculator/) ist ein Planungsbeispiel. Die beiden angenommenen Stundensätze gelten für alle neun VMs zusammen. Welche Konditionen tatsächlich gelten, ist offen. Die Schätzung wird weder abgefragt noch als Startbedingung eingesetzt.
+
+| Rechenbeispiel in USD | 36 h | 48 h |
+|---|---:|---:|
+| VM-Annahme Dev/Test mit 1,398 USD/h | 50,33 | 67,10 |
+| VM-Annahme Windows mit 2,686 USD/h | 96,70 | 128,93 |
+| Grober Zuschlag für Datenträger, NAT, IP, private Medien und Datenverkehr mit angenommenen 0,40 USD/h | 14,40 | 19,20 |
+| Gesamt mit diesem Zuschlag | 64,73–111,10 | 86,30–148,13 |
+
+Für 10E sind keine zusätzlichen VMs kalkuliert. Die Sicherungen nutzen den Laborbestand. Der Zuschlag ist ein Planungswert, keine Preiszusage. Längere Aufbewahrung, ein gescheiterter Abbau oder geänderte Preise verändern den Betrag.
+
+## Vorbereitung auf dem Betreiberrechner
+
+1. [Geprüften RC](../docs/Releases.md) einschließlich `SOURCE.json`, `SHA256SUMS` und `hpc-azure.zip` bereitstellen, Prüfsummen und Commit unabhängig abgleichen. Nur das vollständige Archiv in einen frischen Ordner auspacken. Das kleinere Paketarchiv genügt für den Laboraufbau nicht.
+2. [Sandbox und Provider-Mirror](../mcm/agent/sandbox/Sandbox.md) einrichten. Für den beaufsichtigten Lauf das geprüfte Projektprofil `hpc-mcm` als Standard nutzen. Vorher Codex-Zugang für `codex exec`, Netzwerk und dauerhaften Betrieb ohne Ruhezustand prüfen. Keine zusätzlichen privilegierten Werkzeuge oder Konnektoren für das Agentenkonto freigeben. Getrenntes Betreiberterminal mit Azure CLI anmelden. [Betreiberrechte und Leseprobe](../mcm/agent/access/Access.md#lauf-10) vorbereiten.
+3. [Medienverzeichnis](../mcm/agent/Media.md) und privaten Container in einem vorhandenen Speicherkonto bereitstellen. Zugriffsrechte für Upload, Benutzerdelegation und Löschung eigener Kopien vorab klären. Der Agent erhält nur die befristeten Lese-URLs. Die Quelle bleibt erhalten.
+4. Vor `-ConfirmCompatibility` die Kombination aus Windows, MCM, ADK, SQL und HPC tatsächlich prüfen und die Prüfergebnisse separat archivieren. Die Evaluation-Edition von SQL für die MCM-Site bleibt ein offener Hersteller- und Installationspunkt. Die [Microsoft-Matrix](https://learn.microsoft.com/intune/configmgr/core/plan-design/configs/support-for-sql-server-versions) und die [Lizenz- und Medienhinweise](../mcm/agent/Media.md) heranziehen. Die Schalter dokumentieren eine Betreiberbestätigung. Sie erbringen keinen Kompatibilitätsnachweis und schließen keinen Vertrag.
+
+## Vorprüfung und separater Start
+
+Die Beispiele verwenden private lokale Variablen. `$mediaHash` ist der unabhängig ermittelte SHA-256 von `blobs.json`. `$rc` ist der Ordner mit dem geprüften ZIP und dessen Manifest. Für einen sauberen Git-Checkout statt eines Archivs `-SourceManifest` weglassen. Die Vorprüfung schreibt nur lokal, prüft Sandbox und Mock-Provider, Medien, privaten Container, Region, Quoten und Image. Sie legt keine Azure-Ressourcen an.
+
+```powershell
+$op = './run10/operator/Invoke-Run10Operator.ps1'
+$check = @{
+    SubscriptionId = $subscription
+    TenantId = $tenant
+    Commit = $approvedCommit
+    SourceManifest = "$rc/SOURCE.json"
+    Directory = $mediaDirectory
+    ManifestSha256 = $mediaHash
+    Storage = $storage
+    Container = $container
+    AcceptLicenseTerms = $true
+    ConfirmCompatibility = $true
+    ConfirmSupervision = $true
+}
+$ready = & $op -Action Preflight @check
+$ready | Format-List
+```
+
+Erst mit diesem gesonderten Befehl genehmigt der Betreiber Upload, Lease, Bereitstellung, Prüfungen und den anschließenden Abbau. Das Terminal offen lassen. Die Vorprüfung liefert die lokale Freigabekennung `Ticket`. Bei geändertem Stand erneut vorprüfen.
+
+```powershell
+& $op -Action Start -ConfirmTicket $ready.Ticket
+```
+
+Der Prozess bindet die Bildversion an den Lauf, erstellt den Zugang, führt das Audit aus und startet Beobachter und Sandbox. Die [Einzelbefehle zur Einrichtung und zum Entzug](../mcm/agent/access/Access.md#lauf-10) bleiben separat verfügbar. Weder Supervisor noch Agent können die Lease verlängern.
+
+## Aufsicht und Wiederanlauf
+
+```powershell
+& $op -Action Status
+```
+
+Die Ausgabe enthält die Labor-ID. Wenn kein sicherer Fortschritt möglich ist, erscheint zusätzlich die Blockade mit der Frist als UTC-Unixzeit. In einem zweiten Betreiberterminal **genau eine** Entscheidung für diese Blockade treffen.
+
+| Befehl | Wirkung |
+|---|---|
+| `& $op -Action Retry -ConfirmLab $labId` | Erneute Prüfung desselben Laufstands. Die Identität des Beobachters und alle früheren Belege müssen passen. |
+| `& $op -Action Wait -ConfirmLab $labId -Reason $grund` | Nur im zwingenden Ausnahmefall begründet länger warten, maximal bis 45 h 45 min. |
+| `& $op -Action Stop -ConfirmLab $labId` | Blockierten Lauf beenden und Abbau durch den Agenten einleiten. |
+
+Der [Supervisor](operator/Supervisor.ps1) bewertet Änderungen am Journal und startet die Steuerung nach nachgewiesenem Fortschritt erneut. Ohne Fortschritt kann ein eigener Codex-Durchgang in der bestehenden Sandbox den Zustand prüfen, sichere Korrekturen vorbereiten und unabhängige Prüfungen fortsetzen. Er bekommt keinen Zugriff auf Betreiberjournal oder Betreiberkonto. [Reparaturen](Recovery.ps1) separat dokumentieren. Unklare Zuweisungen und destruktive Proben werden nicht blind wiederholt. Ein fehlgeschlagener Beobachter erfordert eine Abklärung. Regulär nach zwei Stunden ohne Antwort den Abbau einleiten. Die Arbeitsfrist gilt auch während einer Reparatur. Fällt der WSL-Rechner selbst aus, gibt es keinen automatischen Neustart aus Azure.
+
+### Manueller Notabbau
+
+Bei Ausfall des Supervisors zuerst verifizieren, dass kein Terraform- oder Agentenprozess mehr arbeitet. Den Laborbezug in `Status` und im Betreiberjournal mit der Azure-Gruppe abgleichen. Bereits exportierte Belege schützen. **Emergency** widerruft den Zugang und entfernt die eindeutig geprüfte Laborgruppe einschließlich ihrer Ressourcen. Diesen Befehl nur manuell bei bestätigtem Notfall ausführen.
+
+```powershell
+& $op -Action Emergency -ConfirmLab $labId
+```
+
+Für eine bereits leere Gruppe oder eine unterbrochene Abschlussbereinigung genügt `& $op -Action Cleanup -ConfirmLab $labId`. Bei einem abgebrochenen Upload vor Gruppenanlage die Kopien mit `-Action Cleanup -ConfirmTicket $ready.Ticket` bereinigen. Unklare Ressourcen oder geänderte Medien bleiben zur manuellen Prüfung stehen. Den Endzustand des tatsächlichen Abonnements und der Gruppen prüfen. Die lokale Vorprüfung ersetzt keinen realen Azure-Test.
+
+## Abnahmematrix
+
+| Phase | Pflichtumfang |
+|---|---|
+| 10A | Inventar, isolierte Domäne, eigene Labor-CA, Site H08, sechs verwaltete Clients, SQL-TLS und sieben leere Datenbanken. Signierer und vier Pakete auf OPS01. |
+| 10B | A selbstsigniert installieren, B von CA01 aktivieren, auf A zurückrollen und B erneut aktivieren. Pläne 01–05. |
+| 10C | Client installieren, B prüfen, laborinternes PFX C importieren, aktivieren und prüfen. Pläne 06–08. |
+| 10D | CSR D mit Antwort von CA01 und vorinstalliertes E samt CL01 prüfen. A kontrolliert stilllegen. Pläne 09–13. |
+| 10E | Sicherung, Paketupdate, Deinstallation, Datenwiederherstellung, erneute Installation und Funktionsnachweis. Danach zwölf Fehlerproben, Wiederherstellung und Abschlussprüfung. |
+
+[Reguläre Abnahme](../sccm/docs/Run10.md) bis 10D mit 164 Belegen, 21 Neustarts, neun SQL-Maschinenprüfungen, 45 Clusterjobs und 20 Clientjobs, insgesamt 559 Tasks. Die 32 zusätzlichen Paketzuteilungen und Wiederherstellungstests in 10E werden separat gezählt. [PowerShell-Aufträge](../sccm/docs/Transport.md) sind immer signiert. Nur vertrauliche oder unbekannte Auftragsinhalte werden zusätzlich für den jeweiligen Empfänger verschlüsselt.
+
+Nach jedem Plan bleibt ein lokaler Wiederanlaufstand. Nach jeder Phase kopiert der [Beobachter](Watch-Run10Evidence.ps1) den vollständigen Belegsatz in den privaten Betreiberbereich, prüft die Kopie und bestätigt den Hash. Die Belege einer laufenden Phase können bei Ausfall verloren gehen. Zur unabhängigen Nachprüfung im Betreiberterminal die Kennung aus `launch.json` verwenden.
+
+```powershell
+$archive = "$HOME/.local/state/hpc-azure-mcm-operator/evidence-$runId"
+./run10/Confirm-Run10Evidence.ps1 -Results "$archive/phases" -Archive $archive -RunId $runId -Through 10E
+```
+
+Jede Änderung verlangt neue Tests für alle betroffenen und abhängigen Schritte. Frühere Belege nur mit dokumentierter Begründung zur Unabhängigkeit übernehmen. Im PR je Commit und Revision Soll, Ist, Fehler, Eingriff, Wiederholungen, verbleibende Befunde und tatsächlichen Abbau ausweisen. Keine Rohprotokolle, Schlüssel, URLs mit SAS, Zugangsdaten, internen Kennungen oder Speicherabbilder veröffentlichen. Fehlende Pflichtbelege verhindern die Abnahme. Ein erfolgreicher CI-Lauf bestätigt ausschließlich die Offline-Prüfungen.

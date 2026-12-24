@@ -1,13 +1,13 @@
 # OPS01 in Phase 10A vorbereiten
 
-Die Standortfunktion `Initialize-Run10Dependencies` ruft [PrepareStation.ps1](PrepareStation.ps1) einmal auf OPS01 auf. Dafür das geladene Benutzerprofil von `HPCLAB\McmAdmin`, erhöhte Windows PowerShell 5.1 x64, die Configuration-Manager-Konsole und PowerShell 7.4 oder neuer bereitstellen. Derselbe Benutzer stellt die Aufträge in Phase 10B bis 10D aus. Der lokale Schlüsselbund und DPAPI sind an dieses Profil gebunden.
+Die Standortfunktion `Initialize-Run10Dependencies` ruft [PrepareStation.ps1](PrepareStation.ps1) einmal auf OPS01 auf. Dafür das geladene Benutzerprofil von `HPCLAB\McmAdmin`, erhöhte Windows PowerShell 5.1 x64, die Configuration-Manager-Konsole und PowerShell 7.4 oder neuer bereitstellen. Derselbe Benutzer stellt die Aufträge in Phase 10B bis 10E aus. Der lokale Schlüsselbund und DPAPI sind an dieses Profil gebunden.
 
 ## Vorbedingungen
 
-- Die Site H08 auf CM01 verwaltet HN01, CN01, CN02, OPS01 und CL01 als genehmigte Clients. Auf OPS01 muss das Konto die Site lesen, Gerätesammlungen und Pakete erstellen und veröffentlichen dürfen.
+- Die Site H08 auf CM01 verwaltet HN01, CN01, CN02, OPS01 und CL01 als genehmigte Clients. Auf OPS01 muss das Konto die Site lesen, Gerätesammlungen und Pakete erstellen, veröffentlichen und die vier eigenen Pakete aktualisieren dürfen.
 - Der Controller öffnet eine [eigene Paketfreigabe auf CM01](PrepareShares.md). Schreibzugriff erhält nur die Build-Identität. Der Site-Server benötigt Lesezugriff. Der Controller richtet den [Austausch](../sccm/ConfigMgr/Initialize-Exchange.ps1) unter `\\CM01.hpc.test\HPC$` gesondert ein.
 - OPS01 erzeugt getrennte Identitäten für die Code- und Dokumentsignatur in `CurrentUser\My`. Auf HN01, CN01 und CN02 liegt je ein nicht exportierbarer CMS-Empfängerschlüssel. Die [Laborintegration](LabIntegration.ps1) verteilt nur die öffentlichen Signaturzertifikate.
-- Das Standortmodul liefert den geprüften vollständigen v8364-ZIP-Pfad und die Kennwörter als geschützte Objekte. Keine Kennwörter als Befehlszeilenargumente oder in JSON übergeben. Die Medienprüfung ist Teil beider Builds.
+- Das Standortmodul liefert den geprüften vollständigen v8364-ZIP-Pfad und die Kennwörter als geschützte Objekte. Keine Kennwörter als Befehlszeilenargumente oder in JSON übergeben. Die Medienprüfung ist Teil aller vier Builds. Für die Vollmedienkopien der zwei Server- und Clientrevisionen auf CM01 ausreichend Platz für mindestens vier ZIPs zu je 1.302.621.666 Byte vorsehen. Der Verteilungspunkt, die MCM-Caches und der lokale Extraktionsordner benötigen zusätzlichen Speicher.
 
 ## Isolierte Labor-CA
 
@@ -49,8 +49,11 @@ $options = @{
 $prepared = Initialize-Run10Station @options
 ```
 
-Der Befehl erzeugt die Server- und Clientprofile aus den freigegebenen Daten und der festen Topologie. Er prüft C, die Empfänger und Signierer, schützt die Auftragszugänge lokal mit DPAPI, signiert beide Releases und die Clientprüfungen und überprüft fünf ausgewertete Einzelsammlungen. Erst danach schreibt er `Approved.json`. Bestehende Laufverzeichnisse und Sammlungen werden nicht überschrieben. Nach einem unvollständigen Aufbau den Befund sichern und den Teillauf aufräumen.
+Der Befehl erzeugt die Server- und Clientprofile aus den freigegebenen Daten und der festen Topologie. Er prüft C, die Empfänger und Signierer, schützt die Auftragszugänge lokal mit DPAPI, signiert beide Revisionen der Server- und Clientpakete samt Release-Freigaben und die Clientprüfungen und überprüft fünf ausgewertete Einzelsammlungen. Erst danach schreibt er `Approved.json`. Bestehende Laufverzeichnisse und Sammlungen werden nicht überschrieben. Nach einem unvollständigen Aufbau den Befund sichern und den Teillauf aufräumen.
 
 Das Standortmodul gibt das Ergebnis an den Controller zurück. Dieser entzieht den SMB-Schreibzugriff, prüft das Clusterprofil vor dem Einrichten des Austauschs und übernimmt die [Einrichtung der Clientprüfung](PrepareClient.md) auf HN01 und CL01. Die [Veröffentlichung](Station.ps1) erfolgt in Phase 10B für die Server und 10C für CL01.
 
 Die Veröffentlichung des Clients erzeugt `ClientPublication.json`. Das Paketprofil `Client.json` bleibt unverändert. Bei einem erneuten Aufruf vergleicht OPS01 die vorherigen Belege mit der Freigabe und dem tatsächlichen MCM-Status.
+
+
+Die [zweite Revision](../sccm/docs/Run10.md#10e--paketupdate-deinstallation-und-wiederherstellung) liegt unter `ServerR2` und `ClientR2` auf der versiegelten Freigabe. OPS01 bindet sie mit ihren SHA-256-Werten an `Approved.json`. Erst nach der Sicherung von 10D darf die Station die zweite Revision veröffentlichen. Die Datei `PublishR2.json` enthält dieselben vier Paket-IDs mit höheren Quellversionen. Die ursprünglichen Journale bleiben unverändert.

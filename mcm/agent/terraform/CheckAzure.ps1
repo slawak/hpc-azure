@@ -34,7 +34,7 @@ function Assert-McmTfInventory($Context,[switch]$Empty) {
     $seen = @{}
     $ids = @($t.Ids.Values) + @($t.Nodes.Values.Disk)
     $assigned = @($Context.Manifest.accessResourceIds)
-    if (!$Context.Manifest['manualCleanup']) {
+    if (!$Context.Manifest['manualCleanup'] -and !$Context.Manifest['run10']) {
         $assigned += "$($t.Scope)/providers/Microsoft.Authorization/roleAssignments/$($Context.Manifest.timerGrant)"
     }
     foreach ($row in $answer.value) {
@@ -106,6 +106,7 @@ function Assert-McmTfDeployment($Context,$Lab) {
             $p.networkProfile.networkInterfaces[0].id -ine $node.Nic -or $storage.diskControllerType -ine $node.Controller -or
             $os.managedDisk.id -ine $node.Disk -or $os.diskSizeGB -ne $node.Capacity -or $os.managedDisk.storageAccountType -ine 'StandardSSD_LRS' -or
             $image.publisher -ne 'MicrosoftWindowsServer' -or $image.offer -ne 'WindowsServer' -or $image.sku -ne '2025-datacenter-g2' -or
+            ($t.Run10 -and ($image.version -cne $t.Image -or ($image['exactVersion'] -and $image.exactVersion -cne $t.Image))) -or
             !$uefi.secureBootEnabled -or !$uefi.vTpmEnabled) { throw "Unexpected or replaced VM $name." }
         if ($name -eq 'DC01') {
             if ($storage.dataDisks.Count -ne 1 -or $storage.dataDisks[0].managedDisk.id -ine $dataDisk -or

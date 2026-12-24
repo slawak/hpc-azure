@@ -25,8 +25,8 @@ function Test-Run10Dependencies($Manifest,$Paths) {
     if ($o.RunId -cne $Manifest.runId -or $o.LabId -cne $Manifest.labId -or
         $o.Expires -ne $Manifest.expiresUtc -or ($o.Trials -join ',') -cne ((Get-Run10Trials).Keys -join ',') -or
         $o.FixtureId -cnotmatch '^[a-f0-9]{32}\z' -or $o.FixtureId -ceq $Manifest.runId -or
-        $o.TimerLabId -ceq $Manifest.labId -or $o.TimerLabId -cnotmatch '^hpcmcm08-[a-f0-9]{8}\z') {
-        throw 'No approved isolated recovery service and separate timer drill.'
+        $o.RecoveryLab -cne $Manifest.labId) {
+        throw 'No approved isolated recovery in the main lab.'
     }
     [pscustomobject]@{ready=$true;FixtureId=$o.FixtureId}
 }
@@ -38,7 +38,9 @@ function Initialize-Run10Dependencies($Context) {
     . "$root/run10/LabPki.ps1"
     $run=$Context.Manifest.runId
     foreach ($node in 'CA01','OPS01') {
-        $tools=Invoke-McmRemote $Context $node Run10Tools
+        $tools=Invoke-McmRemote $Context $node Run10Tools @{
+            Node=$node;RunId=$run;Uri=$Context.Media.Blobs.Tools.Uri;Sha256=$Context.Media.Blobs.Tools.Sha256
+        }
         Assert-McmOk $tools
         if ($tools.RunId -cne $run -or $tools.Node -cne $node -or [version]$tools.Version -lt [version]'7.4.13') {
             throw 'PowerShell prerequisite not confirmed.'

@@ -14,7 +14,6 @@ function Get-Run10Observation([string]$Name) {
         DamagedSetup { @{DamageDetected=$true;Restored=$true;SetupVerified=$true} }
         HeadDown     { @{Unavailable=$true;Recovered=$true;JobVerified=$true} }
         SqlDown      { @{Unavailable=$true;Recovered=$true;OnlineDatabases=7;JobVerified=$true} }
-        AgentDown    { @{AgentStopped=$true;TimerFired=$true;RemainingResources=0} }
         default      { throw 'Unknown trial.' }
     }
 }
@@ -55,7 +54,8 @@ function Confirm-Run10Trial($Context,[string]$Name,$Evidence) {
 function Wait-Run10Observer($Context,[string]$Name,[string]$Digest='') {
     $run=$Context.Manifest.runId
     $phase=$Name -cmatch '^10[A-E]\z'
-    if ((!$phase -and $Name -cnotin (Get-Run10Trials).Keys) -or
+    $barrier=$Name -cin 'SavePackages','RestorePackages','CheckBaseline'
+    if ((!$phase -and !$barrier -and $Name -cnotin (Get-Run10Trials).Keys) -or
         ($phase -and $Digest -cnotmatch '^[a-f0-9]{64}\z')) { throw 'Unexpected request for observer.' }
     $path="$($Context.Results)/Request-$Name.json"
     $answer="$($Context.Paths.Handoff)/$run-$Name.json"
@@ -66,9 +66,10 @@ function Wait-Run10Observer($Context,[string]$Name,[string]$Digest='') {
     $request=Read-OperatorJson $path
     if ($request.RunId -cne $run -or $request.Name -cne $Name -or $request.Digest -cne $Digest -or
         $request.Token -cnotmatch '^[a-f0-9]{32}\z') { throw 'Changed observer request.' }
-    $seconds=if ($phase) { 90 } else { 5400 }
+    $seconds=if ($phase -and $Name -ne '10D') { 300 } else { 5400 }
     $deadline=[math]::Min([long]$Context.Manifest.expiresUtc-7200,[datetimeoffset]::UtcNow.ToUnixTimeSeconds()+$seconds)
     while (![IO.File]::Exists($answer)) {
+        if ([IO.File]::Exists("$($Context.Paths.Handoff)/$run-$Name.failed.json")) { throw "Observer failed for $Name." }
         if ([datetimeoffset]::UtcNow.ToUnixTimeSeconds() -ge $deadline) { throw "Missing independent observation for $Name." }
         Start-Sleep -Seconds 2
     }

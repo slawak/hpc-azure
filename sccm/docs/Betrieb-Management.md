@@ -13,7 +13,7 @@ Dieses Handbuch steuert die drei Clusterpakete. Für eine Arbeitsstation mit HPC
 | Vorbereiten | Herausgeber, MCM-, AD-, SQL- und PKI-Verantwortliche | Geprüfte Paketquelle, freigegebene Zielgeräte und funktionierende Schlüsselübergabe |
 | Veröffentlichen | MCM-Betreiber, Windows PowerShell 5.1 x64 | Drei Pakete am Verteilungspunkt, Management auf der Verwaltungsstation, abgeschlossenes Veröffentlichungsjournal |
 | Zertifikat auswählen | Zertifikatsverantwortlicher, PowerShell 7.4 oder neuer, x64 | Eine gemeinsame Generation mit bestätigten öffentlichen Zertifikatswerten |
-| Aufträge ausgeben | Berechtigter Signierer, PowerShell 7.4 oder neuer, x64 | Je Aktion ein verschlüsselter Auftrag, dazu der öffentliche Ablaufplan und sein SHA-256-Wert |
+| Aufträge ausgeben | Berechtigter Signierer, PowerShell 7.4 oder neuer, x64 | Je Aktion ein signierter Auftrag, dazu der öffentliche Ablaufplan und sein SHA-256-Wert |
 | Ausführung freigeben | Prüfer und MCM-Betreiber, Windows PowerShell 5.1 x64 | Unabhängig bestätigter Plan, passende Paketversionen, pro Schritt eine eindeutige Zuweisung |
 | Abnehmen | HPC-Betrieb | Bestätigte Bindungen, Datenbankzugriff, richtige Jobidentitäten und Ergebnisse, gesicherte Nachweise |
 
@@ -415,9 +415,9 @@ if (!$issued) { throw 'Kein Plan zur Freigabe' }
 $issued | Format-List PlanPath,PlanSha256,Mode,Steps
 ```
 
-[New-HpcOrders](../Management/Orders.ps1) prüft Empfänger und Signierer und schreibt jede Datei mit einer neuen ID. Nur `Stage` enthält bei einem neuen Schlüssel ein PFX samt Transportpasswort. `Stage`, `Test` und `SqlMachine` erhalten kein Setup-Kennwort. Das Jobkennwort wird ausschließlich an die vier Jobaktionen des Heads übergeben. Die [CMS-Verarbeitung](../Operations/Envelope.ps1) verschlüsselt den Auftrag und signiert anschließend das Ziel und den verschlüsselten Inhalt. Die MCM-Befehlszeile enthält keine dieser Anmeldedaten.
+[New-HpcOrders](../Management/Orders.ps1) prüft Empfänger und Signierer und schreibt jede Datei mit einer neuen ID. Nur `Stage` enthält bei einem neuen Schlüssel ein PFX samt Transportpasswort. `Stage`, `Test` und `SqlMachine` erhalten kein Setup-Kennwort. Das Jobkennwort wird ausschließlich an die vier Jobaktionen des Heads übergeben. Die [CMS-Verarbeitung](../Operations/Envelope.ps1) signiert Ziel und Inhalt. Enthält der Auftrag vertrauliche Daten, wird er vor dem Signieren zusätzlich für das Ziel verschlüsselt. Die MCM-Befehlszeile enthält keine dieser Anmeldedaten.
 
-Der öffentliche Plan entsteht zuletzt. Die verschlüsselten Aufträge bleiben lokal unter `Directory` neben der Plandatei. Das geschützte Verzeichnis muss bis zur Abnahme erhalten bleiben und darf weder auf einer Freigabe noch in der Paketquelle liegen. Der Controller kopiert pro freigegebenem Schritt nur den passenden Umschlag in den Geräteordner. Die CMS-Dateien enthalten vertrauliche Daten. Sie gehören weder in den Export noch in das öffentliche Planarchiv. Vorgaben für die Aufbewahrung von PFX, Schlüsseln und Aufträgen beachten.
+Der öffentliche Plan entsteht zuletzt. Die signierten Aufträge bleiben lokal unter `Directory` neben der Plandatei. Das geschützte Verzeichnis muss bis zur Abnahme erhalten bleiben und darf weder auf einer Freigabe noch in der Paketquelle liegen. Der Controller kopiert pro freigegebenem Schritt nur den passenden Umschlag in den Geräteordner. Die CMS-Dateien enthalten vertrauliche Daten. Sie gehören weder in den Export noch in das öffentliche Planarchiv. Vorgaben für die Aufbewahrung von PFX, Schlüsseln und Aufträgen beachten.
 
 ### 6.3 Unabhängige Prüfung
 

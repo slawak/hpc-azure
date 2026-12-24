@@ -2,6 +2,7 @@
 # Called only by the published, locked WSL runner after sandbox validation.
 . "$PSScriptRoot/CheckPlan.ps1"
 . "$PSScriptRoot/CheckAzure.ps1"
+. "$PSScriptRoot/Residual.ps1"
 . "$PSScriptRoot/../../common/Plan.ps1"
 
 function Initialize-McmTfFiles($Context,[switch]$Tests) {
@@ -52,7 +53,7 @@ function Wait-McmTerraform($Process,[int]$Seconds) {
     }
     if (!$Process.WaitForExit(60000)) {
         $Process.Kill($true)
-        if (!$Process.WaitForExit(5000)) { throw 'Terraform still active. Independent expiry remains armed.' }
+        if (!$Process.WaitForExit(5000)) { throw 'Terraform still active. Notify the operator immediately.' }
     }
     throw 'Terraform deadline reached. Discard the plan and reconcile state before further changes.'
 }
@@ -140,7 +141,7 @@ function New-McmTfPlan($Context,[switch]$Destroy) {
     $m = $Context.Manifest
     $argsTf = @('plan','-input=false','-no-color',"-out=$($Context.Plan)",
         "-var=subscription_id=$($m.subscriptionId)","-var=resource_group_name=$($m.resourceGroup)",
-        '-var=enable_bastion=false','-var=image_version=latest',"-var=run10=$(([bool]$m['run10']).ToString().ToLowerInvariant())")
+        '-var=enable_bastion=false',"-var=image_version=$($Context.Topology.Image)","-var=run10=$(([bool]$m['run10']).ToString().ToLowerInvariant())")
     if ($Destroy) { $argsTf += '-destroy' }
     Invoke-McmTfCli $Context $argsTf
     $review = Assert-McmTfReview $Context -Destroy:$Destroy
@@ -238,13 +239,18 @@ function Invoke-McmTerraform {
                 Write-Host 'PASS 7 Terraform tests with mock providers.'
             }
             Plan { New-McmTfPlan $ctx }
-            Apply { Invoke-McmTfApply $ctx; Export-McmTfInventory $ctx }
+            Apply {
+                Invoke-McmTfApply $ctx
+                Export-McmTfInventory $ctx
+                if ($Manifest['run10']) { Save-McmInstanceJournal $ctx }
+            }
             Verify { Export-McmTfInventory $ctx }
             Destroy {
                 New-McmTfPlan $ctx -Destroy
                 Invoke-McmTfApply $ctx -Destroy
+                if ($Manifest['run10']) { Clear-McmResiduals $ctx }
                 Assert-McmTfInventory $ctx -Empty
-                Write-Host 'No remaining lab resources. The operator owns the group, identity and cleanup timer.'
+                Write-Host 'No remaining lab resources. The operator owns the group and identity.'
             }
         }
     } finally { Remove-Item -LiteralPath $temp -Force -Recurse }

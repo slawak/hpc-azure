@@ -43,9 +43,8 @@ locals {
   members = concat(local.clients, [local.nodes.CM01])
 }
 
-# The expiry workflow runs outside this state and outside the lab resource group.
-# Perform Test-McmCapacity.ps1 immediately before planning. A tag alone does not
-# prove that the watchdog is currently enabled and has the correct role.
+# Only the standard timed profile uses the independent expiry workflow.
+# Run 10 keeps the exact image and agent cleanup mode bound to its group.
 data "azurerm_resource_group" "lab" {
   name = var.resource_group_name
 
@@ -53,7 +52,11 @@ data "azurerm_resource_group" "lab" {
     postcondition {
       condition = try(
         try(self.tags["hpcRun"], "") == (var.run10 ? "10" : "") &&
-        (!var.run10 || (!var.enable_bastion && can(self.tags["hpcGrant"]) && !can(self.tags["hpcCleanup"]))) &&
+        (!var.run10 || (
+          !var.enable_bastion && !can(self.tags["hpcGrant"]) &&
+          try(self.tags["hpcCleanup"], "") == "Agent" &&
+          var.image_version != "latest" && try(self.tags["hpcImageVersion"], "") == var.image_version
+        )) &&
         self.location == "swedencentral" &&
         self.tags["purpose"] == "McmStandard24" &&
         self.tags["hpcLab"] == local.lab_id &&

@@ -217,6 +217,19 @@ function Initialize-Run10Station {
     $client=& $build @common -ClientPath "$root\Client.json" -OutputDirectory "$share\Client"
     $null=Read-HpcPublication $server.Path $server.ReleaseSha256
     $null=Read-HpcClientPublication $client.Path $client.ReleaseSha256
+    $update=[pscustomobject]@{
+        RunId=$RunId; Expires=$p.Expires; Thumbprint=$p.EThumbprint
+        Previous=Read-HpcJson "$share\Server\Release.json"
+    }
+    $server2=& $build @common -ClusterPath "$root\Cluster.json" -OutputDirectory "$share\ServerR2" -Maintenance $update
+    $update.Previous=Read-HpcJson "$share\Client\Release.json"
+    $client2=& $build @common -ClientPath "$root\Client.json" -OutputDirectory "$share\ClientR2" -Maintenance $update
+    $null=Read-HpcPublication $server2.Path $server2.ReleaseSha256
+    $null=Read-HpcClientPublication $client2.Path $client2.ReleaseSha256
+    [IO.File]::Copy("$share\ServerR2\Release.json","$root\ReleaseR2.json")
+    if ((Get-HpcDigest "$root\ReleaseR2.json") -cne $server2.ReleaseSha256 -or $client.ProfileSha256 -cne $client2.ProfileSha256) {
+        throw 'Second build does not preserve the approved input.'
+    }
     [IO.File]::Copy("$share\Server\Release.json","$root\Release.json")
     if ((Get-HpcDigest "$root\Release.json") -cne $server.ReleaseSha256 -or
         (Get-HpcDigest "$root\Cluster.json") -cne (Get-HpcDigest "$share\Server\Management\Cluster.json") -or
@@ -228,7 +241,8 @@ function Initialize-Run10Station {
     foreach ($name in 'Cluster','Site','ClientSite','Release','Client') { $hashes[$name]=Get-HpcDigest "$root\$name.json" }
     Write-HpcOnce "$root\Approved.json" ([ordered]@{
         RunId=$RunId; Expires=$p.Expires; ApproveRetireA=$true; InputSha256=$InputSha256; Hashes=$hashes
-        ServerSource=$server.Path; ClientSource=$client.Path; OrderSigner=$p.OrderSigner
+        ServerSource=$server.Path; ClientSource=$client.Path; OrderSigner=$p.OrderSigner; CodeSigner=$p.CodeSigner
+        ServerR2=$server2.Path; ClientR2=$client2.Path; ReleaseR2=$server2.ReleaseSha256; ClientReleaseR2=$client2.ReleaseSha256
         BLeaf=$p.BLeaf; CLeaf=$p.CLeaf; DLeaf=$p.DLeaf; EThumbprint=$p.EThumbprint; ELeaf=$p.ELeaf
     })
     [pscustomobject]@{

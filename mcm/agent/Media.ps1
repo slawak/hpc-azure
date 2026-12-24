@@ -8,15 +8,18 @@ function Get-McmDigest([byte[]]$Bytes) {
 
 # https://learn.microsoft.com/rest/api/storageservices/create-user-delegation-sas
 # One read-only SAS per immutable ZIP. Never accept account or container access.
-function Assert-McmBlob($Entry,[long]$ExpiresUtc,[switch]$Hpc) {
+function Assert-McmBlob($Entry,[long]$ExpiresUtc,[switch]$Hpc,[switch]$Tools) {
     if ($Entry.Sha256 -cnotmatch '^[A-Fa-f0-9]{64}\z' -or
-        (!$Hpc -and $Entry.TreeSha256 -cnotmatch '^[A-Fa-f0-9]{64}\z') -or
+        (!$Hpc -and !$Tools -and $Entry.TreeSha256 -cnotmatch '^[A-Fa-f0-9]{64}\z') -or
         ($Hpc -and ($Entry.Sha256 -ine '30D5949C3994812D93AEFF7DD518F5FB421E9BAF1A375F0CDD901831B32FE04F' -or
             ($Entry.Keys | Sort-Object) -join ',' -cne 'Sha256,Uri')) -or
+        ($Tools -and ($Entry.Sha256 -ine 'B5C32EC7902748648624F97C70A6D5637D93E9DB4F21F9713868D7933E419EFB' -or
+            ($Entry.Keys | Sort-Object) -join ',' -cne 'Sha256,Uri')) -or
         $Entry.Uri -isnot [string] -or $Entry.Uri.Length -gt 4096 -or
-        $Entry.Uri -cnotmatch '^https://[a-z0-9]{3,24}\.blob\.core\.windows\.net/[a-z0-9-]{3,63}/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9._-]+\.zip\?[A-Za-z0-9_.=~%&:+/-]+\z') {
+        $Entry.Uri -cnotmatch '^https://[a-z0-9]{3,24}\.blob\.core\.windows\.net/[a-z0-9-]{3,63}/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9._-]+\.(zip|msi)\?[A-Za-z0-9_.=~%&:+/-]+\z') {
         throw 'Expected one pinned Azure Blob ZIP with a read-only SAS.'
     }
+    if ($Tools.IsPresent -ne $Entry.Uri.Contains('.msi?')) { throw 'Wrong media extension.' }
     $params=@{}
     foreach ($pair in $Entry.Uri.Split('?')[1].Split('&')) {
         $key,$raw = $pair -split '=',2
@@ -78,11 +81,11 @@ function Assert-McmApproval($Media,[long]$ExpiresUtc) {
                 throw 'Unapproved Run 10 download recipe.'
             }
         } else {
-            if (($Media.Blobs.Keys | Sort-Object) -join ',' -cne 'Hpc,Prerequisites,Site,Sql,SqlModule') {
-                throw 'Require four site archives and the approved Hpc blob for both SQL01 and OPS01.'
+            if (($Media.Blobs.Keys | Sort-Object) -join ',' -cne 'Hpc,Prerequisites,Site,Sql,SqlModule,Tools') {
+                throw 'Require four site archives and the approved Hpc blob and PowerShell installer.'
             }
             foreach ($name in $Media.Blobs.Keys) {
-                Assert-McmBlob $Media.Blobs[$name] $ExpiresUtc -Hpc:($name -ceq 'Hpc')
+                Assert-McmBlob $Media.Blobs[$name] $ExpiresUtc -Hpc:($name -ceq 'Hpc') -Tools:($name -ceq 'Tools')
             }
         }
         return
@@ -122,6 +125,7 @@ function Assert-Run10Media($Media,$Manifest) {
         throw 'Missing or expired Run 10 media approval.'
     }
     Assert-McmApproval $Media $Manifest.mediaUntil
+    if ($Media.VmEvaluation) { throw 'Run 10 requires private blobs staged before installation.' }
 }
 
 function Assert-McmMedia($Paths,[long]$ExpiresUtc) {

@@ -155,7 +155,7 @@ function Get-McmNsgViolations($Nodes) {
     @{count=@{field=$r;where=@{anyOf=$unexpected}};greater=0}
 }
 
-function Get-McmGuardRule($Id,$Lab,$Until,[switch]$Run10) {
+function Get-McmGuardRule($Id,$Lab,$Until,[switch]$Run10,[string]$ImageVersion) {
     $nodes = Get-McmGuardNodes -Run10:$Run10
     $defaultDns = @("nic-$Id-dc01")
     $defaultDns += "nic-$Id-ca01"
@@ -179,6 +179,7 @@ function Get-McmGuardRule($Id,$Lab,$Until,[switch]$Run10) {
         @{field="$vm/storageProfile.imageReference.publisher";notEquals='MicrosoftWindowsServer'}
         @{field="$vm/storageProfile.imageReference.offer";notEquals='WindowsServer'}
         @{field="$vm/storageProfile.imageReference.sku";notEquals='2025-datacenter-g2'}
+        if ($Run10) { @{field="$vm/storageProfile.imageReference.version";notEquals=$ImageVersion} }
         @{field="$vm/storageProfile.imageReference.id";exists='true'}
         @{field="$os.createOption";notEquals='FromImage'}
         @{field="$os.managedDisk.storageAccountType";notEquals='StandardSSD_LRS'}
@@ -355,7 +356,7 @@ function Get-McmGuardRule($Id,$Lab,$Until,[switch]$Run10) {
 
 function Get-McmGuardPaths($Plan) {
     $ids = @($Plan.subscriptionId,$Plan.tenantId,$Plan.lease,$Plan.role,$Plan.grant,$Plan.principalId)
-    if (!$Plan['manualCleanup']) { $ids += $Plan.timerGrant }
+    if (!$Plan['manualCleanup'] -and !$Plan['run10']) { $ids += $Plan.timerGrant }
     foreach ($id in $ids) { Assert-AccessGuid $id }
     $suffix = $Plan.lease.Substring(0,8)
     if ($Plan.profile -cne 'McmStandard24' -or $Plan.location -cne 'swedencentral' -or
@@ -381,7 +382,7 @@ function Get-McmGuard($Plan) {
     if ($Plan.accessEpoch -ne (Get-McmAccessDeadline $Plan) -or $until -le [datetimeoffset]::UtcNow -or
         $until -gt [datetimeoffset]::UtcNow.AddSeconds((Get-McmLeaseLimit $Plan))) { throw 'Unexpected guard expiry.' }
     $label = "HPC MCM guard $($Plan.lease)"
-    $policy = Get-McmGuardRule $Plan.labId $paths.Lab $until.UtcDateTime.ToString('o',[cultureinfo]::InvariantCulture) -Run10:([bool]$Plan['run10'])
+    $policy = Get-McmGuardRule $Plan.labId $paths.Lab $until.UtcDateTime.ToString('o',[cultureinfo]::InvariantCulture) -Run10:([bool]$Plan['run10']) -ImageVersion $Plan['imageVersion']
     @{
         paths=$paths
         role=@{properties=@{

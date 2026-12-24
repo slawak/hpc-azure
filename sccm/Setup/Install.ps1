@@ -53,7 +53,8 @@ function Invoke-HpcSetup {
         [Parameter(Mandatory)]$Cluster,
         [Parameter(Mandatory)]$Generation,
         [Parameter(Mandatory)][string]$MediaPath,
-        [Parameter(Mandatory)][string]$StateRoot
+        [Parameter(Mandatory)][string]$StateRoot,
+        [switch]$Reinstall
     )
     Set-StrictMode -Version Latest
     $ErrorActionPreference = 'Stop'
@@ -61,6 +62,10 @@ function Invoke-HpcSetup {
     $role = Get-HpcLocalRole $Cluster
     Assert-HpcServerContext $Cluster
     $arguments = @(Get-HpcInstallArguments $Cluster $Generation)
+    if ($Reinstall) {
+        if ($Generation.Source -cne 'ExistingStore' -or $Cluster.Domain -ine 'hpc.test') { throw 'Wrong recovery target.' }
+        if ($role -eq 'HN') { $arguments += '-KeepData' }
+    }
     Assert-HpcSetupLeaf $Generation
     $root = Get-Item -LiteralPath $StateRoot -Force
     if (!$root.PSIsContainer -or $root.FullName.StartsWith('\\') -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -98,7 +103,16 @@ function Invoke-HpcSetup {
     $null = New-Item -ItemType Directory -Path $work
     try {
         $setup = Expand-HpcFullMedia $MediaPath $work
-        if ($role -eq 'HN') { Confirm-HpcCatalogs $Cluster -Empty }
+        if ($role -eq 'HN' -and $Reinstall) {
+            # No local HPC registry yet. Verify all seven existing schemas as the
+            # unprivileged setup identity before allowing the data-preserving path.
+            Assert-HpcSqlDns $Cluster
+            foreach ($db in Get-HpcCatalogPlan) {
+                $sql="SELECT CASE WHEN OBJECT_ID(N'dbo.$($db.Table)',N'U') IS NULL THEN 0 ELSE 1 END;"
+                if ((Invoke-HpcSqlProbe $Cluster $db.Name $sql $false) -ne 1) { throw 'Recovery database absent.' }
+            }
+        }
+        elseif ($role -eq 'HN') { Confirm-HpcCatalogs $Cluster -Empty }
         else { Assert-HpcComputeIsolation $Cluster }
         # Claim this host atomically, before launching the installer. On failure
         # Code=-1 keeps the gate closed even if SQL schemas were partially loaded.

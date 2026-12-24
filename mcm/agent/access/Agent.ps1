@@ -16,7 +16,7 @@ function Assert-McmAgentManifest($Manifest) {
     $ids = @($Manifest.subscriptionId,$Manifest.tenantId,$Manifest.clientId,$Manifest.principalId,
         $Manifest.lease,$Manifest.grant)
     $deadline = Get-McmAccessDeadline $Manifest
-    if (!$Manifest['manualCleanup']) { $ids += $Manifest.timerGrant }
+    if (!$Manifest['manualCleanup'] -and !$Manifest['run10']) { $ids += $Manifest.timerGrant }
     foreach ($id in $ids) { Assert-AccessGuid $id }
     if ($Manifest.mediaSha256 -cnotmatch '\A[A-F0-9]{64}\z' -or
         ($Manifest.accessResourceIds -join ',') -cne ((Get-McmAccessIds $Manifest) -join ',')) {
@@ -75,7 +75,7 @@ function Assert-McmAgentBoundary($Manifest) {
     $raw = $null
     try {
         $base = "/subscriptions/$($Manifest.subscriptionId)/resourceGroups"
-        if ($Manifest['manualCleanup']) {
+        if ($Manifest['manualCleanup'] -or $Manifest['run10']) {
             $probe = "$base/rg-hpc-test-probe"
             Invoke-McmBoundaryRead $bearer $probe '2022-09-01' -Denied
             Invoke-McmBoundaryRead $bearer "$probe/resources" '2021-04-01' -Denied

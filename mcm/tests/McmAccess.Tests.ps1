@@ -50,13 +50,11 @@ $changed.expiresUtc = [datetimeoffset]::UtcNow.AddMinutes(-1).ToUnixTimeSeconds(
 $changed.expiresUnix = $changed.expiresUtc+900
 Reject-McmAccess { Assert-McmAgentManifest $changed } '*expired*'
 
-# Independent timer and the same agent role for the extended topology.
+# No timer and the same agent role for the extended topology.
 $end = [datetimeoffset]::UtcNow.AddHours(48).ToUnixTimeSeconds()
-$longLease = Get-McmLease $uid $tid $lease $end $grant -Run10
+$longLease = Get-McmLease $uid $tid $lease $end $null -Run10 -ImageVersion '26100.1234.250101'
 $markers = $longLease.Paths.Marker
-$markers.hpcHourlyUsd = '1.25'
-$markers.hpcRemainingUsd = '100'
-$extended = New-McmAccessRecord $tid $uid $lease $end $grant ('A'*64) -Run10Tags $markers
+$extended = New-McmAccessRecord $tid $uid $lease $end $null ('A'*64) -Run10Tags $markers
 foreach ($id in 'clientId','principalId','applicationId') { $extended[$id] = [guid]::NewGuid().ToString() }
 Assert-McmAccessRecord $extended $tid $uid $lease
 $longManifest = New-McmAgentManifest $extended ('B'*64)
@@ -69,7 +67,7 @@ $guard = Get-McmGuard $extended
 if (($guard.role.properties.permissions[0].actions -join ',') -cne ((Get-McmAgentActions | Sort-Object) -join ',')) {
     throw 'The extended lease must not grant further rights.'
 }
-foreach ($key in 'run10','manualCleanup','mediaUntil','remainingUsd','estimatedHourlyUsd') {
+foreach ($key in 'run10','manualCleanup','mediaUntil','timerGrant','imageVersion') {
     $changed=$copy.Clone()
     $changed[$key] = if ($key -eq 'manualCleanup') { $true } else { 0 }
     Reject-McmAccess { Assert-McmAgentManifest $changed } '*Run 10*'
@@ -77,9 +75,11 @@ foreach ($key in 'run10','manualCleanup','mediaUntil','remainingUsd','estimatedH
 $changed=$copy.Clone()
 foreach ($key in 'expiresUnix','expiresUtc','mediaUntil') { $changed[$key]+=600 }
 Reject-McmAccess { Assert-McmAgentManifest $changed } '*expired*'
-$markers.hpcHourlyUsd = '1.24'
-if (Test-McmGroupMode $copy $markers) { throw 'Acceptance of lower cost assumption after approval.' }
-Write-Host 'PASS Run 10 timed-only handoff, media, budget and unchanged agent actions.'
+$markers.hpcImageVersion = 'latest'
+if (Test-McmGroupMode $copy $markers) { throw 'Accepting a changed image version.' }
+if ($copy.Contains('remainingUsd') -or $copy.Contains('estimatedHourlyUsd') -or $copy.timerGrant -or
+    ($guard.definition | ConvertTo-Json -Depth 60) -notlike '*26100.1234.250101*') { throw 'Unexpected guard or handoff.' }
+Write-Host 'PASS Run 10 fixed access and media deadlines, image pin and unchanged agent actions.'
 
 $fake = @{
     app=$null; sp=$null; guard=$false; control=$true; lab=$true
@@ -281,6 +281,29 @@ $paths=@{Operator="$root/operator";Control="$root/operator/control.json";Auth="$
     Manifest="$root/handoff/agent.json";Certificate="$root/handoff/certificate.pem"}
 try {
     foreach ($dir in $paths.Auth,$paths.Work,$paths.Handoff,$paths.Operator) { New-OperatorDirectory $dir }
+    & {
+        $ctx=$longLease
+        $ctx.Paths.Marker.hpcImageVersion=$copy.imageVersion
+        $env:ARM_CLIENT_ID=$copy.clientId
+        $before=$fake.probes
+        Assert-McmAgentBoundary $copy
+        if ($fake.probes -ne $before+2) { throw 'Expected both Run 10 boundary checks.' }
+        $env:ARM_CLIENT_ID=$sample.clientId
+        Assert-McmAccessLease $extended $ctx -Empty
+        $ctx.Paths.Marker.hpcGrant=$grant
+        Reject-McmAccess { Assert-McmAccessLease $extended $ctx -Empty } '*timer grant*'
+        $ctx.Paths.Marker.Remove('hpcGrant')
+        $retired=$extended.Clone()
+        $retired.phase='Revoked'
+        $fake.excess=$true
+        Reject-McmAccess { Remove-McmAccess $retired $ctx $paths } '*empty*'
+        $fake.excess=$false
+        Remove-McmAccess $retired $ctx $paths
+        if ($retired.phase -cne 'Cleaned' -or $fake.lab) { throw 'Incomplete Run 10 cleanup.' }
+        $fake.lab=$true
+        [IO.File]::Delete($paths.Control)
+        Write-Host 'PASS Run 10 group, both probe denials, timer rejection and empty-group cleanup.'
+    }
     foreach ($number in 1,2) {
         $binding=$extended.Clone()
         $binding.runId=[guid]::NewGuid().ToString('N')

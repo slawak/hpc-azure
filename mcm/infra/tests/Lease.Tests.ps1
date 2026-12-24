@@ -76,11 +76,15 @@ $usage = @(
     @{name=@{value='virtualMachines'};currentValue=0;limit=7}
 )
 $later = [datetimeoffset]::UtcNow.AddHours(48).ToUnixTimeSeconds()
-$extended = Get-McmLease @ids -Expiry $later -Run10
-if ($extended.Paths.Marker.hpcRun -cne '10' -or
-    $extended.Body.properties.definition.actions.ExpireLab.expression -notlike "*$later*" -or
-    $extended.Binding.scope -cne $lab) { throw 'Incorrect Run 10 expiry.' }
-Expect-McmFailure { Get-McmLease @ids -Expiry ($later+120) -Run10 } '*expiry*'
+$run10Ids = $ids.Clone()
+$run10Ids.Grant=$null
+$run10Ids.ImageVersion='26100.1234.250101'
+$extended = Get-McmLease @run10Ids -Expiry $later -Run10
+if ($extended.Paths.Marker.hpcRun -cne '10' -or $extended.Paths.Marker.hpcImageVersion -cne $run10Ids.ImageVersion -or
+    $extended.Contains('Body') -or $extended.Contains('Binding') -or $extended.Paths.Contains('Control') -or
+    $extended.Paths.Marker.Contains('hpcGrant')) { throw 'Unexpected Run 10 timer or image.' }
+Expect-McmFailure { Get-McmLease @run10Ids -Expiry ($later+120) -Run10 } '*expiry*'
+Expect-McmFailure { Get-McmLease @ids -Expiry $later -Run10 } '*timer grant*'
 Expect-McmFailure { Get-McmLease @ids -Expiry $later } '*expiry*'
 Expect-McmFailure { Test-McmQuota $skus $usage -Run10 } '*cores needs 28*'
 $rows = @(Test-McmQuota $skus $usage)
@@ -102,6 +106,11 @@ $extendedQuota = @(Test-McmQuota $skus $cliUsage -Run10)
 if (($extendedQuota | Where-Object Metric -eq 'cores').Needed -ne 28 -or
     ($extendedQuota | Where-Object Metric -eq 'virtualMachines').Needed -ne 9 -or
     ($extendedQuota | Where-Object Metric -eq 'standardDSv5Family').Needed -ne 16) { throw 'Wrong Run 10 quota.' }
+$cliUsage[0].currentValue = '2'
+$null=Test-McmQuota $skus $cliUsage -Run10
+$cliUsage[0].currentValue = '3'
+Expect-McmFailure { Test-McmQuota $skus $cliUsage -Run10 } '*30-vCPU*'
+$cliUsage[0].currentValue = '0'
 $regional = Test-McmQuota $skus $cliUsage | Where-Object Metric -eq 'cores'
 if ($regional.Limit -isnot [long] -or $regional.Limit -ne 40 -or $regional.Free -ne 40) {
     throw 'Expected numeric CLI quota counts.'
@@ -128,20 +137,36 @@ $temp = [IO.Directory]::CreateTempSubdirectory('hpc-mcm-watchdog-').FullName
 try {
     $module = [IO.Directory]::CreateDirectory("$temp/mcm/infra").FullName
     $access = [IO.Directory]::CreateDirectory("$temp/agent/access").FullName
-    foreach ($scriptName in 'New-McmLease','Test-McmCapacity','Remove-McmLease','Lease') {
+    $agent = [IO.Directory]::CreateDirectory("$temp/mcm/agent/terraform").FullName
+    Copy-Item -LiteralPath "$PSScriptRoot/../../agent/terraform/CheckPlan.ps1" -Destination $agent
+    foreach ($scriptName in 'New-McmLease','Test-McmCapacity','Remove-McmLease','Remove-Run10Lab','Lease') {
         Copy-Item -LiteralPath "$PSScriptRoot/../$scriptName.ps1" -Destination $module
     }
     foreach ($scriptName in 'Access.Model','Access.Lifecycle','VS50.Watchdog') {
         Copy-Item -LiteralPath "$PSScriptRoot/../../../agent/access/$scriptName.ps1" -Destination $access
     }
     $arm = @{}
-    $fixture = @{ tenant=$ids.TenantId; principal=[guid]::NewGuid().ToString(); extra=@() }
+    $fixture = @{ tenant=$ids.TenantId; principal=[guid]::NewGuid().ToString(); extra=@();probe=$true }
     Set-Content -LiteralPath "$access/Access.Arm.ps1" -Value @'
 function Connect-BootstrapAccount($Plan) { if ($Plan.tenantId -ne $fixture.tenant) { throw 'Foreign tenant.' } }
 function Remove-AdminObject($Path,$Version) { $arm.Remove($Path) }
 function Invoke-AdminArm {
     param($Method,$Path,$Version,$Body,[switch]$Optional,[string]$PrincipalFilter)
     if ($Method -eq 'GET') {
+        if ($Path.EndsWith('/resourceGroups/rg-hpc-test-probe')) {
+            return @{id=$Path;properties=@{provisioningState=if ($fixture.probe) {'Succeeded'} else {'Failed'}}}
+        }
+        if ($Path.EndsWith('/skus/2025-datacenter-g2/versions')) {
+            foreach ($v in '26100.998.250101','26100.1234.250101') {
+                @{id="$Path/$v";location='swedencentral';name=$v}
+            }
+            return
+        }
+        if ($Path.EndsWith('/versions/26100.1234.250101')) {
+            return @{id=$Path;name='26100.1234.250101';location='swedencentral';properties=@{
+                hyperVGeneration='V2';osDiskImage=@{operatingSystem='Windows'}
+            }}
+        }
         if ($Path -match '/providers/Microsoft\.[a-z]+$') { return @{registrationState='Registered'} }
         if ($Path.EndsWith('/resources')) { return @{value=$fixture.extra} }
         if ($Path.EndsWith('/roleAssignments')) {
@@ -180,10 +205,23 @@ function Invoke-AdminArm {
     $account = @{SubscriptionId=$ids.SubscriptionId; TenantId=$ids.TenantId}
     Expect-McmFailure { & "$module/New-McmLease.ps1" @account -RemainingUsd 40 -WhatIf } '*omit both*'
     Expect-McmFailure { & "$module/New-McmLease.ps1" @account -EstimatedHourlyUsd 3 -WhatIf } '*omit both*'
-    Expect-McmFailure { & "$module/New-McmLease.ps1" @account -Run10 } '*Confirm*'
+    $fixture.probe=$false
+    Expect-McmFailure { & "$module/New-McmLease.ps1" @account -Run10 -WhatIf } '*rg-hpc-test-probe*'
+    $fixture.probe=$true
+    Expect-McmFailure { & "$module/New-McmLease.ps1" @account -LeaseId $ids.Lease -WhatIf } '*only to Run 10*'
+    Expect-McmFailure { & "$module/New-McmLease.ps1" @account -Run10 -LeaseId ([guid]::Empty.ToString()) -WhatIf } '*GUID*'
+    Expect-McmFailure { & "$module/New-McmLease.ps1" @account -Run10 -LeaseId $ids.TenantId -WhatIf } '*independent*'
+    $policy="/subscriptions/$($ids.SubscriptionId)/providers/Microsoft.Authorization/policyDefinitions/hpc-mcm-$($ids.Lease)"
+    $arm[$policy]=@{id=$policy}
+    Expect-McmFailure { & "$module/New-McmLease.ps1" @account -Run10 -LeaseId $ids.Lease -WhatIf } '*policy collision*'
+    $arm.Remove($policy)
+    $preview = & "$module/New-McmLease.ps1" @account -Run10 -WhatIf -LeaseId $ids.Lease
+    if ($preview.LeaseId -cne $ids.Lease) { throw 'Unexpected replacement of caller lease ID.' }
+    if (!$preview.Preview -or $preview.ImageVersion -cne '26100.1234.250101') { throw 'Expected newest Gen2 image.' }
+    Expect-McmFailure { & "$module/New-McmLease.ps1" @account -Run10 -ImageVersion latest } '*fixed image*'
     Expect-McmFailure { & "$module/New-McmLease.ps1" @account -Run10 -LifetimeMinutes 480 } '*fixed*'
     Expect-McmFailure { & "$module/New-McmLease.ps1" @account -LifetimeMinutes 601 } '*600 minutes*'
-    Expect-McmFailure { & "$module/New-McmLease.ps1" @account -Run10 -EstimatedHourlyUsd 1 -RemainingUsd 50 } '*exceeds*'
+    Expect-McmFailure { & "$module/New-McmLease.ps1" @account -Run10 -EstimatedHourlyUsd 1 -RemainingUsd 50 } '*standard profile*'
     & "$module/New-McmLease.ps1" @account -LifetimeMinutes 480 -WhatIf
     if ($arm.Count) { throw 'Preview changed the lab.' }
     $leaseRecord = & "$module/New-McmLease.ps1" @account -EstimatedHourlyUsd 3 -RemainingUsd 40
@@ -204,18 +242,27 @@ function Invoke-AdminArm {
     & $remove
     if ($arm.Count) { throw 'Orphaned timer resources.' }
     $start = [datetimeoffset]::UtcNow.ToUnixTimeSeconds()
-    $leaseRecord = & "$module/New-McmLease.ps1" @account -Run10 -EstimatedHourlyUsd 1.25 -RemainingUsd 100
-    $tags = $arm[$fixture.workflow].tags
-    if ($arm.Count -ne 5 -or $leaseRecord.EstimatedUsd -ne 66.69d -or
+    $leaseRecord = & "$module/New-McmLease.ps1" @account -Run10 -ImageVersion $preview.ImageVersion -LeaseId $preview.LeaseId
+    if ($leaseRecord.LeaseId -cne $ids.Lease) { throw 'Created unapproved lab.' }
+    Expect-McmFailure { & "$module/New-McmLease.ps1" @account -Run10 -LeaseId $ids.Lease -WhatIf } '*group name collision*'
+    Expect-McmFailure { & "$module/New-McmLease.ps1" @account -Run10 -LeaseId $ids.Lease } '*group name collision*'
+    $labPath="/subscriptions/$($ids.SubscriptionId)/resourceGroups/$($leaseRecord.ResourceGroupName)"
+    $tags = $arm[$labPath].tags
+    if ($arm.Count -ne 1 -or $leaseRecord.Preview -or $tags.Contains('hpcRemainingUsd') -or $tags.Contains('hpcHourlyUsd') -or
         $leaseRecord.ExpiresUtc.ToUnixTimeSeconds() -lt $start + 172800 -or
         $leaseRecord.ExpiresUtc.ToUnixTimeSeconds() -gt [datetimeoffset]::UtcNow.ToUnixTimeSeconds() + 172800 -or
-        $tags.hpcRun -cne '10' -or $tags.hpcHourlyUsd -cne '1.25' -or $tags.hpcRemainingUsd -cne '100' -or
-        (& $test) -ne 'offline') { throw 'Run 10 timer or budget binding failed.' }
-    $arm.Remove("/subscriptions/$($ids.SubscriptionId)/resourceGroups/$($leaseRecord.ResourceGroupName)")
-    $arm.Remove($fixture.grant)
-    & $remove
-    if ($arm.Count) { throw 'Orphaned Run 10 timer.' }
-    'PASS Run 10 fixed deadline, quota, budget, operator timer and cleanup.'
+        $tags.hpcRun -cne '10' -or $tags.hpcCleanup -cne 'Agent' -or $tags.Contains('hpcGrant') -or
+        $tags.hpcImageVersion -cne $preview.ImageVersion -or (& $test) -ne 'offline') { throw 'Incorrect Run 10 group.' }
+    $emergency = @{LeaseId=$leaseRecord.LeaseId; ConfirmLab=$tags.hpcLab}
+    $fixture.extra=@(@{id="$labPath/providers/Microsoft.Network/networkInterfaces/foreign"})
+    Expect-McmFailure { & "$module/Remove-Run10Lab.ps1" @account @emergency -Confirm:$false } '*unexpected resource*'
+    $fixture.extra=@(@{id="$labPath/providers/Microsoft.Network/networkInterfaces/nic-$($tags.hpcLab)-cl01"})
+    & "$module/Remove-Run10Lab.ps1" @account @emergency -WhatIf
+    if ($arm.Count -ne 1) { throw 'Unexpected emergency deletion.' }
+    & "$module/Remove-Run10Lab.ps1" @account @emergency -Confirm:$false
+    if ($arm.Count) { throw 'Run 10 cleanup incomplete.' }
+    $fixture.extra=@()
+    'PASS Run 10 fixed deadline, regional image pin, supervised emergency removal and no timer.'
     $start = [datetimeoffset]::UtcNow.ToUnixTimeSeconds()
     $leaseRecord = & "$module/New-McmLease.ps1" @account -LifetimeMinutes 480
     if ($arm.Count -ne 5 -or $null -ne $leaseRecord.EstimatedUsd -or

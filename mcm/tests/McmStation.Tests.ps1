@@ -10,7 +10,8 @@ $ErrorActionPreference='Stop'
 $files=Get-McmSupportFiles OPS01
 foreach ($required in 'run10/Station.ps1','run10/Schedule.ps1','run10/Archive.ps1','run10/PrepareStation.ps1',
     'run10/Client.ps1','run10/ClientTransport.ps1','run10/LabEnrollment.ps1','sccm/Operations/Invoke-Command.ps1',
-    'sccm/ConfigMgr/Rollout.ps1','sccm/Management/Hpc.Pki.ps1','sccm/Client/Access.ps1','sccm/Build.ps1') {
+    'sccm/ConfigMgr/Rollout.ps1','sccm/Management/Hpc.Pki.ps1','sccm/Client/Access.ps1','sccm/Build.ps1',
+    'sccm/ConfigMgr/Lifecycle.ps1','sccm/Invoke-Lifecycle.ps1','sccm/Lifecycle.ps1') {
     if (!$files.Contains($required)) { throw "Missing $required." }
     $bytes=[Convert]::FromBase64String($files[$required])
     if ((Get-McmDigest $bytes) -cne (Get-FileHash "$PSScriptRoot/../../$required").Hash) {
@@ -70,7 +71,7 @@ foreach ($node in 'CL01','CM01','CA01','HN01','SQL01') {
     Assert-Blocked { Get-McmRemoteIdentity $node Run10Station } 'target|authorized'
 }
 $request=@{Node='OPS01';Identity=$identity;RunId='1'*32}
-foreach ($action in 'Publish','Client','Issue','Dispatch') {
+foreach ($action in 'Update','Uninstall','Restore','VerifyRestore','Publish','Client','Issue','Dispatch') {
     $payload=@{Action=$action;ApprovalSha256='a'*64}
     if ($action -in 'Issue','Dispatch') { $payload.Number=2 }
     if ($action -eq 'Dispatch') { $payload.PlanSha256='b'*64; $payload.Through=1 }

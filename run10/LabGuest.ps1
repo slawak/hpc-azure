@@ -23,15 +23,10 @@ function Install-Run10Tools($Request) {
         $digest='B5C32EC7902748648624F97C70A6D5637D93E9DB4F21F9713868D7933E419EFB'
         Set-McmPrivateFolder 'C:\Hpc08Media'
         $msi='C:\Hpc08Media\PowerShell-7.4.13-win-x64.msi'
-        $uri='https://github.com/PowerShell/PowerShell/releases/download/v7.4.13/PowerShell-7.4.13-win-x64.msi'
-        if (!(Test-Path -LiteralPath $msi)) {
-            $tmp="$msi.$([guid]::NewGuid().ToString('N'))"
-            try {
-                Invoke-WebRequest -UseBasicParsing -Uri $uri -MaximumRedirection 3 -TimeoutSec 600 -OutFile $tmp
-                if ((Get-FileHash -LiteralPath $tmp).Hash -cne $digest) { throw 'Unexpected MSI download.' }
-                [IO.File]::Move($tmp,$msi)
-            } finally { [IO.File]::Delete($tmp) }
-        }
+        $source=Read-GuestEnvelope $Request.Payload.Envelope $Request.Payload.Recipient
+        if ($source.RunId -cne $Request.RunId -or $source.Node -cne $Request.Node -or $source.Sha256 -ine $digest -or
+            $source.Uri -cnotmatch '^https://[a-z0-9]{3,24}\.blob\.core\.windows\.net/') { throw 'Wrong installer target.' }
+        Save-McmArchive $source.Uri $msi $digest
         if ((Get-FileHash -LiteralPath $msi).Hash -cne $digest) { throw 'PowerShell MSI drift.' }
         Assert-Run10MicrosoftInstaller $msi
         Invoke-Run10Installer "$env:SystemRoot\System32\msiexec.exe" "/i $msi /qn /norestart USE_MU=0 ENABLE_MU=0"

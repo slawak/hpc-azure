@@ -21,9 +21,8 @@ function Assert-Run10Budget($Manifest,[ValidateSet('10A','10B','10C','10D','10E'
     $remaining=if ($Step) { 1.5d } else { @{ '10A'=34; '10B'=28; '10C'=20; '10D'=14; '10E'=8 }[$Phase] }
     $forecast=$hours+$remaining+2
     if ($hours -lt 0 -or $forecast -gt 47.75 -or
-        ($Phase -eq '10A' -and !$Step -and $Manifest.mediaUntil -lt $Now+6*3600) -or
-        [math]::Ceiling(($forecast+0.5d)*110d*[decimal]$Manifest.estimatedHourlyUsd)/100d -gt [decimal]$Manifest.remainingUsd) {
-        throw "Run 10 $Phase cannot fit in approved time, media window or budget."
+        ($Phase -eq '10A' -and !$Step -and $Manifest.mediaUntil -lt $Now+6*3600)) {
+        throw "Run 10 $Phase cannot fit in approved time or media window."
     }
     if (!$Step -and $forecast -gt 36) { Write-Warning "Run 10 $Phase uses part of the approved contingency." }
 }
@@ -194,19 +193,54 @@ function Save-Run10Snapshot($Context,$Phase) {
     $null=Assert-Run10Snapshot $Context.Results $Phase $Context.Manifest.runId $pin
 }
 
+function Invoke-Run10PackageAcceptance($Context) {
+    if ('10D' -cnotin $Context.State.Finished) { throw 'No protected baseline.' }
+    foreach ($action in 'Update','Uninstall','Restore','VerifyRestore') {
+        $file="$($Context.Results)/Package-$action.json"
+        if ($action -cin $Context.State['PackageSteps']) {
+            Assert-Run10PackageReply (Read-OperatorJson $file) $Context.Manifest.runId $action
+            continue
+        }
+        $last=-1
+        do {
+            Assert-Run10Budget $Context.Manifest 10E -Step
+            $result=Invoke-Run10Station $Context @{Action=$action}
+            Assert-Run10PackageReply $result $Context.Manifest.runId $action -Progress
+            if ($result.Assignments -le $last) { throw 'No progress in package rollout.' }
+            $last=$result.Assignments
+        } until ($result.Complete)
+        if ([IO.File]::Exists($file)) {
+            $saved=Read-OperatorJson $file
+            Assert-Run10PackageReply $saved $Context.Manifest.runId $action
+            if ($saved.Digest -cne $result.Digest) { throw 'Completed package evidence changed.' }
+        } else { Save-Run10Record $Context "Package-$action" $result }
+        if ($action -cne 'Restore') {
+            $barrier=@{Update='SavePackages';Uninstall='RestorePackages';VerifyRestore='CheckBaseline'}[$action]
+            $null=Wait-Run10Observer $Context $barrier
+        }
+        if (!$Context.State.Contains('PackageSteps')) { $Context.State.PackageSteps=@() }
+        $Context.State.PackageSteps+=@($action)
+        Save-McmProgress $Context
+    }
+}
+
 function Invoke-Run10Phases($Context) {
     $schedule=@(Get-Run10Schedule)
     foreach ($phase in '10A','10B','10C','10D','10E') {
         if ($phase -cin $Context.State.Finished) { continue }
-        Assert-Run10Budget $Context.Manifest $phase
+        $continuing=($phase -ceq '10E' -and [bool]$Context.State['PackageSteps']) -or
+            ($phase -ceq '10A' -and [bool]$Context.State.Done.Count) -or [bool]$Context.State['Current']
+        Assert-Run10Budget $Context.Manifest $phase -Step:$continuing
         Assert-McmAgentBoundary $Context.Manifest
         Write-Host "Starting $phase"
         switch ($phase) {
             '10A' {
-                Initialize-McmDirectory $Context
-                Complete-McmCheckpoint $Context Domain
+                if ('Domain' -cnotin $Context.State.Done) {
+                    Initialize-McmDirectory $Context
+                    Complete-McmCheckpoint $Context Domain
+                }
                 Initialize-McmAgentSite $Context
-                Initialize-Run10Databases $Context
+                if ('SQL01/Run10SqlInit' -cnotin $Context.State.Done) { Initialize-Run10Databases $Context }
                 Initialize-Run10Workstations $Context
             }
             '10B' {
@@ -228,6 +262,7 @@ function Invoke-Run10Phases($Context) {
                 if (!$Context.Clients) { Invoke-Run10ClientAcceptance $Context B }
             }
             '10E' {
+                Invoke-Run10PackageAcceptance $Context
                 $trials=Get-Run10Trials
                 foreach ($name in $trials.Keys) {
                     Assert-Run10Budget $Context.Manifest $phase -Step
@@ -251,22 +286,25 @@ function Invoke-Run10Lab($Paths,$Manifest) {
     $resume=[IO.Directory]::Exists($results)
     if ($resume) {
         Assert-OperatorPrivate $results
-        if ([IO.File]::Exists("$results/destroyed.json") -or ![IO.File]::Exists("$results/Accepted-10A.json")) {
-            throw 'No completed 10A checkpoint or already destroyed. Use controlled cleanup.'
+        if ([IO.File]::Exists("$results/destroyed.json") -or ![IO.File]::Exists("$($Paths.Work)/workflow.json")) {
+            throw 'No deployment cursor or already destroyed. Reconcile deployment before continuing.'
         }
         Assert-Run10Budget $Manifest 10B -Step
     } else { Assert-Run10Budget $Manifest 10A }
     $integration=Get-Run10Integration $Paths $Manifest
-    if (!$resume) {
+    if (!$resume -or ![IO.File]::Exists("$results/Accepted-10A.json")) {
         Assert-McmMedia $Paths (Get-McmMediaDeadline $Manifest)
         Assert-Run10Media (Read-OperatorJson $Paths.Media) $Manifest
     }
     $preflight=& $integration['Test-Run10Dependencies'] -Manifest $Manifest -Paths $Paths
     Assert-McmOk $preflight
-    if (!$resume) { New-OperatorDirectory $results }
     $tf=@{Paths=$Paths;Manifest=$Manifest}
-    if (!$resume) { Invoke-McmTerraform @tf -Action Plan }
+    if (!$resume) {
+        Invoke-McmTerraform @tf -Action Plan
+        New-OperatorDirectory $results
+    }
     $ctx=$null
+    $supervised=[IO.File]::Exists("$($Paths.Handoff)/$($Manifest.runId)-supervised.json")
     try {
         if ($resume) { Invoke-McmTerraform @tf -Action Verify }
         else { Invoke-McmTerraform @tf -Action Apply }
@@ -290,10 +328,12 @@ function Invoke-Run10Lab($Paths,$Manifest) {
         try {
             if ($ctx -and $ctx.State.SqlOpen) { Revoke-McmSql $ctx }
         } finally {
-            # No permission to alter the timer, identity, groups or their grants.
-            Assert-McmAgentBoundary $Manifest
-            Invoke-McmTerraform @tf -Action Destroy
-            Write-LocalHpcFile "$results/destroyed.json" (@{runId=$Manifest.runId;empty=$true;utc=[datetime]::UtcNow}|ConvertTo-Json)
+            # The supervised path reserves failure recovery and its deadline for the parent.
+            if (!$supervised) {
+                Assert-McmAgentBoundary $Manifest
+                Invoke-McmTerraform @tf -Action Destroy
+                Write-LocalHpcFile "$results/destroyed.json" (@{runId=$Manifest.runId;empty=$true;utc=[datetime]::UtcNow}|ConvertTo-Json)
+            }
         }
     }
 }

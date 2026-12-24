@@ -206,18 +206,22 @@ run "reject_expired" {
 
 run "run10" {
   command = apply
-  variables { run10 = true }
+  variables {
+    run10         = true
+    image_version = "26100.1234.250101"
+  }
   override_data {
     target = data.azurerm_resource_group.lab
     values = {
       location = "swedencentral"
       tags = {
-        hpcLab    = "hpcmcm08-1234abcd"
-        purpose   = "McmStandard24"
-        hpcLease  = "1234abcd-1111-2222-3333-444444444444"
-        hpcGrant  = "1234abcd-aaaa-2222-3333-444444444444"
-        hpcRun    = "10"
-        hpcExpiry = "2208988800"
+        hpcLab          = "hpcmcm08-1234abcd"
+        purpose         = "McmStandard24"
+        hpcLease        = "1234abcd-1111-2222-3333-444444444444"
+        hpcCleanup      = "Agent"
+        hpcImageVersion = "26100.1234.250101"
+        hpcRun          = "10"
+        hpcExpiry       = "2208988800"
       }
     }
   }
@@ -231,6 +235,7 @@ run "run10" {
   }
   assert {
     condition = (
+      alltrue([for vm in azurerm_windows_virtual_machine.node : vm.source_image_reference[0].version == "26100.1234.250101"]) &&
       length(output.lab.vm_names) == 9 && length(random_password.lab) == 18 &&
       output.lab.private_ips.CL01 == "10.77.0.8" && output.lab.private_ips.OPS01 == "10.77.0.9" &&
       length(azurerm_network_interface.node["CA01"].dns_servers) == 0 &&

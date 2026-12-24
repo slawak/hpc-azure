@@ -29,13 +29,13 @@ function Get-Run10Schedule {
 
 function Get-Run10Trials {
     # Never damage the active certificate to test rejection. Use the isolated
-    # fixture set first, then recoverable clones. Timer expiry is a separate drill.
+    # test material first, then restore affected components in the main lab.
     [ordered]@{
         BadPfx='ImportRejected'; WrongSan='BindingRejected'; Revoked='ChainRejected'
         NoKey='SwitchBlocked'; Tampered='PackageRejected'; Unauthorized='DeniedNoJob'
         Controller='SingleAssignment'; SlowClient='VerifiedSameAssignment'
         Rotation='RecoveredConsistent'; DamagedSetup='RestoredVerified'
-        HeadDown='HeadRecovered'; SqlDown='SqlRecovered'; AgentDown='IndependentDeletion'
+        HeadDown='HeadRecovered'; SqlDown='SqlRecovered'
     }
 }
 

@@ -46,7 +46,7 @@ Der [Empfänger](../Operations/Invoke-Command.ps1) prüft das lokale Paket und d
 
 ## 3. Einen Plan prüfen und ausführen
 
-Auf der Verwaltungsstation erzeugt der berechtigte Betreiber einen Plan und die verschlüsselten Einzelaufträge. Die ausführende Stelle erhält den Pfad und über den Freigabeprozess den erwarteten SHA-256-Wert. In Windows PowerShell 5.1 x64 die geprüfte Management-Installation gemäß Abschnitt 4 im [Handbuch Management](Betrieb-Management.md) einlesen. `$base` bezeichnet dort den lokalen Installationspfad, `$c` das Clusterprofil und `$release` die freigegebene Version.
+Auf der Verwaltungsstation erzeugt der berechtigte Betreiber einen Plan und die signierten Einzelaufträge. Die ausführende Stelle erhält den Pfad und über den Freigabeprozess den erwarteten SHA-256-Wert. In Windows PowerShell 5.1 x64 die geprüfte Management-Installation gemäß Abschnitt 4 im [Handbuch Management](Betrieb-Management.md) einlesen. `$base` bezeichnet dort den lokalen Installationspfad, `$c` das Clusterprofil und `$release` die freigegebene Version.
 
 ### 3.1 Freigabe vor jeder Zuweisung lesen
 

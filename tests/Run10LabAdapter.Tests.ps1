@@ -156,7 +156,7 @@ function Initialize-Run10LabPki($Context,$OrderSigner,$OrderSignerSha256) {
     $paths=@{Source=$source;Handoff="$dir/handoff";Manifest="$dir/handoff/agent.json";Media="$dir/handoff/media.json"}
     $now=[datetimeoffset]::UtcNow.ToUnixTimeSeconds()
     $m=@{run10=$true;expiresUnix=$now+172800;expiresUtc=$now+171900;mediaUntil=$now+36000
-        estimatedHourlyUsd=2;remainingUsd=110;runId=$run;labId='hpcmcm08-01234567'}
+        imageVersion='26100.1234.250101';timerGrant=$null;runId=$run;labId='hpcmcm08-01234567'}
     Write-LocalHpcFile $paths.Manifest ($m|ConvertTo-Json)
     Write-LocalHpcFile $paths.Media '{"Schema":2,"VmEvaluation":true}'
     $register=@{ModuleSha256=$pins['run10/LabIntegration.ps1'];ConfirmLab=$m.labId
@@ -165,16 +165,16 @@ function Initialize-Run10LabPki($Context,$OrderSigner,$OrderSignerSha256) {
     Assert-Blocked { & "$source/run10/Register-Run10Integration.ps1" @register } 'prior handoff'
     $api=Get-Run10Integration $paths $m
     $o=@{RunId=$run;LabId=$m.labId;Expires=$m.expiresUtc;Trials=@((Get-Run10Trials).Keys)
-        FixtureId='b'*32;TimerLabId=$m.labId}
+        FixtureId='b'*32;RecoveryLab='hpcmcm08-87654321'}
     $observer="$dir/handoff/$run-observer.json"
     Write-LocalHpcFile $observer ($o|ConvertTo-Json)
     Assert-Blocked { & $api['Test-Run10Dependencies'] $m $paths } 'isolated recovery'
-    $o.TimerLabId='hpcmcm08-87654321'
+    $o.RecoveryLab=$m.labId
     Write-LocalHpcFile $observer ($o|ConvertTo-Json)
     $preflight=& $api['Test-Run10Dependencies'] $m $paths
     Assert-McmOk $preflight
     if ($preflight.FixtureId -cne $o.FixtureId) { throw 'Wrong fixture.' }
-    $ctx=@{Paths=$paths;Manifest=$m;Keys=$keys;Credentials=(New-TestInventory).credentials.value
+    $ctx=@{Paths=$paths;Manifest=$m;Media=@{Blobs=@{Tools=@{Uri='private';Sha256='f'*64}}};Keys=$keys;Credentials=(New-TestInventory).credentials.value
         State=@{Site=@{Ids=@{HN01=1;CN01=2;CN02=3;OPS01=4;CL01=5;SQL01=6}}}
         Dispatch=(Get-Command Invoke-TestGuest).ScriptBlock;Calls=[Collections.Generic.List[string]]::new();Fault=''}
     $initialize={ & $api['Initialize-Run10Dependencies'] $ctx }

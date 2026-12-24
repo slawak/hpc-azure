@@ -1,5 +1,5 @@
 # Operator only. Start before the sandbox. Never import or execute a file supplied by the agent.
-# The separate recovery installation owns the disposable fixtures, credentials and original logs.
+# Recover the main lab in place. No lab-group deletion or second environment.
 #requires -Version 7.4
 [CmdletBinding()]
 param(
@@ -9,11 +9,15 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+$paths=$run=$name=$null
 . "$PSScriptRoot/../mcm/agent/sandbox/Sandbox.ps1"
 . "$PSScriptRoot/../mcm/agent/access/Agent.ps1"
 . "$PSScriptRoot/Schedule.ps1"
+. "$PSScriptRoot/Checkpoint.ps1"
+. "$PSScriptRoot/../src/Azure.ps1"
 . "$PSScriptRoot/TrialEvidence.ps1"
 $paths=Get-McmSandboxPaths
+Assert-McmSource $paths.Source
 $m=Read-OperatorJson $paths.Manifest
 Assert-McmAgentManifest $m
 if (!$IsLinux -or !$m['run10'] -or $ConfirmLab -cne $m.labId) { throw 'Require the approved timed lab.' }
@@ -25,11 +29,10 @@ if ([IO.Path]::GetExtension($module) -cne '.psm1' -or (Get-FileHash -LiteralPath
 $api=(Import-Module -Name $module -AsCustomObject -Force -Scope Local)
 $run=$m.runId
 $trials=@((Get-Run10Trials).Keys)
-$test=$api.TestRun10Fixtures($run,$m.labId,$m.expiresUtc)
+$test=$api.TestRun10Fixtures($run,$m.labId,$m.expiresUtc,$m,$paths)
 if ($test.FixtureId -cnotmatch '^[0-9a-f]{32}\z' -or $test.FixtureId -ceq $run -or
-    $test.TimerLabId -ceq $m.labId -or $test.TimerLabId -cnotmatch '^hpcmcm08-[a-f0-9]{8}\z' -or
     ($test.Trials -join ',') -cne ($trials -join ',') -or $test.Ready -isnot [bool] -or !$test.Ready) {
-    throw 'Require isolated, recoverable fixtures and a distinct timer lab.'
+    throw 'Require recoverable main-lab fixtures.'
 }
 $archive="$($paths.Operator)/evidence-$run"
 New-OperatorDirectory $archive
@@ -41,9 +44,15 @@ function Publish-Observation($Name,$Data) {
     Write-LocalHpcFile $out $json
 }
 Publish-Observation observer @{RunId=$run;LabId=$m.labId;Expires=$m.expiresUtc;Trials=$trials
-    FixtureId=$test.FixtureId;TimerLabId=$test.TimerLabId}
+    FixtureId=$test.FixtureId;RecoveryLab=$m.labId}
+trap {
+    if ($run -and $name -and $paths) {
+        Write-LocalHpcFile "$($paths.Handoff)/$run-$name.failed.json" (@{RunId=$run;Name=$name}|ConvertTo-Json)
+    }
+    break
+}
 $hashes=[Collections.Generic.HashSet[string]]::new()
-foreach ($name in (@('10A','10B','10C','10D')+$trials+@('10E'))) {
+foreach ($name in (@('10A','10B','10C','10D','SavePackages','RestorePackages','CheckBaseline')+$trials+@('10E'))) {
     $file="$($paths.Work)/results-10/Request-$name.json"
     while (![IO.File]::Exists($file)) {
         if ([datetimeoffset]::UtcNow.ToUnixTimeSeconds() -ge $m.expiresUtc-7200 -or
@@ -59,7 +68,39 @@ foreach ($name in (@('10A','10B','10C','10D')+$trials+@('10E'))) {
         $r.Token -cnotmatch '^[0-9a-f]{32}\z' -or $r.Digest -isnot [string] -or
         ($phase -and $r.Digest -cnotmatch '^[0-9a-f]{64}\z') -or (!$phase -and $r.Digest)) { throw 'Wrong observation request.' }
     $response=@{RunId=$run;Name=$name;Token=$r.Token;Digest=$r.Digest;FixtureId=$test.FixtureId}
-    if (!$phase) {
+    if ($phase) {
+        # Copy only validated relative paths. Re-hash the private copy before
+        # acknowledging it, so a change during export cannot be accepted.
+        $from="$($paths.Work)/results-10"
+        $to="$archive/phases"
+        $null=Assert-Run10Snapshot $from $name $run $r.Digest
+        New-OperatorDirectory "$to/$name"
+        $manifest="Accepted-$name.json"
+        [IO.File]::Copy((Get-OperatorPath "$from/$manifest"),"$to/$manifest")
+        $files=Get-Run10Files "$from/$name"
+        foreach ($key in $files.Keys) {
+            if ($key -cnotmatch '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*\z' -or
+                $key.Split('/') -contains '..') { throw 'Invalid phase entry.' }
+            $dest="$to/$name/$key"
+            $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+            [IO.File]::Copy((Get-OperatorPath "$from/$name/$key"),$dest)
+        }
+        $null=Assert-Run10Snapshot $to $name $run $r.Digest
+    }
+    if ($name -cin '10D','SavePackages','RestorePackages','CheckBaseline') {
+        $now=[datetimeoffset]::UtcNow.ToUnixTimeSeconds()
+        $deadline=[math]::Min([long]$m.expiresUtc-7200,$now+5300L)
+        if ($now -ge $deadline) { throw 'Recovery window closed.' }
+        $ok=switch ($name) {
+            '10D'             { $api.SaveRun10Baseline($run,$deadline) }
+            'SavePackages'    { $api.SaveRun10Packages($run,$deadline) }
+            'RestorePackages' { $api.RestoreRun10Packages($run,$deadline) }
+            'CheckBaseline'   { $api.TestRun10Baseline($run,$deadline) }
+        }
+        if ($ok -isnot [bool] -or !$ok -or [datetimeoffset]::UtcNow.ToUnixTimeSeconds() -gt $deadline) {
+            throw "Unconfirmed recovery operation $name."
+        }
+    } elseif (!$phase) {
         $start=[datetimeoffset]::UtcNow.ToUnixTimeSeconds()
         $deadline=[math]::Min($m.expiresUtc-7200,$start+5400L)
         if ($deadline -le $start) { throw 'Fixture time expired.' }
@@ -75,7 +116,7 @@ foreach ($name in (@('10A','10B','10C','10D')+$trials+@('10E'))) {
         if ($proof.RunId -cne $run -or $proof.Name -cne $name -or $proof.Token -cne $r.Token -or
             $proof.FixtureId -cne $test.FixtureId -or $proof.Isolated -isnot [bool] -or !$proof.Isolated -or
             $proof.Started -lt $start -or $proof.Ended -lt $proof.Started -or $proof.Ended -gt $end -or $end -gt $deadline -or
-            ($name -eq 'AgentDown' -and $proof.TimerLabId -cne $test.TimerLabId) -or !$hashes.Add($response.LogSha256)) {
+            !$hashes.Add($response.LogSha256)) {
             throw 'Invalid or reused original.'
         }
         $expected=Get-Run10Observation $name

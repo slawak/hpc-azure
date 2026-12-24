@@ -9,6 +9,7 @@ if (!$IsLinux) { 'SKIP WSL observer test outside Linux.';return }
 . "$PSScriptRoot/../mcm/agent/access/Agent.ps1"
 . "$PSScriptRoot/../mcm/agent/Workflow.ps1"
 . "$PSScriptRoot/../run10/Controller.ps1"
+. "$PSScriptRoot/Run10PackageFixture.ps1"
 function Assert-McmReadOnlyFile($Path) { Assert-OperatorPrivate $Path }
 $dir=[IO.Directory]::CreateTempSubdirectory('hpc10-evidence').FullName
 $root="$dir/.local/state/hpc-azure-mcm"
@@ -18,9 +19,9 @@ $archive="$op/evidence-$run"
 $results="$root/work/results-10"
 $now=[datetimeoffset]::UtcNow.ToUnixTimeSeconds()
 $m=@{run10=$true;expiresUnix=$now+172800;expiresUtc=$now+171900;mediaUntil=$now+36000
-    estimatedHourlyUsd=2;remainingUsd=110;runId=$run;profile='McmStandard24';authentication='LocalCertificate'
+    imageVersion='26100.1234.250101';timerGrant=$null;runId=$run;profile='McmStandard24';authentication='LocalCertificate'
     location='swedencentral';mediaSha256='1'*64;certificateSha256='2'*64}
-foreach ($key in 'subscriptionId','tenantId','principalId','clientId','lease','grant','timerGrant') {
+foreach ($key in 'subscriptionId','tenantId','principalId','clientId','lease','grant') {
     $m[$key]=[guid]::NewGuid().ToString()
 }
 $m.labId="hpcmcm08-$($m.lease.Substring(0,8))"
@@ -30,7 +31,8 @@ Assert-McmAgentManifest $m
 $paths=@{Handoff="$root/handoff";Work="$root/work";Source=(Get-Item "$PSScriptRoot/..").FullName}
 $p=$null
 try {
-    foreach ($d in $paths.Handoff,$results,$op) { New-OperatorDirectory $d }
+    foreach ($d in $paths.Handoff,$results,$op,"$root/tools") { New-OperatorDirectory $d }
+    Publish-McmSandboxSource "$root/tools/source"
     Write-LocalHpcFile "$root/handoff/agent.json" ($m|ConvertTo-Json)
     $driver="$op/Fixture.psm1"
     $names=@((Get-Run10Trials).Keys)
@@ -40,12 +42,16 @@ try {
 . 'REPO/run10/TrialEvidence.ps1'
 . 'REPO/agent/access/LocalHpc.Common.ps1'
 function TestRun10Fixtures($Run,$Lab,$End) {
-    @{Ready=$true;FixtureId='FIXTURE';TimerLabId='hpcmcm08-01234567';Trials=@((Get-Run10Trials).Keys)}
+    @{Ready=$true;FixtureId='FIXTURE';Trials=@((Get-Run10Trials).Keys)}
 }
+function SaveRun10Baseline { $true }
+function SaveRun10Packages { $true }
+function RestoreRun10Packages { $true }
+function TestRun10Baseline { $true }
 function InvokeRun10Fixture($Run,$Name,$Token,$Deadline) {
     $log="$PSScriptRoot/log-$Name.json"
     $time=[datetimeoffset]::UtcNow.ToUnixTimeSeconds()
-    $data=@{RunId=$Run;Name=$Name;Token=$Token;FixtureId='FIXTURE';TimerLabId='hpcmcm08-01234567';Started=$time
+    $data=@{RunId=$Run;Name=$Name;Token=$Token;FixtureId='FIXTURE';Started=$time
         Ended=$time;Isolated=$true;Observed=Get-Run10Observation $Name}
     Write-LocalHpcFile $log ($data|ConvertTo-Json)
     $log
@@ -54,12 +60,12 @@ function InvokeRun10Fixture($Run,$Name,$Token,$Deadline) {
     $info=[Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
     $info.UseShellExecute=$false
     $info.Environment['HOME']=$dir
-    $info.RedirectStandardError=$true
+    $info.RedirectStandardError=$false
     foreach ($arg in '-NoProfile','-File',"$($paths.Source)/run10/Watch-Run10Evidence.ps1",'-ConfirmLab',$m.labId,
         '-FixtureModule',$driver,'-FixtureSha256',(Get-FileHash $driver).Hash) { $info.ArgumentList.Add($arg) }
     $p=[Diagnostics.Process]::Start($info)
     for ($i=0;$i -lt 100 -and !(Test-Path "$archive/observer.json");$i++) {
-        if ($p.HasExited) { throw $p.StandardError.ReadToEnd() }
+        if ($p.HasExited) { throw 'Observer startup failed.' }
         Start-Sleep -Milliseconds 100
     }
     if (!(Test-Path "$archive/observer.json")) { throw 'No observer.' }
@@ -80,7 +86,17 @@ function InvokeRun10Fixture($Run,$Name,$Token,$Deadline) {
     $ctx.State.Site.Ids.CN02=3
     $validated=& "$PSScriptRoot/../run10/Confirm-Run10Evidence.ps1" -Results $results -Archive $archive -RunId $run -Through 10A
     if ($validated.Phase -cne '10A') { throw 'Missing phase.' }
-    foreach ($phase in '10B','10C','10D') { $null=Wait-Run10Observer $ctx $phase ('a'*64) }
+    foreach ($phase in '10B','10C','10D') {
+        New-OperatorDirectory "$results/$phase"
+        Write-LocalHpcFile "$results/$phase/Summary.json" (@{RunId=$run;Phase=$phase}|ConvertTo-Json)
+        $proof=@{runId=$run;phase=$phase;files=Get-Run10Files "$results/$phase"}
+        Write-LocalHpcFile "$results/Accepted-$phase.json" ($proof|ConvertTo-Json)
+        $null=Wait-Run10Observer $ctx $phase (Get-FileHash "$results/Accepted-$phase.json").Hash.ToLowerInvariant()
+    }
+    foreach ($barrier in 'SavePackages','RestorePackages','CheckBaseline') { $null=Wait-Run10Observer $ctx $barrier }
+    foreach ($action in 'Update','Uninstall','Restore','VerifyRestore') {
+        Save-Run10Record $ctx "Package-$action" (New-TestRun10PackageReply $run $action)
+    }
     $file="$root/handoff/Run10.psm1"
     Copy-Item "$PSScriptRoot/../run10/LabIntegration.ps1" $file
     $api=Import-Module $file -PassThru
@@ -101,14 +117,15 @@ function Assert-McmReadOnlyFile($Path) { Assert-OperatorPrivate $Path }
     if (!$p.WaitForExit(5000) -or $p.ExitCode) { throw 'Observer failed.' }
     $digest=(Read-OperatorJson "$archive/10E.json").Digest
     $null=Assert-Run10Snapshot $results 10E $run $digest
-    if (@(Get-ChildItem "$results/10E").Count -ne 40) { throw 'Incomplete evidence set.' }
+    if (@(Get-ChildItem "$results/10E").Count -ne 41) { throw 'Incomplete evidence set.' }
     Remove-Item "$results/10E/Proof-*.json","$results/10E/Trial-*.json"
     Assert-Blocked { Assert-Run10Snapshot $results 10E $run $digest } 'evidence set'
-    Write-Host 'PASS independent observer, replay after media expiry, VM drift, 13 logs and 26 missing trial files.'
+    $null=Assert-Run10Snapshot "$archive/phases" 10E $run $digest
+    Write-Host 'PASS independent observer, replay after media expiry, VM drift, 12 logs and 24 missing trial files.'
 } finally {
     if ($p) {
         if (!$p.HasExited) { $p.Kill($true);$p.WaitForExit() }
-        if ($p.ExitCode) { Write-Warning ($p.StandardError.ReadToEnd()+' observer exit') }
+        if ($p.ExitCode) { Write-Warning 'Observer exited early.' }
         $p.Dispose()
     }
     [IO.Directory]::Delete($dir,$true)

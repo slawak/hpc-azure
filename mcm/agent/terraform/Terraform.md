@@ -2,6 +2,12 @@
 
 Der Agent erstellt mit [McmStandard24](../../infra/README.md) sieben Windows-VMs in Sweden Central. Er nutzt eine leere, vom Betreiber freigegebene Ressourcengruppe. Der Betreiber prüft vorab [Region und Kontingente](../../infra/Test-McmCapacity.ps1), richtet die [WSL-Sandbox](../sandbox/Sandbox.md) ein und startet den unabhängigen Abbau. Der Agent kann weder ein anderes Ziel noch weitere Terraform-Optionen wählen.
 
+## Unterschiede in Lauf 10
+
+Die [Freigabe für Lauf 10](../access/Access.md#lauf-10) bindet das Image an eine konkrete Version in Sweden Central. Die Übergabe, die Planvariablen, jede einzelne VM und der Azure-Istzustand müssen dazu passen. Der Plan enthält 46 Neuanlagen. Das Modul stellt 28 Azure-Objekte und 18 Kennwörter bereit.
+
+Nach geprüftem Apply hält der Agent die von ARM gelieferten Instanzkennungen im privaten `run10-instances.json` fest. Nach erfolgreichem Terraform-Abbau gleicht [Residual.ps1](Residual.ps1) den Restbestand mit der festen Topologie, der Lease, dem Lauf und diesen Kennungen ab. Gleiche Namen reichen nicht aus. Bei fehlender eindeutiger Zuordnung, geänderten Ressourcen oder unbekannten Objekten muss die Aufsicht den [Notabbau](../access/Access.md#manueller-notabbau) prüfen. Die nachfolgenden Schritte mit Lösch-Timer betreffen ausschließlich Lauf 08.
+
 ## 1. In Etappen arbeiten
 
 Die ersten beiden Prüfungen `Probe` und `TestProviders` laufen vor der Azure-Freigabe. `TestProviders` lädt die Provider aus dem lokalen Mirror und führt die sieben [Profiltests](../../infra/tests/profile.tftest.hcl) mit simulierten Azure-Antworten aus. Ein Test prüft die optionale Bastion-Variante des gemeinsamen Moduls. Im Agentenlauf bleibt Bastion ausgeschaltet.

@@ -76,6 +76,39 @@ try {
     $r = & "$work/Build.ps1" @params -ClusterPath "$root/examples/Cluster.json"
     $null = Read-HpcPublication $r.Path $r.ReleaseSha256
     if (Test-Path "$work/server-release/Client") { throw 'Server build must not deploy clients.' }
+    $policy=[pscustomobject]@{
+        RunId='a'*32;Expires=[datetimeoffset]::UtcNow.AddHours(12).ToUnixTimeSeconds();Thumbprint='b'*40
+        Previous=(Read-HpcJson "$work/server-release/Release.json")
+    }
+    foreach ($role in 'Server','Client') {
+        $params.OutputDirectory="$work/$role-R2"
+        if ($role -eq 'Server') {
+            $r=& "$work/Build.ps1" @params -ClusterPath "$root/examples/Cluster.json" -Maintenance $policy
+            $pub=Read-HpcPublication $r.Path $r.ReleaseSha256
+            $kinds='Management','Operations','Setup'
+        } else {
+            $policy.Previous=Read-HpcJson "$work/client-release/Release.json"
+            $r=& "$work/Build.ps1" @params -ClientPath $p -Maintenance $policy
+            $pub=Read-HpcClientPublication $r.Path $r.ReleaseSha256
+            $kinds='Client'
+        }
+        foreach ($kind in $kinds) {
+            $m=Confirm-HpcContent "$($r.Path)/$kind" $pub.Release.$kind.Revision
+            if ($pub.Release.Build -cne '6.3.8364.0' -or $m.Maintenance.Revision -ne 2 -or
+                $m.Maintenance.Previous -cne $policy.Previous.$kind.Revision -or
+                $m.Maintenance.Previous -ceq $pub.Release.$kind.Revision -or
+                'Invoke-Lifecycle.ps1' -cnotin $m.Files.Path -or 'Lifecycle.ps1' -cnotin $m.Files.Path -or
+                [IO.File]::ReadAllLines("$($r.Path)/ReleaseApproval.ps1")[0] -cne "# Release SHA256 $($r.ReleaseSha256)") {
+                throw 'Missing second revision or approval.'
+            }
+        }
+        [IO.File]::AppendAllText("$($r.Path)/$kind/Lifecycle.ps1",'x')
+        Reject { Confirm-HpcContent "$($r.Path)/$kind" $pub.Release.$kind.Revision }
+    }
+    $policy.Expires=0
+    Reject { & "$work/Build.ps1" -ClientPath $p -Maintenance $policy -CheckOnly }
+    'PASS signed second revision with identical build and explicit predecessor, policy expiry and tamper rejection.'
+
     'PASS client and server release layouts, mock signer and media, offline publication, kit tamper and profile rejection.'
 } finally {
     $env:OS=$priorOS

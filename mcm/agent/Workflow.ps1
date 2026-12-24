@@ -70,11 +70,20 @@ function Invoke-McmBootstrap($Context,$Node) {
     if ($run10) { $payload.Run10=$true }
     $answer=Invoke-McmRemote $Context $Node Bootstrap $payload
     Assert-McmOk $answer
-    if ($Node -in 'CM01','SQL01' -or ($run10 -and $Node -in 'CL01','HN01','OPS01')) {
-        $domain=Get-Content -Raw -LiteralPath "$($Context.Paths.Runtime)/state.json" | ConvertFrom-Json -AsHashtable
+    if ($Node -in 'CM01','SQL01' -or ($run10 -and $Node -in 'CL01','HN01','OPS01','CA01')) {
+        $expected=$null
+        if ($Node -ceq 'CA01') {
+            # Isolated workgroup VM: the VM-ID-bound bootstrap is the initial pin.
+            if ($Context.State.Transport[$Node]) { $expected=$Context.State.Transport[$Node].Pin }
+        } else {
+            $domain=Get-Content -Raw -LiteralPath "$($Context.Paths.Runtime)/state.json" | ConvertFrom-Json -AsHashtable
+            $expected=$domain.recipients["$Node/Transport"]
+            if (!$expected) { throw 'Missing domain CMS recipient.' }
+        }
         $cert=[Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($answer.der))
         try {
-            if ($cert.HasPrivateKey -or $cert.Thumbprint -cne $domain.recipients["$Node/Transport"] -or
+            if ($cert.HasPrivateKey -or ($expected -and $cert.Thumbprint -cne $expected) -or
+                $answer.der -cne [Convert]::ToBase64String($cert.RawData) -or
                 $cert.Subject -cne "CN=Transport-$($Context.Lab.lab_id)-$Node") { throw 'Changed CMS recipient.' }
             $Context.State.Transport[$Node]=@{Der=$answer.der;Pin=$cert.Thumbprint}
         } finally { $cert.Dispose() }

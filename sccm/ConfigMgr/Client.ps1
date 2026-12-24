@@ -29,6 +29,7 @@ function Read-HpcClientPublication {
     }
     $manifest = Confirm-HpcContent $folder $release.Client.Revision
     $required = @(Get-HpcClientPackageFiles)
+    if ($manifest.PSObject.Properties['Maintenance']) { $required += @('Invoke-Lifecycle.ps1','Lifecycle.ps1') }
     if ($manifest.Kind -isnot [string] -or $manifest.Kind -cne 'Client' -or
         $manifest.Id -isnot [string] -or $manifest.Id -cne $release.Id -or
         $manifest.Operations -isnot [string] -or $manifest.Operations -cne '' -or

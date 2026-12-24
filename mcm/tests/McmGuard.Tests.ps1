@@ -22,7 +22,15 @@ $fixture = Get-McmGuard $proposal
 $scope = $fixture.paths.Lab
 $policy = $fixture.definition.properties.policyRule
 $actions = $fixture.role.properties.permissions[0].actions
-$compiled = ($policy | ConvertTo-Json -Compress -Depth 80)
+$run10=$proposal.Clone()
+$run10.timerGrant=$null
+$run10.run10=$true
+$run10.expiresUnix=$now.ToUnixTimeSeconds()+172800
+$run10.accessEpoch=$run10.expiresUnix-900
+$run10.mediaUntil=$run10.expiresUnix-38*3600
+$run10.imageVersion='26100.1234.250101'
+$run10Policy=(Get-McmGuard $run10).definition.properties.policyRule
+$compiled = (@($policy,$run10Policy) | ConvertTo-Json -Compress -Depth 80)
 $aliases = @([regex]::Matches($compiled,'"field":"(Microsoft\.[^"]+)"') |
     ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
 function Get-CountFields($Expression) {
@@ -34,6 +42,7 @@ function Get-CountFields($Expression) {
     }
 }
 $counts = Get-CountFields $policy['if'] | Group-Object
+if (@(Get-CountFields $run10Policy['if'] | Group-Object | Where-Object Count -gt 5).Count) { throw 'Run 10 count limit.' }
 if ($aliases.Count -lt 90 -or @($counts | Where-Object Count -gt 5).Count -or
     $fixture.assignment.properties.enforcementMode -cne 'Default' -or
     $policy.then.effect -cne 'deny') { throw 'Expected bounded, enforcing policy.' }
@@ -59,7 +68,7 @@ if ($PSBoundParameters.ContainsKey('CheckAliasesInSubscription')) {
             }
         }
     }
-    Write-Host "PASS live provider catalog $($aliases.Count) aliases for Run 08."
+    Write-Host "PASS live provider catalog $($aliases.Count) aliases for Run 08 and Run 10."
 }
 $allow = @((Get-Content -Raw "$PSScriptRoot/../../agent/access/Operate.actions.json") | ConvertFrom-Json) +
          @((Get-Content -Raw "$PSScriptRoot/../../agent/access/Infra.actions.json") | ConvertFrom-Json) +
@@ -167,6 +176,12 @@ foreach ($node in $nodes.Keys) {
         $nicList=@(@{}); "$nicList.id"="$net/networkInterfaces/nic-$id-$node"
     }
     Check "$node VM" $vm $false
+    $policy = $run10Policy
+    $vm["$v/storageProfile.imageReference.version"]=$run10.imageVersion
+    Check "$node pinned image" $vm $false
+    Reject-Change $vm "$v/storageProfile.imageReference.version" 'latest'
+    Reject-Change $vm "$v/storageProfile.imageReference.version" '26100.0001.240101'
+    $policy = $fixture.definition.properties.policyRule
     Reject-Change $vm identity.type 'SystemAssigned'
     Reject-Change $vm "$v/hardwareProfile.vmSize" 'Standard_D64s_v5'
     Reject-Change $vm "$os.diskSizeGB" 512

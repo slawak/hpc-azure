@@ -14,17 +14,27 @@ Vor dem Anlegen der Gruppen die Sandbox, den privaten Terraform-Mirror und die F
 
 ## Lauf 10
 
-Für diesen Lauf die Sandbox, den privaten Provider-Mirror, die [Medien](../Media.md) und die [Standortintegration](../../../run10/README.md#standortanbindung) vorbereiten. Im Betreiberterminal enthält `$account` die geprüften Werte für `TenantId` und `SubscriptionId`. `$hourlyUsd` ist die geprüfte Gesamtschätzung pro Stunde für [neun VMs und Nebenkosten](../../infra/README.md). `$remainingUsd` ist das bestätigte Restbudget. Beide Angaben sind Pflicht. Die Skripte rechnen für 48 Stunden zuzüglich 30 Minuten und 10 % Reserve. Die Schätzung und der Budgetbetrag stehen in den Tags der beiden Gruppen und der Logic App.
+Die [Ablaufsteuerung für Lauf 10](../../../run10/README.md) nutzt eine eigene feste Lease. Der Sandbox-Agent erstellt und entfernt die neun VMs mit Terraform. Der Betreiberprozess richtet die Gruppe, die Zugriffsrechte, die Richtlinie und die befristete Identität ein. Die folgenden Einzelbefehle dokumentieren die Schritte für die Aufsicht. Bei automatischer Ausführung keinen zweiten Ablauf daneben starten.
+
+**Kein Lösch-Timer.** Die Frist von 48 Stunden beginnt mit der Lease. Das Agentenzertifikat endet nach 47 Stunden und 45 Minuten. Spätestens nach 45 Stunden und 45 Minuten beginnt der Abschluss. Bei Problemen muss die Aufsicht selbst handeln. Ressourcen können nach Fristablauf weiter Kosten verursachen. Die Skripte prüfen weder Guthaben noch Budget. Das Azure-Ausgabenlimit bleibt unverändert. `-ManualCleanup` ist ein anderes Zugriffsprofil ohne Löschrechte für VMs. Dieser Schalter und `Renew` sind für Lauf 10 gesperrt.
+
+### Technische Vorprüfung
+
+Die [Sandbox](../sandbox/Sandbox.md), den Provider-Mirror, die [Medien](../Media.md) und die Betreiberanmeldung vorbereiten. `$account` enthält die geprüften Werte für `TenantId` und `SubscriptionId`. Das bestehende `rg-hpc-test-probe` muss für die unabhängige Zugriffsprüfung vorhanden sein. Die Vorprüfung liest Azure-Daten und benötigt Zugriff auf den regionalen Image-Katalog, die Kontingente und die Registrierung von Microsoft.Compute und Microsoft.Network. Eine Registrierung von Microsoft.Logic ist für diesen Lauf entbehrlich.
 
 ```powershell
-$cost = @{EstimatedHourlyUsd=$hourlyUsd; RemainingUsd=$remainingUsd}
-./mcm/infra/New-McmLease.ps1 @account @cost -Run10 -WhatIf
+$preview = ./mcm/infra/New-McmLease.ps1 @account -Run10 -WhatIf
+$preview.ImageVersion
 ```
 
-Nach Kostenfreigabe und vor der Ausführung den unabhängigen Zeitgeber einrichten. Warten, bis mindestens ein erfolgreicher Timerlauf vorliegt und die Berechtigungen repliziert sind. Die Kapazitätsprüfung liest den aktuellen Zustand erneut.
+`ImageVersion` ist die konkrete Version von Windows Server 2025 Datacenter Gen2 in Sweden Central. Nur diese Version in die Startfreigabe übernehmen. Die Vorschau erzeugt keine Gruppe. Ihre Lease-ID ist noch keiner Bereitstellung zugeordnet. Mit `-LeaseId` kann die Ablaufsteuerung eine vorab protokollierte neue GUID übergeben. Vorschau und Einrichtung lehnen Namenskonflikte mit vorhandenen Gruppen oder Richtlinien ab.
+
+### Einrichtung nach Startfreigabe
+
+Die folgenden Befehle legen kostenpflichtig nutzbare Infrastruktur und Zugänge an. Die Medienfreigabe vorab so einrichten, dass sie die ersten zehn Stunden der Lease abdeckt. Der Betreiber prüft die tatsächliche, leere Gruppe vor `Prepare` und bewahrt die Lease-ID bis zum bestätigten Abschluss auf.
 
 ```powershell
-$lease = ./mcm/infra/New-McmLease.ps1 @account @cost -Run10
+$lease = ./mcm/infra/New-McmLease.ps1 @account -Run10 -ImageVersion $preview.ImageVersion -LeaseId $preview.LeaseId
 ./mcm/infra/Test-McmCapacity.ps1 @account -ResourceGroupName $lease.ResourceGroupName
 $scope10 = $account.Clone()
 $scope10.LeaseId = $lease.LeaseId
@@ -34,15 +44,35 @@ $issued = & $access @scope10 -Action Prepare
 & $access @scope10 -Action Audit -ConfirmLab $issued.LabId
 ```
 
-Der Zeitgeber startet mit der Lease. Das Agentenzertifikat endet 15 Minuten vor der 48-Stunden-Grenze. `-ManualCleanup` und `Renew` sind für Lauf 10 gesperrt. Die Rolle des Agenten behält die bisherigen Aktionen im Labor. Auf OPS01 erhält das Konto McmAdmin lokale Administratorrechte für die Verwaltung. Die lokale Laborintegration prüft auf OPS01 und CA01 die PowerShell-Version und installiert bei Bedarf das freigegebene Paket. CA01 bleibt in der Arbeitsgruppe. DC01 setzt das Ablaufdatum für McmJoin auf höchstens sechs Stunden nach Beginn der Site-Beitritte und spätestens auf das Medienende. Ein lokaler SYSTEM-Auftrag entzieht dem Konto bei Ablauf das Recht zum Anlegen von Computern in der MCM-OU. Bei erfolgreichem Abschluss prüft der Controller die vier Site-Beitritte und entfernt den Auftrag nach bestätigtem Entzug.
+`Prepare` und `Audit` prüfen das Labor, die Konfiguration und die eingeschränkten [Agentenrechte](Guard.md). Der Agent muss beim Lesen der Probegruppe und ihrer Ressourcen jeweils ein eindeutiges `AuthorizationFailed` erhalten. Er darf die Lease, Rollenzuweisungen und Parameter des Betreiberprozesses nicht ändern. CA01 bleibt in der Arbeitsgruppe. McmAdmin erhält auf OPS01 lokale Administratorrechte. DC01 begrenzt McmJoin auf sechs Stunden ab Beginn der Site-Beitritte und spätestens auf das Medienende. Ein lokaler SYSTEM-Auftrag entzieht dem Konto bei Ablauf das Recht zum Anlegen von Computern in der MCM-OU. Bei Erfolg prüft der Controller die vier Beitritte und entfernt den Auftrag nach bestätigtem Entzug.
 
-Wenn der Controller bei einer SQL-Freigabe ausfällt, erlaubt der Agent `-Action RevokeSqlInit -ConfirmLab $issued.LabId` für das registrierte Labor. Der Wiederanlauf prüft nur den ursprünglichen Auftrag auf SQL01 und entzieht die Berechtigung. Der Controller sendet weder eine neue Freigabe noch einen neuen Einrichtungsauftrag. `-Action Destroy` versucht den Entzug auch selbstständig. Bei unbestätigtem Ergebnis bleiben die lokale SQL-Sicherung und die unabhängige Löschautomatik aktiv. Die Löschung des Labors hat Vorrang vor weiteren fachlichen Schritten.
+### Regulärer Abschluss
 
-Die Agentenaktion `Run10` versucht auch bei Fehlern den Terraform-Abbau und prüft das leere Inventar. Bei Ausfall des Agenten läuft die separate Logic App weiter. Sie stößt ab Fälligkeit im Dreiminutentakt die Gruppenlöschung an. Der tatsächliche Abschluss hängt von Azure ab. Bei `Revoke` verschiebt der Betreiber die registrierte Kombination aus `Run10.psm1` und `run10.json` automatisch unter `run10-<RunId>` in die private Betreiberablage. Fremde oder geänderte Dateien bleiben zur Prüfung erhalten. Nach dem Agentenende verbleiben beim Betreiber der Entzug des Zugangs und das Entfernen der leeren Gruppe, Steuergruppe und der Rollendefinitionen. `Cleanup` erst nach bestätigtem Abbau oder abgeschlossener Gruppenlöschung ausführen.
+Wenn eine temporäre SQL-Freigabe offen ist, kann der Agent mit `-Action RevokeSqlInit -ConfirmLab $issued.LabId` den ursprünglichen Auftrag auf SQL01 prüfen und die Berechtigung entziehen. `-Action Destroy` versucht den Entzug auch vor dem [Terraform-Abbau](../terraform/Terraform.md). Nach bestätigtem Abbau und Belegexport räumt der Betreiber die freigegebenen Objekte auf.
 
 ```powershell
 & $access @scope10 -Action Revoke -ConfirmLab $issued.LabId
 & $access @scope10 -Action Cleanup -ConfirmLab $issued.LabId
+```
+
+`Revoke` entzieht die Zuweisung und die temporäre Identität, entfernt lokale Schlüssel und archiviert die geprüften Dateien `Run10.psm1` und `run10.json` beim Betreiber. `Cleanup` akzeptiert eine leere markierte oder bereits gelöschte Laborgruppe. Es entfernt die Gruppe und zugehörige Definitionen. Eine fremde Ressource oder eine geänderte Markierung stoppt die Bereinigung.
+
+### Manueller Notabbau
+
+Bei Ausfall des Agenten den laufenden Prozess anhalten, vorhandene Nachweise sichern und den Zugang mit `Revoke` entziehen. Die Aufsicht handelt mit ihrem eigenen Azure-Konto und benötigt das Recht zum Löschen der Laborgruppe. Der Notabbau ist ausschließlich für den manuellen Aufruf vorgesehen. Er bleibt auch nach Ablauf der Agentenfrist verfügbar. Bei einem Abbruch vor `Prepare` die zuvor ausgegebene Lease-ID und den Laborbezeichner ohne Präfix `rg-` einsetzen.
+
+```powershell
+$emergency = $account.Clone()
+$emergency.LeaseId = $lease.LeaseId
+$emergency.ConfirmLab = $lease.ResourceGroupName.Substring(3)
+./mcm/infra/Remove-Run10Lab.ps1 @emergency -WhatIf
+```
+
+Die Ressourcenliste im Betreiberterminal prüfen. Nur bei eindeutig zugeordneten Objekten den folgenden Aufruf bestätigen. [Remove-Run10Lab.ps1](../../infra/Remove-Run10Lab.ps1) kontrolliert Lease-ID, Marker und bekannte Ressourcen erneut und entfernt die **gesamte Laborgruppe**. Bei unbekannten Resten oder laufender Azure-Löschung den Bestand manuell prüfen. Bei vorhandenem Betreiberjournal anschließend `Cleanup` ausführen. Die gemeinsam genutzte Medienablage und die Probegruppe bleiben erhalten.
+
+```powershell
+./mcm/infra/Remove-Run10Lab.ps1 @emergency
+& $access @scope10 -Action Cleanup -ConfirmLab $emergency.ConfirmLab
 ```
 
 ## Manueller Abbau

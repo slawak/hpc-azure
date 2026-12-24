@@ -2,7 +2,7 @@
 # Dependencies are provisioned by the site before the first publication.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Publish','Issue','Dispatch','Client')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Publish','Issue','Dispatch','Client','Update','Uninstall','Restore','VerifyRestore')][string]$Action,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{32}\z')][string]$RunId,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}\z')][string]$ApprovalSha256,
     [ValidateRange(1,13)][int]$Number,
@@ -35,6 +35,12 @@ if ($c.Management -cne 'OPS01' -or $c.Head -cne 'HN01' -or ($c.Computes -join ',
     $c.Domain -ine 'hpc.test') { throw 'Wrong acceptance topology.' }
 $journal="$root\State"
 $plans="$root\Plans"
+. "$src\ConfigMgr\Lifecycle.ps1"
+Assert-HpcReleaseSignature $a.ServerSource $a.Hashes.Release $a.CodeSigner
+Assert-HpcReleaseSignature $a.ClientSource $a.Hashes.ClientRelease $a.CodeSigner
+if ($Action -in 'Update','Uninstall','Restore','VerifyRestore') {
+    return Invoke-HpcLifecycleStation $root $a $c $r $Action
+}
 if ($Action -in 'Publish','Client') {
     $isClient=$Action -eq 'Client'
     $file=if ($isClient) { "$root\ClientSite.json" } else { "$root\Site.json" }

@@ -221,7 +221,7 @@ function Invoke-McmRemote {
     $uri="$vmUri/runCommands/hpc-mcm-$($intent.Id)?api-version=2025-04-01"
     if (!$existing) {
         $request.Id=$intent.Id
-        if ($Action -cin 'Media','Run10SqlMedia') {
+        if ($Action -cin 'Media','Run10SqlMedia','Run10Tools') {
             $recipient=$Context.State.Transport[$Node]
             $request.Payload=@{Envelope=Protect-LabPayload $recipient.Der $Payload;Recipient=$recipient.Pin}
         }
