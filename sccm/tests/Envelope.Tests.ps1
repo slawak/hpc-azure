@@ -81,6 +81,19 @@ try {
     }
     $envelope = Protect-HpcOrder -Order $order -Recipient $public -Signer $signer
     if ($envelope -isnot [string]) { throw 'Unexpected output.' }
+    if ($IsWindows) {
+        # Only disposable CI keys. The native process imports a temporary user key,
+        # without PersistKeySet. It must decrypt the real payload created by PS 7.
+        $fixture = Join-Path $directory.FullName 'cross-engine.json'
+        $wire = @{
+            Pfx=[Convert]::ToBase64String($device.Export('Pfx','test-only'))
+            Message=$envelope; Signer=$signerPin; Expected=$order.Id
+        }
+        [IO.File]::WriteAllText($fixture,($wire | ConvertTo-Json -Compress))
+        $desktop = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        & $desktop -NoProfile -NonInteractive -File "$PSScriptRoot/Check-Desktop.ps1" -Fixture $fixture
+        if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell transport interoperability failed.' }
+    }
     $signed = [SignedCms]::new()
     $signed.Decode([Convert]::FromBase64String($envelope))
     $signed.CheckSignature($true)

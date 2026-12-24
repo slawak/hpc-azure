@@ -15,6 +15,10 @@ function Read-HpcApprovedPlan {
         ($p.Expires -isnot [int] -and $p.Expires -isnot [long]) -or
         $p.Expires -le $p.Issued -or $p.Expires - $p.Issued -gt 86400) { throw 'Wrong plan header.' }
     $expected = New-HpcPlan $Cluster $Release $p.Mode $p.Generation $p.Previous
+    foreach ($field in 'Generation','Previous') {
+        if ((ConvertTo-Json -InputObject $p.$field -Compress -Depth 4) -cne
+            (ConvertTo-Json -InputObject $expected.$field -Compress -Depth 4)) { throw 'Unexpected public generation fields.' }
+    }
     if ($expected.Steps.Count -ne $p.Steps.Count) { throw 'Incomplete plan.' }
     $ids=@{}
     for ($i=0; $i -lt $expected.Steps.Count; $i++) {
