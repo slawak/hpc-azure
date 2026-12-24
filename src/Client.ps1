@@ -1,6 +1,49 @@
 # Optional sixth VM. Keep the 07B controller and the 3-member scheduler intact.
 . "$PSScriptRoot/ClientRemote.ps1"
 . "$PSScriptRoot/ClientPki.ps1"
+. "$PSScriptRoot/ClientExport.ps1"
+
+# A restart can succeed even if its ARM reply or the next guest check is lost.
+# On re-entry read the boot time. Never issue another restart for the same intent.
+function Complete-ClientRestart {
+    param($Context,[string]$Node,[ValidateSet('Domain','Setup','Switch','ClientSetup')]$Operation)
+    $state = $Context.Journal
+    $client = $state.client
+    $before = $state.restart[$Node]
+    if ($before -isnot [string] -or $before -cnotmatch '^[1-9][0-9]{17}\z') {
+        throw "Missing or malformed restart marker for $Node."
+    }
+    $generation = switch ($Operation) { 'Switch' { 'v2' } 'Domain' { 'ad' } default { 'v1' } }
+    $intent = $client['pendingRestart']
+    if ($intent) {
+        if ($intent.node -cne $Node -or $intent.operation -cne $Operation -or $intent.before -cne $before) {
+            throw 'Unexpected restart in progress. Reconcile the previous operation.'
+        }
+    } else {
+        if ($Context['Run09']) {
+            # Allow for the ARM restart timeout plus the subsequent guest read.
+            Assert-LabVmIdentity $Context.Lab $Node $Context['ClientExpiresUnix'] 1080
+        }
+        $client.pendingRestart = @{node=$Node;operation=$Operation;before=$before}
+        Save-LabJournal $Context
+        Restart-LabVM $Context $Node
+    }
+    $config = Get-PhaseConfig $Context $Node Boot $generation
+    $observed = Invoke-GuestCommand $Context $Node $config
+    if ($observed.boot -isnot [string] -or $observed.boot -cnotmatch '^[1-9][0-9]{17}\z' -or
+        [long]$observed.boot -le [long]$before) {
+        throw "No later boot observed on $Node. Verify the original restart before resuming."
+    }
+    $receipt = @{operation=$Operation;generation=$generation;before=$before;after=$observed.boot}
+    if ($Operation -ne 'Domain') {
+        $receipt.code = if ($Operation -eq 'Switch') { 0 } else { 3010 }
+        Write-LabEvent $Context $Node ClientReboot $receipt
+    } else { Write-LabEvent $Context $Node Boot @{boot=$observed.boot} }
+    if ($Operation -eq 'Switch') { $state.done += "$Node/reboot/$generation" }
+    $state.restart.Remove($Node)
+    $client.Remove('pendingRestart')
+    Save-LabJournal $Context
+}
 
 function Confirm-ClientDirectory($Context) {
     $client = $Context.Journal.client
@@ -72,14 +115,14 @@ function Install-LabClient($Context) {
     $state = $Context.Journal
     $client = $state.client
     if (!$client['install']) {
-        Complete-DomainRestart $Context CL01
+        if ($state.restart['CL01']) { Complete-ClientRestart $Context CL01 ClientSetup }
         $setup = Invoke-ClientCommand $Context CL01 ClientSetup
         if ($setup.reboot -isnot [bool] -or !$setup.boot) { throw 'Invalid restart receipt.' }
         if ($setup.reboot) {
             if ($setup.code -ne 3010 -or $setup.ready) { throw 'Unexpected client restart.' }
             $state.restart.CL01 = $setup.boot
             Save-LabJournal $Context
-            Complete-DomainRestart $Context CL01
+            Complete-ClientRestart $Context CL01 ClientSetup
             $setup = Invoke-ClientCommand $Context CL01 ClientSetup
         }
         if (!$setup.ready -or $setup.reboot -or $setup.code -notin 0,3010 -or !$setup.boot) { throw 'Client setup incomplete.' }
@@ -317,9 +360,17 @@ function Invoke-Run09($Context,[string]$Action) {
                 $job = $round.jobs[$mode]
                 if (!$job -or !$job['network'] -or !$job['head'] -or !$job['client']) { throw 'Incomplete client round.' }
             }
+            if (!$round['sqlVerified']) { throw 'Verify v1 SQL sessions with SqlSessions before rotation.' }
             if ($phase -eq 'v1') { $null = Invoke-ClientCommand $Context HN01 ClientRole }
         }
-        'SqlSessions' { if (!$stable) { throw 'SQL checks require a stable cluster.' } }
+        'SqlSessions' {
+            if (!$stable) { throw 'SQL checks require a stable cluster.' }
+            # A failed second observation must not inherit the previous success.
+            if ($client.rounds[$phase]) {
+                $client.rounds[$phase].Remove('sqlVerified')
+                Save-LabJournal $Context
+            }
+        }
         default { throw 'Unsupported Run 09 action. Follow docs/Run09.md.' }
     }
     Invoke-LabWorkflow $Context $Action

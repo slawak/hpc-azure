@@ -14,6 +14,12 @@ function Get-HpcSetupArguments {
                 throw "Missing or duplicate database flag $flag."
             }
         }
+        # Build 8364's SdmL splits -hasql: on every colon. A tcp: prefix
+        # truncates the HA server even after successful direct SQL probes.
+        # See docs/experiment-logs/20261221-08/README.md (17:18 UTC).
+        if ($db -match '^[^:]*:.*:') {
+            throw 'Unexpected colon in an HPC setup connection. Use a host name without a protocol prefix.'
+        }
         if (($db -join ' ') -match '(?i)(password|pwd)\s*=|trustservercertificate\s*=\s*true') {
             throw 'Unsafe SQL setup arguments.'
         }
@@ -63,8 +69,11 @@ function Install-GuestHpc {
     $receipt = Join-Path $work 'installation.json'
     if (Test-Path $receipt) {
         $prior = Get-Content -Raw $receipt | ConvertFrom-Json
-        if ($prior.lab -ne $Config.lab_id -or $prior.thumbprint -ne $Config.thumbprint -or
-            $prior.code -notin 0,3010) { throw 'Inspect the existing receipt and setup logs. No automatic reinstallation.' }
+        if ($prior -isnot [pscustomobject] -or $prior.lab -cne $Config.lab_id -or $prior.thumbprint -ne $Config.thumbprint -or
+            $prior.boot -isnot [string] -or $prior.boot -cnotmatch '^\d{18}\z' -or
+            ($prior.code -isnot [int] -and $prior.code -isnot [long]) -or $prior.code -notin 0,3010) {
+            throw 'Inspect the existing receipt and setup logs. No automatic reinstallation.'
+        }
         return $prior
     }
     # Setup against initialized HPC catalogs can destroy existing data. Stop on any partial run.
@@ -85,10 +94,17 @@ function Install-GuestHpc {
     if ($Config.node -eq 'HN01' -and !(Test-LabEmptyDatabases -Config $Config)) {
         throw 'Final database preflight failed. Setup blocked.'
     }
-    $record | ConvertTo-Json | Set-Content -Encoding Ascii $receipt
+    # Do not let a concurrent retry overwrite a completed or partial attempt.
+    $stream = [IO.File]::Open($receipt,'CreateNew','Write','None')
+    try {
+        $bytes = [Text.Encoding]::ASCII.GetBytes(($record | ConvertTo-Json -Compress))
+        $stream.Write($bytes,0,$bytes.Length)
+    } finally { $stream.Dispose() }
     $process = Start-Process -FilePath $setup -WorkingDirectory (Split-Path $setup) `
         -ArgumentList ($arguments -join ' ') -PassThru -Wait
-    $record.code = [int]$process.ExitCode
+    # Converting a missing ExitCode to [int] would incorrectly record success.
+    if ($process.ExitCode -isnot [int]) { throw 'Missing HPC setup exit code.' }
+    $record.code = $process.ExitCode
     $record | ConvertTo-Json | Set-Content -Encoding Ascii $receipt
     if ($record.code -notin 0,3010) { throw "HPC setup exit code $($record.code)" }
     return [pscustomobject]$record

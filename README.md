@@ -8,7 +8,7 @@ Mit diesem Labor installierst du **HPC Pack 2019 Update 3 (6.3.8364.0)** auf Win
 
 Der Test zeigt, ob der Cluster nach einem Zertifikatswechsel weiter Jobs ausführt. Vor und nach dem Wechsel muss auf jedem Compute-Knoten ein Job unter `HPCLAB\hpcjob` mit Exitcode 0 enden. Mit einer eigenen Zertifizierungsstelle kannst du zusätzlich die Sperrung des alten Zertifikats prüfen.
 
-**[Lauf 09 mit eigenem HPC-Client](docs/Run09.md)** ergänzt eine sechste VM. Ein Domänenbenutzer sendet Jobs von CL01 an den Head. Der Test prüft Berechtigungen, Zertifikatsvertrauen und Ergebnisse vor und nach der Rotation. Die Anleitung beschreibt die separate Freigabe und den Abbau im lokalen Agentenprofil.
+**[Lauf 09 mit eigenem HPC-Client](docs/Run09.md)** ergänzt den direkten PowerShell-Aufbau aus 07B um eine sechste VM. Ein Domänenbenutzer sendet Jobs von CL01 an den Head. Der Test prüft Berechtigungen, Zertifikatsvertrauen, SQL-Sitzungen und Ergebnisse vor und nach der Rotation. Die Anleitung beschreibt die separate Freigabe und den Abbau im lokalen Agentenprofil.
 
 ## Installation im eigenen Rechenzentrum
 

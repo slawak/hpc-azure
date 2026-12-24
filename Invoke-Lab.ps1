@@ -13,6 +13,8 @@
     For the five-VM self-signed proof, explicitly select SelfSigned on Install.
     After v2, CaTest uses a separate CA journal and RotateCa can switch to v3.
     The original choice remains locked for v1 and v2. Default is SelfSigned.
+.PARAMETER ClientExpiresUnix
+    Absolute access deadline from the Run 09 launcher. Direct operation may omit it.
 .PARAMETER PrepareCaInParallel
     During self-signed Install, prepare the independent CA and probe on CA01.
 #>
@@ -24,6 +26,7 @@ param(
     [ValidateSet('SelfSigned','Adcs')][string]$CertificateMode,
     [switch]$PrepareCaInParallel,
     [switch]$UseLocalCrlProfile,
+    [ValidateRange(1,[long]::MaxValue)][long]$ClientExpiresUnix,
     [switch]$AcceptHpcLicense
 )
 Set-StrictMode -Version Latest
@@ -61,6 +64,7 @@ $lab = $tf.lab.value
 $nodes = @('DC01','HN01','CN01','CN02')
 if ($lab.vm_names.PSObject.Properties['CA01']) { $nodes += 'CA01' }
 $clientEnabled = [bool]$lab.vm_names.PSObject.Properties['CL01']
+if ($ClientExpiresUnix -and !$clientEnabled) { throw 'Access deadline is for Run 09 only.' }
 if ($clientEnabled) {
     if ('CA01' -notin $nodes -or !$UseLocalCrlProfile -or $PrepareCaInParallel -or $CertificateMode -eq 'SelfSigned') {
         throw 'CL01 requires CA01 and -UseLocalCrlProfile. Follow docs/Run09.md.'
@@ -99,6 +103,10 @@ try {
         LocalCrl=([bool]$UseLocalCrlProfile -and (Test-LabWorkgroupCa $lab))
         ParallelCa=[bool]$PrepareCaInParallel; Directory=$dir; Lab=$lab; RequestedMode=$CertificateMode; Credentials=$tf.credentials.value; Transport=@{}; HeadClientId=''
     }
+    if ($clientEnabled) {
+        $context.Run09 = $true
+        $context.ClientExpiresUnix = $ClientExpiresUnix
+    }
     $journal = Join-Path $dir 'state.json'
     if (Test-Path -LiteralPath $journal) {
         $state = Get-Content -Raw -LiteralPath $journal | ConvertFrom-Json -AsHashtable
@@ -121,7 +129,7 @@ try {
         throw 'Unresolved previous Run Command. Reconcile pending.json and any pending-seal.json as described in README.md.'
     }
     # Revocation validates each target on its own, even if a compute VM is lost.
-    if ($Action -ne 'ClientCleanup') { Assert-LabAzureInventory -Lab $lab }
+    if ($Action -ne 'ClientCleanup') { Assert-LabAzureInventory -Lab $lab -ExpiresUnix $ClientExpiresUnix }
     if ($context.Journal['head_client_id']) {
         $context.HeadClientId = ([guid]$context.Journal.head_client_id).ToString()
     } elseif ($env:HPC_LAB_SKIP_DIRECTORY_LOOKUP -ne '1') {

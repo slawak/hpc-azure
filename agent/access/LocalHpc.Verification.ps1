@@ -50,8 +50,18 @@ function Assert-LocalHpcSql($Manifest, [string]$Scope) {
 # Azure reports singletons as well as arrays, host routes and inclusive port ranges.
 function Test-LocalHpcRuleValues($Rule, [string]$Field, [string]$Expected) {
     $plural = if ($Field.EndsWith('Prefix')) { "${Field}es" } else { "${Field}s" }
-    $values = $Rule[$plural]
-    if (!$values) { $values = $Rule[$Field] }
+    # Run 08 exposed a distinction between omitted and empty NSG arrays.
+    # Both are unused here. Never let a populated array mask a second selector.
+    $matched = $false
+    foreach ($key in $Field,$plural) {
+        if (!$Rule[$key]) { continue }
+        if (!(Test-LocalHpcSelector $Rule[$key] $Field $Expected)) { return $false }
+        $matched = $true
+    }
+    return $matched
+}
+
+function Test-LocalHpcSelector($Values, [string]$Field, [string]$Expected) {
     # The CLI expands * to both address families on the deny rules.
     if ($Field.EndsWith('Prefix') -and @($values).Count -eq 2 -and
         '0.0.0.0/0' -in $values -and '::/0' -in $values) {
@@ -108,6 +118,9 @@ function Assert-LocalHpcNsg($Effective, [string]$Network, [string]$Id, [string]$
     foreach ($rule in $groups[0].effectiveSecurityRules) {
         if ([int]$rule.priority -gt 4096) { continue }
         $name = ($rule.name -split '/')[-1]
+        if ($Client09 -and ($rule['sourceApplicationSecurityGroups'] -or $rule['destinationApplicationSecurityGroups'])) {
+            throw "Unexpected application security group in effective NSG rule $name on $Node."
+        }
         if ($rules.ContainsKey($name)) { throw "Duplicate effective rule on $Node." }
         $rules[$name] = $rule
     }
@@ -151,14 +164,35 @@ function Assert-LocalHpcClient($Manifest, [string]$Scope) {
     $nicId = "$net/networkInterfaces/nic-$name"
     $get = @('rest','--method','get','--url')
     $arm = 'https://management.azure.com'
-    $vm = Read-LocalHpcAzure $Manifest.subscriptionId ($get + "$arm${vmId}?api-version=2024-03-01") 'CL01 VM'
-    $p = $vm.properties
-    if ($vm.id -ne $vmId -or $p.provisioningState -ne 'Succeeded' -or
-        ($vm['identity'] -and $vm.identity.type -ne 'None') -or $p.osProfile.computerName -ne 'CL01' -or
-        $p.hardwareProfile.vmSize -ne $Manifest.clientVmSize -or $p.storageProfile.osDisk.name -ne "os-$name" -or
-        $p.storageProfile['dataDisks'] -or $p.networkProfile.networkInterfaces.Count -ne 1 -or
-        $p.networkProfile.networkInterfaces[0].id -ne $nicId) {
-        throw 'CL01 VM, size, identity, disk or NIC does not match the operator allocation.'
+    # As in Run 08, deleting a completed Run Command can leave its VM Updating.
+    # This preflight runs before Invoke-Lab can check the Terraform VM ID.
+    # Retry only the GET. Pin the platform ID across observations as well.
+    $observed = $null
+    $expires = [datetimeoffset]$Manifest.localExpiresUtc
+    $deadline = [datetimeoffset]::UtcNow.AddMinutes(4)
+    for ($attempt=0; ; $attempt++) {
+        if ([datetimeoffset]::UtcNow -ge $expires) { throw 'Access expired during CL01 VM preflight.' }
+        if ([datetimeoffset]::UtcNow -gt $deadline) { throw 'CL01 VM preflight timed out.' }
+        $vm = Read-LocalHpcAzure $Manifest.subscriptionId ($get + "$arm${vmId}?api-version=2024-03-01") 'CL01 VM'
+        $p = $vm.properties
+        $platformId = [guid]::Empty
+        if ($vm.id -ne $vmId -or ![guid]::TryParseExact($p['vmId'],'D',[ref]$platformId) -or
+            $platformId -eq [guid]::Empty -or ($observed -and $observed -ne $platformId) -or
+            ($vm['identity'] -and $vm.identity.type -ne 'None') -or $p.osProfile.computerName -ne 'CL01' -or
+            $p.hardwareProfile.vmSize -ne $Manifest.clientVmSize -or $p.storageProfile.osDisk.name -ne "os-$name" -or
+            $p.storageProfile['dataDisks'] -or $p.networkProfile.networkInterfaces.Count -ne 1 -or
+            $p.networkProfile.networkInterfaces[0].id -ne $nicId) {
+            throw 'CL01 VM, size, identity, disk or NIC does not match the operator allocation.'
+        }
+        $observed = $platformId
+        $now = [datetimeoffset]::UtcNow
+        if ($now -ge $expires) { throw 'Access expired during CL01 VM preflight.' }
+        if ($now -gt $deadline) { throw 'CL01 VM preflight timed out.' }
+        if ($p.provisioningState -eq 'Succeeded') { break }
+        if ($p.provisioningState -ne 'Updating') { throw 'CL01 VM provisioning did not succeed.' }
+        if ($attempt -ge 30 -or $now.AddSeconds(8) -gt $deadline) { throw 'CL01 VM preflight timed out.' }
+        if ($now.AddSeconds(8) -ge $expires) { throw 'Insufficient access time for CL01 VM preflight.' }
+        Start-Sleep -Seconds 8
     }
     $nic = Read-LocalHpcAzure $Manifest.subscriptionId ($get + "$arm${nicId}?api-version=2024-05-01") 'CL01 NIC'
     $p = $nic.properties
@@ -203,6 +237,7 @@ function Invoke-LocalHpcController($Manifest, [string]$Runtime, [string]$Stage) 
         return
     }
     $options = @{}
+    if ($client) { $options.ClientExpiresUnix = ([datetimeoffset]$Manifest.localExpiresUtc).ToUnixTimeSeconds() }
     # Both isolated local profiles use controller-distributed CRLs.
     if ($Manifest['caNode'] -eq 'CA01') { $options.UseLocalCrlProfile = $true }
     $first = $Stage -eq 'CaTestFirst' -or ($client -and $Stage -eq 'CaTest')

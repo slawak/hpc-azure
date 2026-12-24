@@ -237,7 +237,7 @@ try {
         Invoke-LabTerraform @('validate','-no-color')
     }
 
-    function Get-LabPlanChanges([string]$PlanPath, [switch]$Destroy) {
+    function Get-LabPlanChanges([string]$PlanPath, [switch]$Destroy, [switch]$ForApply) {
         $projection = Invoke-LabTerraform @('show','-json',$PlanPath) -ReadJson
         if ($projection['errored'] -or ($projection.Contains('complete') -and !$projection.complete)) {
             throw 'Expected a complete Terraform plan.'
@@ -270,6 +270,7 @@ try {
             }
             [pscustomobject]@{Resource=$entry.address; Action=$operation}
         }
+        if ($client -and $ForApply) { Assert-Client09PlanTime $projection }
     }
 
     function New-LabPlan {
@@ -293,11 +294,16 @@ try {
     function Invoke-LabApply {
         $review = Read-OperatorJson "$($paths.Work)/plan-review.json"
         $null = Get-OperatorPath $plan
-        $null = Get-LabPlanChanges $plan
+        # Check both sides of show -json so the age comes from the reviewed bytes.
+        if ($client -and (Get-FileHash -LiteralPath $plan -Algorithm SHA256).Hash -cne $review.planSha256) {
+            throw 'The saved plan differs from the validated local plan.'
+        }
+        $null = Get-LabPlanChanges $plan -ForApply
         if ($review.labId -cne $manifest.labId -or $review.manifestSha256 -cne $manifestHash -or
             (Get-FileHash -LiteralPath $plan -Algorithm SHA256).Hash -cne $review.planSha256) {
             throw 'The saved plan differs from the validated local plan.'
         }
+        Assert-Client09Window $manifest Apply
         try { Invoke-LabTerraform @('apply','-input=false','-no-color',$plan) }
         finally { [IO.File]::Delete($plan) }
         Write-Output "Apply completed for $($manifest.labId)."
@@ -341,6 +347,7 @@ try {
             ($client -and ($lab.vm_names.CL01 -cne "$($manifest.labId)-cl01" -or $lab.private_ips.CL01 -cne '10.77.0.20'))) {
             throw 'Terraform state belongs to another lab or client allocation.'
         }
+        Assert-Client09Window $manifest $Stage
         Invoke-LocalHpcController $manifest $runtime $Stage
     }
 

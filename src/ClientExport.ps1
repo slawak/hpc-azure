@@ -152,15 +152,14 @@ function Assert-ExportTrust($State,$Events) {
 
 # SQL returns aggregate counts from the seven fixed catalogs. Empty catalogs
 # are permitted. A display-name match alone cannot replace a matching SID.
-function Get-ExportSql($Events) {
-    $eventsSql = @($Events | Where-Object { $_.action -ceq 'SqlSessions' -and $_.phase -ceq 'v2' -and $_.node -ceq 'HN01' })
-    if (!$eventsSql.Count) { throw 'Missing v2 SQL session readback.' }
-    $data = $eventsSql[-1].result
-    if (!(Test-ExportInteger $data.process_count) -or $data.samples.Count -ne 7) { throw 'Incomplete SQL readback.' }
+function Get-VerifiedSessionCount($Data) {
+    if (!(Test-ExportInteger $Data.process_count) -or $Data.samples -isnot [array] -or $Data.samples.Count -ne 7) {
+        throw 'Incomplete SQL readback.'
+    }
     $total = 0
     foreach ($catalog in 'HPCManagement','HPCScheduler','HPCReporting','HPCDiagnostics','HPCMonitoring','HPCHAStorage','HPCHAWitness') {
-        $sample = @($data.samples | Where-Object { $_.catalog -ceq $catalog })
-        if ($sample.Count -ne 1 -or !(Test-ExportInteger $sample[0].sessions 0) -or
+        $sample = @($Data.samples | Where-Object { $_.catalog -is [string] -and $_.catalog -ceq $catalog })
+        if ($sample.Count -ne 1 -or !(Test-ExportInteger $sample[0].sessions 0) -or $sample[0].sessions -gt [int]::MaxValue -or
             !(Test-ExportInteger $sample[0].sid_matches 0) -or $sample[0].sessions -ne $sample[0].sid_matches) {
             throw 'Incomplete catalog or unverified SQL session.'
         }
@@ -168,6 +167,61 @@ function Get-ExportSql($Events) {
     }
     if (!$total) { throw 'No SQL sessions observed.' }
     $total
+}
+
+function Get-ExportSql($Events,[ValidateSet('v1','v2')]$Generation) {
+    $readbacks = @($Events | Where-Object {
+        $_.action -ceq 'SqlSessions' -and $_.phase -ceq $Generation -and $_.node -ceq 'HN01'
+    })
+    if (!$readbacks.Count) { throw "Missing $Generation SQL session readback." }
+    Get-VerifiedSessionCount $readbacks[-1].result
+}
+
+# Setup reboots only follow 3010. The v2 rotation always restarts the computes
+# before the scheduler. Never export raw boot times, lab IDs or certificate pins.
+function Get-ExportReboots($Client,$Events) {
+    $expected = @()
+    $servers = 'CN01','CN02','HN01'
+    $setupNodes = @{}
+    foreach ($event in $Events) {
+        if ($event.action -cne 'Setup') { continue }
+        $result = $event.result
+        if ($event.phase -cne 'installing' -or $event.node -isnot [string] -or $event.node -cnotin $servers -or
+            !(Test-ExportInteger $result.code 0) -or $result.code -notin 0,3010) { throw 'Invalid server setup receipt.' }
+        $setupNodes.Add($event.node,$true)
+        if ($result.code -eq 3010) {
+            $expected += @{phase='installing';node=$event.node;operation='Setup';generation='v1';code=3010;boot=$result.boot}
+        }
+    }
+    if ($setupNodes.Count -ne $servers.Count) { throw 'Missing server setup receipt.' }
+    if ($Client.install.code -eq 3010) {
+        $expected += @{phase='v1';node='CL01';operation='ClientSetup';generation='v1';code=3010;boot=$Client.installBoot}
+    }
+    foreach ($node in $servers) {
+        $expected += @{phase='rotating';node=$node;operation='Switch';generation='v2';code=0}
+    }
+    $reboots = @($Events | Where-Object { $_.action -ceq 'ClientReboot' })
+    if ($reboots.Count -ne $expected.Count) { throw 'Unexpected number of client or cluster reboots.' }
+    $lastBoot = @{}
+    for ($i=0; $i -lt $expected.Count; $i++) {
+        $planned = $expected[$i]
+        $event = $reboots[$i]
+        $data = $event.result
+        $node = $planned.node
+        if ($event.phase -isnot [string] -or $event.phase -cne $planned.phase -or
+            $event.node -isnot [string] -or $event.node -cne $node -or
+            $data.operation -isnot [string] -or $data.operation -cne $planned.operation -or
+            $data.generation -isnot [string] -or $data.generation -cne $planned.generation -or
+            !(Test-ExportInteger $data.code 0) -or $data.code -ne $planned.code) { throw 'Unexpected reboot or sequence.' }
+        if ($data.before -isnot [string] -or $data.before -cnotmatch '\A[1-9][0-9]{17}\z' -or
+            $data.after -isnot [string] -or $data.after -cnotmatch '\A[1-9][0-9]{17}\z' -or
+            [long]$data.after -le [long]$data.before -or [long]$data.before -lt $lastBoot[$node] -or
+            ($planned.code -eq 3010 -and $data.before -cne $planned.boot)) { throw 'Missing or inconsistent boot change.' }
+        $lastBoot[$node] = [long]$data.after
+        [pscustomobject][ordered]@{
+            generation=$planned.generation;node=$node;operation=$planned.operation;code=$planned.code;boot_changed=$true
+        }
+    }
 }
 
 function Assert-ExportClientJob($Job,$Generation,$Mode,$NetworkIds) {
@@ -227,7 +281,14 @@ function Export-ClientEvidence {
         $setup.sql_tcp -cnotin 'timeout','refused-or-timeout') { throw 'Incomplete Run 09 installation.' }
 
     Assert-ExportTrust $state $events
-    $sessions = Get-ExportSql $events
+    $sessionsV1 = Get-ExportSql $events v1
+    $sessionsV2 = Get-ExportSql $events v2
+    # A failed or interrupted repeat invalidates the previously logged readback.
+    if (!(Test-ExportInteger $client.rounds.v1['sqlVerified']) -or $client.rounds.v1.sqlVerified -ne $sessionsV1 -or
+        !(Test-ExportInteger $client.rounds.v2['sqlVerified']) -or $client.rounds.v2.sqlVerified -ne $sessionsV2) {
+        throw 'Missing or inconsistent final SQL checkpoint.'
+    }
+    $reboots = @(Get-ExportReboots $client $events)
     $ids = @{}
     $controls = @(Get-ExportControls $state $events $ids)
     $networkIds = @{}
@@ -269,7 +330,10 @@ function Export-ClientEvidence {
 
     $install = [ordered]@{
         role='Client';version='6.3.8364.0';code=$setup.code;validation=2;firewall=$true;sql_tcp=$setup.sql_tcp
-        head_sql_sessions_sid_verified=$sessions;control_jobs=14;control_tasks=90;client_jobs=10;client_tasks=86
+        head_sql_sessions_sid_verified=$sessionsV2
+        head_sql_sessions_sid_verified_v1=$sessionsV1
+        head_sql_sessions_sid_verified_v2=$sessionsV2
+        control_jobs=14;control_tasks=90;client_jobs=10;client_tasks=86
         cleaned=(Test-ExportTrue $client['cleaned'])
     }
     $trust = [ordered]@{
@@ -290,6 +354,7 @@ function Export-ClientEvidence {
         $trust | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$stage/trust.json" -Encoding utf8
         $submissions | Export-Csv -LiteralPath "$stage/submissions.csv" -NoTypeInformation -Encoding utf8
         $network | Export-Csv -LiteralPath "$stage/network.csv" -NoTypeInformation -Encoding utf8
+        $reboots | Export-Csv -LiteralPath "$stage/reboots.csv" -NoTypeInformation -Encoding utf8
         ($controls + $rows) | Export-Csv -LiteralPath "$stage/jobs.csv" -NoTypeInformation -Encoding utf8
         if (!(Test-Path -LiteralPath $out)) {
             [IO.Directory]::Move($stage,$out)

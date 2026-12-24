@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../src/ClientExport.ps1"
 
 function Assert-Export($Condition,$Case) { if (!$Condition) { throw "FAIL $Case" } }
-function Assert-NoExport([scriptblock]$Change) {
+function Assert-NoExport([scriptblock]$Change,[string]$Expected='*') {
     $backup = [IO.File]::ReadAllText("$dir/state.json")
     $log = [IO.File]::ReadAllText("$dir/evidence.jsonl")
     try {
@@ -13,7 +13,7 @@ function Assert-NoExport([scriptblock]$Change) {
         & $Change
         Save-LabJournal @{Journal=$state;Directory=$dir}
         try { Export-ClientEvidence $dir $lab }
-        catch { return }
+        catch { if ($_.Exception.Message -like $Expected) { return }; throw }
         throw "Expected blocked export for $Change."
     } finally {
         [IO.File]::WriteAllText("$dir/state.json",$backup)
@@ -21,12 +21,22 @@ function Assert-NoExport([scriptblock]$Change) {
     }
 }
 
+function Assert-BadCheckpoint([scriptblock]$Mutate,[string]$Expected) {
+    Assert-NoExport {
+        $events = @(Get-Content "$dir/evidence.jsonl" | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable })
+        $boots = @($events | Where-Object action -ceq ClientReboot)
+        $reads = @($events | Where-Object action -ceq SqlSessions)
+        & $mutate
+        $events | ForEach-Object { $_ | ConvertTo-Json -Depth 9 -Compress } | Set-Content "$dir/evidence.jsonl"
+    } $Expected
+}
+
 $lab = 'test-client-09'
 $dir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
 $null = [IO.Directory]::CreateDirectory($dir)
 try {
     $client = @{
-        sealed=$true;installed=$true;untrusted=$true;capture=$false;rounds=@{}
+        sealed=$true;installed=$true;untrusted=$true;capture=$false;rounds=@{};installBoot='638203000000000000'
         install=@{role='Client';version='6.3.8364.0';code=3010;validation=2;firewall=$true;sql_tcp='timeout'}
     }
     $pki = @{
@@ -38,13 +48,34 @@ try {
         certificate_mode='Adcs';subscription='do-not-export';private='=SUM(1,2)'
     }
     $ctx = @{Journal=$state;Directory=$dir}
+    $state.phase = 'installing'
+    Write-LabEvent $ctx HN01 Setup @{code=0;boot='638201000000000000'}
+    Write-LabEvent $ctx CN01 Setup @{code=3010;boot='638201000000000000'}
+    Write-LabEvent $ctx CN01 ClientReboot @{
+        operation='Setup';generation='v1';code=3010;before='638201000000000000';after='638202000000000000'
+    }
+    Write-LabEvent $ctx CN02 Setup @{code=0;boot='638201000000000000'}
+    $state.phase = 'v1'
+    Write-LabEvent $ctx CL01 ClientReboot @{
+        operation='ClientSetup';generation='v1';code=3010;before=$client.installBoot;after='638204000000000000'
+    }
     Write-LabEvent $ctx CL01 ClientTrustDenied @{trust='Denied'}
     Write-LabEvent $ctx CL01 ClientProbe @{generation='clientprobe';verdict='Issued';thumbprint='B'*40;crl_number=5}
     Write-LabEvent $ctx CL01 ClientRevoked @{generation='clientprobe';verdict='Revoked';thumbprint='B'*40;crl_number=6}
     $id = 0
+    $catalogs = 'HPCManagement','HPCScheduler','HPCReporting','HPCDiagnostics','HPCMonitoring','HPCHAStorage','HPCHAWitness'
     foreach ($gen in 'v1','v2') {
         $crl = if ($gen -eq 'v1') { 6 } else { 7 }
         $first = if ($gen -eq 'v1') { 'installing' } else { 'rotating' }
+        if ($gen -eq 'v2') {
+            $state.phase = $first
+            foreach ($node in 'CN01','CN02','HN01') {
+                Write-LabEvent $ctx $node ClientReboot @{
+                    operation='Switch';generation='v2';code=0;before='638202000000000000';after='638205000000000000'
+                    raw='do-not-export'
+                }
+            }
+        }
         foreach ($phase in $first,$gen) {
             $state.phase = $phase
             $pair = @(foreach ($node in 'CN01','CN02') {
@@ -92,13 +123,15 @@ try {
             $round.jobs[$mode] = @{jobId=$id;jobName=$name;client=$receipt;head=$receipt;network=$net}
             Write-LabEvent $ctx CL01 ClientJob @{jobId=$id;mode=$mode;tasks=$count;port=$net.port}
         }
+        $sql = @{process_count=2;samples=@(foreach ($catalog in $catalogs) {
+            $sessions = [int]($catalog -ne 'HPCHAWitness' -or $gen -eq 'v1')
+            @{catalog=$catalog;sessions=$sessions;sid_matches=$sessions;name_matches=0}
+        })}
+        Write-LabEvent $ctx HN01 SqlSessions $sql
+        $round.sqlVerified = if ($gen -eq 'v1') { 7 } else { 6 }
     }
-    $catalogs = 'HPCManagement','HPCScheduler','HPCReporting','HPCDiagnostics','HPCMonitoring','HPCHAStorage','HPCHAWitness'
-    $sql = @{process_count=2;samples=@(foreach ($catalog in $catalogs) {
-        $sessions = [int]($catalog -ne 'HPCHAWitness')
-        @{catalog=$catalog;sessions=$sessions;sid_matches=$sessions;name_matches=0}
-    })}
-    Write-LabEvent $ctx HN01 SqlSessions $sql
+    $reply = $sql | ConvertTo-Json -Depth 4 | ConvertFrom-Json
+    Assert-Export ((Get-VerifiedSessionCount $reply) -eq 6) 'live session response shape'
     Save-LabJournal $ctx
 
     Export-ClientEvidence $dir $lab
@@ -106,15 +139,56 @@ try {
     $files = @(Get-ChildItem -LiteralPath $out)
     $summary = Get-Content "$out/client-install.json" -Raw | ConvertFrom-Json
     $jobs = @(Import-Csv "$out/jobs.csv")
-    Assert-Export ($files.Count -eq 5 -and $summary.head_sql_sessions_sid_verified -eq 6 -and !$summary.cleaned) 'summary'
+    Assert-Export ($files.Count -eq 6 -and $summary.head_sql_sessions_sid_verified -eq 6 -and
+        $summary.head_sql_sessions_sid_verified_v1 -eq 7 -and $summary.head_sql_sessions_sid_verified_v2 -eq 6 -and
+        !$summary.cleaned) 'summary and separate session checks'
+    $reboots = @(Import-Csv "$out/reboots.csv")
+    Assert-Export (($reboots.node -join ',') -ceq 'CN01,CL01,CN01,CN02,HN01' -and
+        ($reboots.operation -join ',') -ceq 'Setup,ClientSetup,Switch,Switch,Switch' -and
+        ($reboots.generation -join ',') -ceq 'v1,v1,v2,v2,v2' -and ($reboots.code -join ',') -ceq '3010,3010,0,0,0' -and
+        !@($reboots | Where-Object boot_changed -ne 'True').Count) 'setup and ordered certificate rotation restarts'
     Assert-Export ($jobs.Count -eq 176 -and @($jobs.job_id | Sort-Object -Unique).Count -eq 24 -and
         @($jobs | Where-Object origin -eq 'CL01').Count -eq 86) 'task and job counts'
     Assert-Export (@(Import-Csv "$out/submissions.csv").Count -eq 10 -and
         @(Import-Csv "$out/network.csv").Count -eq 10) 'client receipts'
     foreach ($file in $files) {
         $text = Get-Content -Raw -LiteralPath $file.FullName
-        Assert-Export ($text -notmatch 'HPCLAB|10\.77\.|do-not-export|=SUM|run09-|[A-F0-9]{32}') 'redaction'
+        Assert-Export ($text -notmatch 'HPCLAB|10\.77\.|do-not-export|=SUM|run09-|[A-F0-9]{32}|[0-9]{18}') 'redaction'
     }
+
+    $onlyRotation = @(Get-Content "$dir/evidence.jsonl" | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable } |
+        Where-Object { $_.action -ceq 'Setup' -or ($_.action -ceq 'ClientReboot' -and $_.phase -ceq 'rotating') })
+    foreach ($event in $onlyRotation) { if ($event.action -eq 'Setup') { $event.result.code=0 } }
+    Assert-BadCheckpoint { ($events | Where-Object action -ceq Setup)[0].action='Other' } '*Missing server setup*'
+    Assert-Export (@(Get-ExportReboots @{install=@{code=0}} $onlyRotation).Count -eq 3) 'no setup restart after code zero'
+    Assert-BadCheckpoint { $reads[0].action='Other' } '*Missing v1 SQL*'
+    Assert-BadCheckpoint { $reads[1].node='CN01' } '*Missing v2 SQL*'
+    Assert-BadCheckpoint { $reads[0].result.samples[1].sid_matches=0 } '*unverified SQL*'
+    Assert-BadCheckpoint { $reads[0].result.samples[0].catalog='HPCScheduler' } '*unverified SQL*'
+    Assert-BadCheckpoint { $reads[1].result.process_count=0 } '*Incomplete SQL*'
+    Assert-NoExport { $state.client.rounds.v1.Remove('sqlVerified') } '*final SQL checkpoint*'
+    Assert-NoExport { $state.client.rounds.v2.sqlVerified=7 } '*final SQL checkpoint*'
+    Assert-BadCheckpoint {
+        foreach ($sample in $reads[1].result.samples) { $sample.sessions=0; $sample.sid_matches=0 }
+    } '*No SQL sessions*'
+    Assert-BadCheckpoint { $boots[0].action='Other' } '*number*reboots*'
+    Assert-BadCheckpoint { $boots[1].action='Other' } '*number*reboots*'
+    Assert-BadCheckpoint { $boots[2].action='Other' } '*number*reboots*'
+    Assert-BadCheckpoint { $boots[2].node='CN02'; $boots[3].node='CN01' } '*sequence*'
+    Assert-BadCheckpoint { $boots[2].node='CL01' } '*sequence*'
+    Assert-BadCheckpoint { $boots[3].phase='v2' } '*sequence*'
+    Assert-BadCheckpoint { $boots[3].result.generation='v1' } '*sequence*'
+    Assert-BadCheckpoint { $boots[3].result.code=3010 } '*sequence*'
+    Assert-BadCheckpoint { $boots[0].result.code=0 } '*sequence*'
+    Assert-BadCheckpoint { $boots[1].result.operation='Setup' } '*sequence*'
+    Assert-BadCheckpoint { $boots[1].result.before='638201000000000000' } '*boot change*'
+    Assert-BadCheckpoint { $boots[2].result.before='638201000000000000' } '*boot change*'
+    Assert-BadCheckpoint { $boots[3].result.after=$boots[3].result.before } '*boot change*'
+    Assert-BadCheckpoint { $boots[3].result.after='638200000000000000' } '*boot change*'
+    Assert-BadCheckpoint { $boots[4].result.before=638202000000000000 } '*boot change*'
+    Assert-BadCheckpoint { $boots[4].result.before='=SUM(1,2)' } '*boot change*'
+    Assert-NoExport { $state.client.install.code=0 } '*number*reboots*'
+    Assert-NoExport { Write-LabEvent $ctx CL01 ClientReboot @{operation='ClientSetup'} } '*number*reboots*'
 
     Assert-NoExport { $state.lab = 'another-lab' }
     Assert-NoExport { $state.client.install.validation = 0 }
@@ -150,5 +224,5 @@ try {
     Set-Content "$out/unexpected" 'keep'
     Assert-NoExport { }
     Assert-Export ((Get-Content "$out/unexpected") -eq 'keep') 'unrelated output preserved'
-    Write-Host 'PASS offline Run 09 export, redaction, 24 jobs, 176 tasks and tamper checks'
+    Write-Host 'PASS offline Run 09 export, redaction, 24 jobs, 176 tasks, two SQL checkpoints and ordered boot changes'
 } finally { Remove-Item -LiteralPath $dir -Recurse -Force }

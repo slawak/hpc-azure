@@ -55,7 +55,8 @@ function Invoke-ClientCommand($Context,[string]$Node,[string]$Action,[hashtable]
         throw 'Cleanup only.'
     }
     # Revalidate before preparing credentials, including each independent revocation.
-    Assert-LabVmIdentity $Context.Lab $Node
+    $reserve = if ($Action -in 'ClientCaptureEnd','ClientDisable','ClientRemove','ClientSeal') { 0 } else { 180 }
+    Assert-LabVmIdentity $Context.Lab $Node $Context['ClientExpiresUnix'] $reserve
     $config = Get-PhaseConfig $Context $Node $Action $state.phase
     foreach ($name in 'sql_admin','sql_fqdn','head_principal_id','head_client_id','admin_user') { $config.Remove($name) }
     $config.request = [guid]::NewGuid().ToString('N')
