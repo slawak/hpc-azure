@@ -56,8 +56,15 @@ function Invoke-Run10Station($Context,$Payload) {
 function Save-Run10Record($Context,[string]$Name,$Data) {
     if ($Name -cnotmatch '^[A-Za-z0-9-]+\z') { throw 'Invalid result name.' }
     $dest="$($Context.Results)/$Name.json"
-    if (Test-Path -LiteralPath $dest) { throw 'No overwrite of an accepted result.' }
-    Write-LocalHpcFile $dest ($Data | ConvertTo-Json -Depth 20 -Compress -WarningAction Stop)
+    $isPlan=$Name -cmatch '^Plan-([1-9]|1[0-3])\z'
+    if ($isPlan) { $Data=ConvertTo-McmStableValue $Data }
+    $json=$Data | ConvertTo-Json -Depth 20 -Compress -WarningAction Stop
+    if (Test-Path -LiteralPath $dest) {
+        # A crash can separate a completed local export from its cursor update.
+        if ($isPlan -and [IO.File]::ReadAllText((Get-OperatorPath $dest)) -ceq $json) { return }
+        throw 'No overwrite of an accepted result.'
+    }
+    Write-LocalHpcFile $dest $json
 }
 
 function Invoke-Run10Plan($Context,$Rule) {
@@ -99,6 +106,18 @@ function Invoke-Run10Plan($Context,$Rule) {
     # Execute one new operation per ARM request. Each re-entry checks all
     # previous receipts and the same journal before advancing.
     $Context.Run10PlanEnd=$issued.Expires
+    if ($active['ArchiveRead']) {
+        if ($active.Through -ne $steps -or $active.Continue -or $active.ArchiveRead.ApprovalSha256 -cne $Context.Approval) {
+            throw 'Unexpected pending archive request.'
+        }
+        # Reconcile exactly the interrupted read, then revalidate the station
+        # journal and fetch the complete checkpoint into a new private directory.
+        if (Test-McmPending $Context OPS01 Run10Archive) {
+            $null=Invoke-McmRemote $Context OPS01 Run10Archive $active.ArchiveRead -PollOnly
+        }
+        $active.Remove('ArchiveRead')
+        Save-McmProgress $Context
+    }
     for ($i=$active.Through;$i -le $steps;$i++) {
         Assert-Run10Budget $Context.Manifest $Rule.Phase -Step
         if (!$active.Continue) {

@@ -125,7 +125,7 @@ try {
         if ($state.missing -or $state.polls -eq 1) { return }
         if ($state.polls -eq 2) { throw 'Transient GET fault.' }
         $intent=Get-Content -Raw "$work/pending-OPS01.json" | ConvertFrom-Json
-        $data=@{node='OPS01';action='Run10Station';id=$intent.Id;data=@{ready=$true}} | ConvertTo-Json -Compress
+        $data=@{node='OPS01';action=$intent.Action;id=$intent.Id;data=@{ready=$true}} | ConvertTo-Json -Compress
         $reply='MCM_RESULT:'+ [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($data))
         [pscustomobject]@{properties=[pscustomobject]@{
             provisioningState='Succeeded';instanceView=[pscustomobject]@{executionState='Succeeded';exitCode=0;output=$reply}
@@ -141,5 +141,15 @@ try {
     $state.missing=$false
     $result=Invoke-McmRemote $ctx OPS01 Run10Station $payload
     if (!$result.ready -or $state.puts -ne 2 -or $state.deletes -ne 2) { throw 'Duplicated station call.' }
+    $read=@{ApprovalSha256='1'*64;Offset=1728;Digest='2'*64}
+    Assert-Blocked { Invoke-McmRemote $ctx OPS01 Run10Archive $read -PollOnly } 'recovery target'
+    $state.missing=$true
+    Assert-Blocked { Invoke-McmRemote $ctx OPS01 Run10Archive $read } 'missing'
+    $state.missing=$false
+    $wrong=$read.Clone()
+    $wrong.Offset=3456
+    Assert-Blocked { Invoke-McmRemote $ctx OPS01 Run10Archive $wrong -PollOnly } 'pending'
+    $result=Invoke-McmRemote $ctx OPS01 Run10Archive $read -PollOnly
+    if (!$result.ready -or $state.puts -ne 3 -or $state.deletes -ne 3) { throw 'Repeated archive request.' }
 } finally { [IO.Directory]::Delete($work,$true) }
 Write-Host 'PASS Run 10 station pins, target, ACL scope, arguments, VM identity and lost response recovery.'

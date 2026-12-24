@@ -206,7 +206,7 @@ function Invoke-McmRemote {
     $request=[ordered]@{RunId=$Context.Manifest.runId;LabId=$Context.Manifest.labId;Node=$Node;Action=$Action;Identity=$identity;Payload=$Payload}
     $digest=Get-McmDigest ([Text.Encoding]::UTF8.GetBytes((ConvertTo-McmStableValue $request | ConvertTo-Json -Depth 12 -Compress)))
     $existing=Test-Path -LiteralPath $pending
-    if ($PollOnly -and (!$existing -or $Action -cnotin 'EnableSqlInit','Run10SqlInit','ReadResult')) {
+    if ($PollOnly -and (!$existing -or $Action -cnotin 'EnableSqlInit','Run10SqlInit','ReadResult','Run10Archive')) {
         throw 'Missing or invalid recovery target.'
     }
     if ($existing) {

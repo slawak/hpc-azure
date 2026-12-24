@@ -59,6 +59,8 @@ Nach jedem Plan überträgt OPS01 das zugehörige Journal mit dem freigegebenen 
 
 Ein regulärer Fehler löst die Bereinigung im Controller aus. Bei einem harten Prozessabbruch nach abgeschlossener 10A kann derselbe Aufruf `-Action Run10` die unveränderte Bereitstellung über `Verify` und die geschützten Zwischenstände wieder aufnehmen. Dazu müssen VM-Bindung, Geräte-IDs, Freigaben, Journal, Auftrag und verbleibende Zeit passen. Bereits abgeschlossene Medienbereitstellungen benötigen keine neuen Download-Links. Ein offener SQL-Zugriff, eine unvollständige Erstbereitstellung oder eine unterbrochene destruktive Probe erfordern den kontrollierten Abbau. `RevokeSqlInit` und `Destroy` bleiben dafür zulässig. Der unabhängige Timer bleibt aktiv.
 
+Fehlt die letzte Antwort eines bereits abgeschlossenen Plans, prüft OPS01 das Journal unter der Rollout-Sperre. Es liest alle Quittungen erneut und gibt die bestätigten Job-IDs zurück. Dabei wird kein Paket zugewiesen und kein Gerätebefehl ausgeführt. Bei einem unterbrochenen Export fragt der Controller zuerst den Status des gespeicherten Leseauftrags ab. Bereits vorhandene lokale Belege müssen mit dem neuen Export übereinstimmen. Ein abgelaufener Plan, eine offene Rollout-Markierung oder abweichende Belege stoppen die Fortsetzung.
+
 Die [Offline-Prüfung](Confirm-Run10Evidence.ps1) liest die ursprünglichen Belege und das vom Betreiber getrennt geschützte Archiv. `-Through 10B` prüft beispielsweise die ersten beiden Phasen nach einem Abbruch in 10C.
 
 ```powershell

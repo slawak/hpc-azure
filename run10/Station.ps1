@@ -142,6 +142,11 @@ if ($PlanSha256 -cne $record.Hash -or !$Through -or $Through -gt $plan.Steps.Cou
 $options=@{Cluster=$c;Release=$r;PlanPath=$path;PlanSha256=$PlanSha256;JournalRoot=$journal;Through=$Through;TimeoutMinutes=65}
 $stage=$rule.Mode -eq 'Install' -and $plan.Steps[$Through-1].Action -ceq 'Stage'
 if ($ContinueStage -and !$stage) { throw 'Only installation Stage can be continued.' }
+if ([IO.File]::Exists("$journal\$($plan.Id)\accepted.json")) {
+    if ($ContinueStage) { throw 'Cannot continue a completed stage.' }
+    . "$PSScriptRoot\Archive.ps1"
+    return Get-Run10CompletedReply $root $plan $PlanSha256 $a.Hashes $Through
+}
 $pending=$stage -and !$ContinueStage
 if ($rule.Mode -eq 'Install') {
     if ($stage) { $options.StagePhase=if ($pending) { 'Assignment' } else { 'Command' } }

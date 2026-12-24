@@ -38,7 +38,8 @@ function Save-Run10PlanArchive($Context,$Record) {
             throw 'Station approval and completed plan differ.'
         }
         $Record.Files=Get-Run10Files $temp
-        [IO.Directory]::Move($temp,$path)
+        if ([IO.Directory]::Exists($path)) { Assert-Run10Files $path $Record.Files }
+        else { [IO.Directory]::Move($temp,$path) }
     } finally { if ([IO.Directory]::Exists($temp)) { [IO.Directory]::Delete($temp,$true) } }
 }
 

@@ -72,11 +72,14 @@ function Copy-Run10Evidence($Root,$Plans,$Reader,$Writer,$Approved) {
         $accepted=Record "State/$id/accepted.json"
         Assert-HpcReceiptShape $accepted @('Plan','Hash','Mode','Confirmed','Complete','Generation','JobIds','Checked')
         Assert-HpcReceiptShape $accepted.Generation @('Name','Id','Source','Trust','Thumbprint','LeafSha256')
+        Assert-HpcReceiptInteger $accepted.Confirmed $plan.Steps.Count $plan.Steps.Count
         if ($plan.Id -cne $id -or $accepted.Plan -cne $id -or $accepted.Hash -cne $ref.Hash -or
-            $accepted.Mode -cne $plan.Mode -or !$accepted.Complete -or $accepted.Confirmed -ne $plan.Steps.Count -or
+            $accepted.Mode -cne $plan.Mode -or $accepted.Complete -isnot [bool] -or !$accepted.Complete -or
             ($accepted.Checked -isnot [datetime] -and $accepted.Checked -cnotmatch '^[0-9T.:-]+Z\z')) {
             throw 'Unapproved archive plan.'
         }
+        $checked=([datetimeoffset]$accepted.Checked).ToUnixTimeSeconds()
+        if ($checked -lt $plan.Issued-60 -or $checked -gt $plan.Expires) { throw 'Completion outside plan window.' }
         foreach ($job in $accepted.JobIds) { Assert-HpcReceiptInteger $job 1 }
         foreach ($field in 'Name','Id','Source','Trust','Thumbprint','LeafSha256') {
             if ($accepted.Generation.$field -cne $plan.Generation.$field) { throw 'Foreign generation.' }
@@ -114,6 +117,26 @@ function Copy-Run10Evidence($Root,$Plans,$Reader,$Writer,$Approved) {
         }
     }
     if ($Plans.Count -eq 13 -and ($stats.Count -ne 365 -or $jobs.Count -ne 45)) { throw 'Incomplete Run 10 archive.' }
+}
+
+# A lost final reply can leave a complete private journal on OPS01. Validate
+# every receipt under the rollout lock without opening a site or a mailbox.
+function Get-Run10CompletedReply($Root,$Plan,$Hash,$Approved,[int]$Through) {
+    if ($Through -ne $Plan.Steps.Count) { throw 'Cannot replay a prefix of a completed plan.' }
+    Assert-HpcPlanTime $Plan
+    $ledger=Join-Path $Root 'State'
+    $lock=[IO.File]::Open((Join-Path $ledger 'rollout.lock'),'Open','Read','None')
+    try {
+        if ([IO.File]::Exists((Join-Path $ledger 'active.json'))) { throw 'Unresolved rollout in progress.' }
+        $path=Join-Path $ledger "$($Plan.Id)/accepted.json"
+        $pin=Get-HpcDigest $path
+        $writer=[IO.BinaryWriter]::new([IO.Stream]::Null)
+        try { Copy-Run10Evidence $Root @(@{Id=$Plan.Id;Hash=$Hash}) $null $writer $Approved }
+        finally { $writer.Dispose() }
+        $accepted=Read-HpcJson $path
+        if ((Get-HpcDigest $path) -cne $pin) { throw 'Completion changed during verification.' }
+        [pscustomobject]@{ready=$true;Pending=$false;Confirmed=$Through;Complete=$true;Jobs=@($accepted.JobIds)}
+    } finally { $lock.Dispose() }
 }
 
 function Get-Run10ArchivePart($Root,$Request) {
@@ -166,6 +189,10 @@ function Export-Run10Archive($Context,$Destination,[switch]$Single) {
     $payload=[IO.MemoryStream]::new()
     try {
         do {
+            if ($Single -and $Context['State'] -and $Context.State['Current']) {
+                $Context.State.Current.ArchiveRead=$options.Clone()
+                Save-McmProgress $Context
+            }
             $reply=Invoke-McmRemote $Context OPS01 Run10Archive $options
             Assert-HpcReceiptInteger $reply.Size 1 196608
             Assert-HpcReceiptInteger $reply.Offset 0 196607
