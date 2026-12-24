@@ -8,7 +8,7 @@ function Get-McmSandboxPaths {
     $operator = "$root-operator"
     @{
         Root=$root; Operator=$operator; Control="$operator/control.json"
-        Tools="$root/tools"; ToolConfig="$root/tools/tools.json"; Launcher="$root/tools/run-hpc-mcm"
+        Tools="$root/tools"; ToolConfig="$root/tools/tools.json"
         TerraformConfig="$root/tools/terraform.rc"; Mirror="$root/tools/providers"
         Source="$root/tools/source"; Handoff="$root/handoff"; Manifest="$root/handoff/agent.json"
         Media="$root/handoff/media.json"; Certificate="$root/handoff/certificate.pem"
@@ -70,7 +70,7 @@ function Assert-McmSource {
             }
         }
     }
-    if ($found -ne $pins.Count) { throw 'Incomplete Run 08 runtime.' }
+    if ($found -ne $pins.Count) { throw 'Incomplete MCM runtime.' }
 }
 
 function Publish-McmSandboxSource {
@@ -111,6 +111,17 @@ function Assert-McmReadOnlyFile([string]$Path) {
     throw "Read-only sandbox mount expected for $Path."
 }
 
+function Set-McmPrivateCreationMask {
+    # Set 0077 in this dedicated Linux process and its Terraform/Azure CLI children.
+    if (!('HpcMcm.Unix' -as [type])) {
+        Add-Type -Namespace HpcMcm -Name Unix -MemberDefinition @'
+        [System.Runtime.InteropServices.DllImport("libc", EntryPoint="umask")]
+        public static extern uint SetMask(uint mask);
+'@
+    }
+    $null = [HpcMcm.Unix]::SetMask(63)
+}
+
 function Assert-McmSandbox {
     param([Parameter(Mandatory)][hashtable]$Paths)
     $expected = Get-McmSandboxPaths
@@ -119,9 +130,13 @@ function Assert-McmSandbox {
     }
     if (!$IsLinux -or $env:HPC_MCM_PROFILE -cne 'hpc-mcm' -or
         $env:AZURE_CONFIG_DIR -cne $Paths.Auth -or $env:TMPDIR -cne $Paths.Scratch -or
+        $env:XDG_CACHE_HOME -cne $Paths.Scratch -or $env:XDG_CONFIG_HOME -cne $Paths.Scratch -or
+        $env:XDG_DATA_HOME -cne $Paths.Scratch -or
+        # PowerShell can prepend its own trusted installation directory on startup.
+        $env:PATH -cnotin @('/usr/bin:/bin',"$($PSHOME):/usr/bin:/bin") -or
         $env:TF_CLI_CONFIG_FILE -cne $Paths.TerraformConfig -or
         [IO.Path]::GetFullPath("$PSScriptRoot/../../..") -cne $Paths.Source) {
-        throw 'Use the operator-published run-hpc-mcm launcher in the hpc-mcm profile.'
+        throw 'Run the published Invoke-McmAgent.ps1 with PowerShell in the hpc-mcm profile.'
     }
     if ((Get-ChildItem Env: | Where-Object { $_.Name -match '^(ARM_|TF_)' -and $_.Name -cne 'TF_CLI_CONFIG_FILE' }) -or
         $env:AZURE_CORE_LOG_LEVEL -eq 'debug' -or $DebugPreference -ne 'SilentlyContinue') {
@@ -144,6 +159,7 @@ function Assert-McmSandbox {
         throw 'Start in the dedicated agent checkout and use its published source.'
     }
     Assert-McmSource -Source $Paths.Source
+    Set-McmPrivateCreationMask
 }
 
 function Test-McmSandboxProbe {

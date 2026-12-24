@@ -1,0 +1,112 @@
+name: Release HPC sources
+
+"on":
+  workflow_run:
+    workflows: ["Validate HPC lab"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Open Run 10 pull request number (same repository, target main)
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  package:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/validate.yml'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.package.outputs.sha }}
+    steps:
+      # Only validated main or the dispatch's main revision supplies executable code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Package immutable Git blobs and verify runtime pins
+        id: package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr }}
+          VALIDATED_COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: python3 -I .github/scripts/release.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hpc-${{ steps.package.outputs.sha }}
+          path: ${{ runner.temp }}/hpc-release/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      # No repository checkout. Only this run's fixed-name archives are published.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hpc-${{ needs.package.outputs.sha }}
+          path: ${{ runner.temp }}/hpc-release/
+      - name: Publish main release or Run 10 prerelease
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.package.outputs.sha }}
+          PR_NUMBER: ${{ inputs.pr }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location "$env:RUNNER_TEMP/hpc-release"
+          $sha = $env:SOURCE_SHA
+          $repo = $env:GITHUB_REPOSITORY
+          $source = Get-Content -Raw SOURCE.json | ConvertFrom-Json
+          if ($sha -cnotmatch '^[a-f0-9]{40}$' -or $source.commit -cne $sha) { throw 'Unexpected commit.' }
+          $assets = @('SOURCE.json','hpc-azure.zip')
+          if (Test-Path -LiteralPath hpc-sccm.zip) { $assets += 'hpc-sccm.zip' }
+          $sums = @(Get-Content SHA256SUMS)
+          foreach ($asset in $assets) {
+            $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ("$hash  $asset" -cnotin $sums) { throw "Checksum mismatch for $asset" }
+          }
+          if ($sums.Count -ne $assets.Count) { throw 'Unexpected manifest entries.' }
+          $assets += 'SHA256SUMS'
+          $revision = $sha.Substring(0,12)
+          $notes = "Source commit $sha. Verify SHA256SUMS before extracting. No installation media or signing keys."
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $number = $env:PR_NUMBER
+            if ($number -cnotmatch '^[1-9][0-9]{0,9}$' -or $source.pull_request -cne $number -or
+                'hpc-sccm.zip' -cnotin $assets) { throw 'Unexpected RC metadata.' }
+            $pr = gh api "repos/$repo/pulls/$number" | ConvertFrom-Json
+            if ($pr.state -ne 'open' -or $pr.head.sha -cne $sha -or $pr.base.ref -cne 'main' -or
+                $pr.head.repo.full_name -cne $repo) { throw 'Pull request changed during packaging.' }
+            $tag = "run10-pr-$number-rc-$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT-$revision"
+            $options = @('--prerelease','--latest=false')
+            $notes = "Run 10 candidate from PR #$number. Review before use. $notes"
+          } else {
+            if ($source.pull_request) { throw 'Unexpected PR source.' }
+            $tag = "main-$revision"
+            $main = gh api "repos/$repo/git/ref/heads/main" --jq .object.sha
+            $options = @(if ($main -ceq $sha) { '--latest' } else { '--latest=false' })
+          }
+          $matches = gh api "repos/$repo/git/matching-refs/tags/$tag" --jq '.[].ref'
+          if ("refs/tags/$tag" -cin @($matches)) { throw "Tag $tag already exists. Never retarget it." }
+          gh release create $tag --repo $repo --target $sha --title $tag --notes $notes @options @assets

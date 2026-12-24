@@ -18,11 +18,19 @@ inherit = "core"
 "GPG_AGENT_INFO" = "exclude"
 
 [shell_environment_policy.set]
+PATH = "/usr/bin:/bin"
+HPC_MCM_PROFILE = "hpc-mcm"
+POWERSHELL_TELEMETRY_OPTOUT = "1"
+TMPDIR = __SCRATCH__
+XDG_CACHE_HOME = __SCRATCH__
+XDG_CONFIG_HOME = __SCRATCH__
+XDG_DATA_HOME = __SCRATCH__
+TF_CLI_CONFIG_FILE = __TERRAFORM_CONFIG__
 AZURE_CONFIG_DIR = __AUTH_DIRECTORY__
 AZURE_CORE_COLLECT_TELEMETRY = "no"
 
 [permissions.hpc-mcm]
-description = "Run 08 in an isolated WSL checkout"
+description = "MCM lab in an isolated WSL workspace"
 extends = ":workspace"
 
 [permissions.hpc-mcm.filesystem]

@@ -1,5 +1,7 @@
 # HPC Pack 2019 auf Azure testen
 
+**[Quellarchive herunterladen](docs/Releases.md)** und vor dem Entpacken die Commit-ID und Prüfsummen kontrollieren.
+
 **Für die Installation über Microsoft Configuration Manager** beginne bei [Lauf 08 mit McmStandard24](mcm/README.md). Dieser eigenständige Weg nutzt eine isolierte Site, Tasksequenzen und einen eigenen SQL Server für HPC. Die folgende Anleitung beschreibt den direkten PowerShell-Weg mit Azure SQL.
 
 Mit diesem Labor installierst du **HPC Pack 2019 Update 3 (6.3.8364.0)** auf Windows Server 2025. Der Cluster besteht aus einem Head Node und zwei Compute-Knoten. Er nutzt eine eigene Active-Directory-Domäne und Azure SQL Database.

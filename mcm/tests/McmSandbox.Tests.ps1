@@ -20,7 +20,7 @@ $paths = Get-McmSandboxPaths
 $bad = $paths.Clone()
 $bad.Auth = $paths.Operator
 Assert-McmRejected { Assert-McmSandbox $bad } '*Wrong sandbox path*'
-Assert-McmRejected { Assert-McmSandbox $paths } '*run-hpc-mcm*'
+Assert-McmRejected { Assert-McmSandbox $paths } '*Invoke-McmAgent.ps1*'
 foreach ($name in '../Guard.ps1','mcm/agent/../bootstrap.ps1','mcm/agent/access/Directory.ps1',
     'mcm/infra/credentials.tfvars','mcm/infra/terraform.tfstate','mcm/agent/access/Guard.ps1',
     'mcm/.gitignore','mcm/tests/McmSandbox.Tests.ps1','mcm/site/Site.Tests.ps1',
@@ -76,22 +76,27 @@ try {
     $options.Workspace = "$base/operator/repo"
     Assert-McmRejected { New-McmConfig @options } '*overlap*'
 
-    # Run a harmless stand-in for pwsh to prove argument quoting, environment
-    # and the umask. Redirect all writable paths into this temporary fixture.
-    $mock = "$base/agent's pwsh"
-    Write-LocalHpcFile $mock @'
-#!/bin/sh
-printf '%s\n' "$(umask)" "$TMPDIR" "$AZURE_CONFIG_DIR" "$TF_CLI_CONFIG_FILE" "$HPC_MCM_PROFILE" "$@"
-'@ -Executable
+    $options.Workspace = "$base/agent"
     $paths.Scratch = "$base/tmp's files"
     $paths.Auth = "$base/auth"
     $paths.TerraformConfig = "$base/terraform.rc"
-    $launch = "$base/run-hpc-mcm"
-    Write-LocalHpcFile $launch (New-McmLauncher $paths $mock)
-    $observed = @(& /bin/sh $launch -Action Probe)
-    $expected = @('0077',$paths.Scratch,$paths.Auth,$paths.TerraformConfig,'hpc-mcm',
-        '-NoLogo','-NoProfile','-File',"$($paths.Source)/mcm/agent/Invoke-McmAgent.ps1",'-Action','Probe')
-    if ($LASTEXITCODE -or ($observed -join '|') -cne ($expected -join '|')) { throw 'Untrusted launcher state.' }
-    Assert-McmRejected { Assert-McmReadOnlyFile $launch } '*Read-only*'
-    Write-Host 'PASS Linux hpc-mcm profile, denied overlap, private launcher, read-only gate and quoting'
+    $config = New-McmConfig @options
+    $environment = @{
+        PATH='/usr/bin:/bin'; POWERSHELL_TELEMETRY_OPTOUT='1'; AZURE_CORE_COLLECT_TELEMETRY='no'
+        HPC_MCM_PROFILE='hpc-mcm'; AZURE_CONFIG_DIR=$paths.Auth; TF_CLI_CONFIG_FILE=$paths.TerraformConfig
+        TMPDIR=$paths.Scratch; XDG_CACHE_HOME=$paths.Scratch; XDG_CONFIG_HOME=$paths.Scratch
+        XDG_DATA_HOME=$paths.Scratch
+    }
+    $section = ($config -split '\[shell_environment_policy\.set\]')[1].Trim().Split('[')[0]
+    foreach ($pair in $environment.GetEnumerator()) {
+        $line = $pair.Key + ' = ' + (ConvertTo-Json -InputObject $pair.Value -Compress)
+        if ($line -cnotin ($section -split '\r?\n')) { throw "Missing $($pair.Key) in hpc-mcm profile." }
+    }
+    if (Get-ChildItem -LiteralPath $module -Filter '*.sh*') { throw 'Unexpected shell template.' }
+    Set-McmPrivateCreationMask
+    $maskProbe = "$base/mask-probe"
+    [IO.File]::WriteAllText($maskProbe,'probe')
+    if ([int][IO.File]::GetUnixFileMode($maskProbe) -band 63) { throw 'Owner-only creation mask expected.' }
+    Assert-McmRejected { Assert-McmReadOnlyFile $maskProbe } '*Read-only*'
+    Write-Host 'PASS Linux hpc-mcm profile, denied overlap, private creation mask and read-only gate'
 } finally { [IO.Directory]::Delete($base,$true) }

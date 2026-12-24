@@ -64,20 +64,12 @@ function New-McmConfig {
         }
     }
     $template = [IO.File]::ReadAllText("$PSScriptRoot/hpc-mcm.toml.template")
-    $template.Replace('__AUTH_DIRECTORY__',($Paths.Auth | ConvertTo-Json -Compress)).
-        Replace('# __FILESYSTEM_RULES__',(($rules | Sort-Object -Unique -CaseSensitive) -join "`n"))
-}
-
-function New-McmLauncher($Paths,[string]$Pwsh) {
-    $content = [IO.File]::ReadAllText("$PSScriptRoot/run-hpc-mcm.sh.template")
     $values = @{
-        SCRATCH=$Paths.Scratch; AUTH=$Paths.Auth; TERRAFORM_CONFIG=$Paths.TerraformConfig
-        PWSH=$Pwsh; RUNNER="$($Paths.Source)/mcm/agent/Invoke-McmAgent.ps1"
+        SCRATCH=$Paths.Scratch; AUTH_DIRECTORY=$Paths.Auth; TERRAFORM_CONFIG=$Paths.TerraformConfig
     }
-    # Embedded apostrophes survive shell parsing, including in the home path.
-    foreach ($entry in $values.GetEnumerator()) {
-        $quoted = "'" + $entry.Value.Replace("'", "'`"'`"'") + "'"
-        $content = $content.Replace("__$($entry.Key)__",$quoted)
+    # Substitute once so placeholder-like text in a path remains literal.
+    $config = $template -creplace '__(AUTH_DIRECTORY|SCRATCH|TERRAFORM_CONFIG)__', {
+        ConvertTo-Json -InputObject $values[$_.Groups[1].Value] -Compress
     }
-    return $content
+    $config.Replace('# __FILESYSTEM_RULES__',(($rules | Sort-Object -Unique -CaseSensitive) -join "`n"))
 }

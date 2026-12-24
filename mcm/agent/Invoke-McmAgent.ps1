@@ -1,5 +1,5 @@
 #requires -Version 7.4
-# Start only via the published run-hpc-mcm launcher in the dedicated WSL sandbox.
+# Run only the published PowerShell script in the dedicated hpc-mcm profile.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]

@@ -25,7 +25,7 @@ Im Arbeitsverzeichnis des Agenten den Auftrag schrittweise ausführen. Nach `Pla
 
 Alle Schritte beginnen in der geprüften Betreiberkopie. Das WSL-Terminal des Betreibers und die Agentensitzung bleiben getrennt. Für jede Freigabe mit einem frischen Arbeitsbereich starten. Eine bestehende Installation kann durch geänderte Datenträgernamen ersetzt werden.
 
-1. [Offline-Tests ausführen](../Review.md). [Das WSL-Profil einrichten](sandbox/Sandbox.md), zweiten Checkout und Provider-Mirror erstellen. `Probe` und `TestProviders` im Profil ausführen. Beide brauchen keinen Azure-Zugang. Die Anleitung liefert `$agentRepo` und `$run`.
+1. [Offline-Tests ausführen](../Review.md). [Das WSL-Profil einrichten](sandbox/Sandbox.md), Agenten-Arbeitsverzeichnis und Provider-Mirror erstellen. `Probe` und `TestProviders` im Profil ausführen. Beide brauchen keinen Azure-Zugang. Die Anleitung liefert `$agentRepo` und `$run`.
 2. [Medienweg wählen und freigeben](Media.md). Im Evaluierungsmodus laden CM01 und SQL01 die Programme selbst. CM01 signiert das Paket mit einem temporären Laborschlüssel. Alternativ stellt der Betreiber vier private ZIP-Dateien und signierte Skripte bereit. In diesem Fall müssen die Leselinks die gesamte Agentenlaufzeit abdecken.
 3. [Infrastruktur, Schritte 1 und 2](../infra/README.md) ausführen. Sweden Central benötigt 24 freie vCPUs, davon 12 DSv5 und 12 Dasv7. Kosten einschließlich der Medienablage prüfen. `New-McmLease.ps1` liefert `$lease`. Hier mit der **leeren** Gruppe anhalten. Der Timer läuft ab jetzt.
 4. [Zugang vorbereiten und prüfen](access/Access.md). Kontingent, Zeitgeber und wirksame Richtlinie prüfen. `Prepare` und `Audit` ausführen. `$labId`, `$scope` und die Ablaufzeit für den Abschluss sichern. Dem Agenten nur die Labor-ID und den Auftrag mitteilen.
@@ -33,21 +33,21 @@ Alle Schritte beginnen in der geprüften Betreiberkopie. Das WSL-Terminal des Be
 
 ## 3. Im Profil ausführen
 
-Die Beispiele starten einzelne Befehle im selben Codex-Profil aus dem WSL-Terminal des Betreibers. Bei einer interaktiven Agentensitzung `codex -C $agentRepo` starten, das aktive Profil `hpc-mcm` prüfen und darin den veröffentlichten Starter `~/.local/state/hpc-azure-mcm/tools/run-hpc-mcm` mit denselben Argumenten verwenden. Niemals das Skript direkt aus dem beschreibbaren Checkout ausführen.
+Die Beispiele starten einzelne Befehle im selben Codex-Profil aus dem WSL-Terminal des Betreibers. Bei einer interaktiven Agentensitzung `codex -C $agentRepo` starten, das aktive Profil `hpc-mcm` prüfen und darin das veröffentlichte Skript mit PowerShell und denselben Argumenten aufrufen. Der genaue Befehl steht im [Sandbox-Handbuch](sandbox/Sandbox.md). Niemals das Skript direkt aus dem beschreibbaren Checkout ausführen.
 
 ### Netzwerkzugriff und Infrastruktur prüfen
 
 ```powershell
 $PSNativeCommandUseErrorActionPreference = $true
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Check
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Plan
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Check
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Plan
 ```
 
 `Check` muss die Laborgruppe lesen können und zwei ausdrückliche Zugriffsverweigerungen für Steuergruppe und Zeitgeber erhalten. [Plan und Bereitstellung](terraform/Terraform.md) prüfen die erwarteten 38 Neuanlagen einschließlich 14 Kennwörtern. Nur bei korrektem Plan und ausreichender Restzeit fortfahren.
 
 ```powershell
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Apply -ConfirmLab $labId
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Verify
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Apply -ConfirmLab $labId
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Verify
 ```
 
 ### Site aufbauen und HPC installieren
@@ -55,13 +55,13 @@ codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Verify
 Jeder Aufruf arbeitet bis zum angegebenen Ziel. Nach bestätigten Schritten speichert der [Controller](Workflow.ps1) den Stand. Die Befehle für den ersten Test einzeln ausführen und den letzten Beleg sowie die verbleibende Zeit prüfen.
 
 ```powershell
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Domain -ConfirmLab $labId
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Site -ConfirmLab $labId
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Preflight -ConfirmLab $labId
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Install -ConfirmLab $labId
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Rotate -ConfirmLab $labId
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Workloads -ConfirmLab $labId
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Export -ConfirmLab $labId
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Domain -ConfirmLab $labId
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Site -ConfirmLab $labId
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Preflight -ConfirmLab $labId
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Install -ConfirmLab $labId
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Rotate -ConfirmLab $labId
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Workloads -ConfirmLab $labId
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Export -ConfirmLab $labId
 ```
 
 | Ziel | Erwartetes Ergebnis |
@@ -85,7 +85,7 @@ Nur `summary.json`, `jobs.csv` und `reboots.csv` aus `~/.local/state/hpc-azure-m
 Nur im Standardablauf mit Löschautomatik ausführen.
 
 ```powershell
-codex sandbox -C $agentRepo -P hpc-mcm -- $run -Action Destroy -ConfirmLab $labId
+codex sandbox -C $agentRepo -P hpc-mcm -- @run -Action Destroy -ConfirmLab $labId
 ```
 
 Nach erfolgreichem `Full` entfällt dieser Aufruf. Agentensitzung beenden. Im Betreiberterminal [Revoke und Cleanup ausführen](access/Access.md#4-entziehen-und-aufräumen). Die Löschung beider Gruppen, des Dienstprinzipals und der temporären Berechtigungen kontrollieren. Medienablage, Leselinks und lokale Daten getrennt bereinigen. Der Zeitgeber entfernt ausschließlich die Laborgruppe.
